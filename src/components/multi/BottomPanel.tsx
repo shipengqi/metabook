@@ -1,0 +1,98 @@
+import React from 'react';
+import { Terminal, Code2, ChevronDown, ChevronUp } from 'lucide-react';
+import ScriptPanel from './ScriptPanel';
+import LogPanel from '../LogPanel';
+import { useI18n } from '../../i18n';
+
+interface BottomPanelProps {
+  selectedDevices: Set<string>;
+  scriptsDir: string;
+  onScriptsDirChange: (dir: string) => void;
+  logs: string[];
+  onClearLogs: () => void;
+  onAddLog: (msg: string) => void;
+  onRunCommand: (cmd: string) => void;
+}
+
+export default function BottomPanel({
+  selectedDevices,
+  scriptsDir,
+  onScriptsDirChange,
+  logs,
+  onClearLogs,
+  onAddLog,
+  onRunCommand,
+}: BottomPanelProps) {
+  const { t } = useI18n();
+  const [activeTab, setActiveTab] = React.useState<'script' | 'log'>('script');
+  const [collapsed, setCollapsed] = React.useState(false);
+
+  return (
+    <div
+      className="border-t border-zinc-800 glass flex flex-col flex-shrink-0 transition-all duration-200"
+      style={{ height: collapsed ? 36 : 280 }}
+    >
+      {/* Tab bar */}
+      <div className="flex items-center gap-0 px-2 border-b border-zinc-800/60 flex-shrink-0 h-9">
+        <TabButton
+          active={activeTab === 'script'}
+          onClick={() => { setActiveTab('script'); setCollapsed(false); }}
+          icon={<Code2 size={11} />}
+          label={t('multi.bottomPanel.scriptExecution')}
+        />
+        <TabButton
+          active={activeTab === 'log'}
+          onClick={() => { setActiveTab('log'); setCollapsed(false); }}
+          icon={<Terminal size={11} />}
+          label={t('multi.bottomPanel.systemLogs')}
+        />
+        <div className="flex-1" />
+        <button
+          className="text-zinc-600 hover:text-zinc-400 transition-colors p-1"
+          onClick={() => setCollapsed(v => !v)}
+          title={collapsed ? t('multi.bottomPanel.expand') : t('multi.bottomPanel.collapse')}
+        >
+          {collapsed ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+        </button>
+      </div>
+
+      {/* Panel content */}
+      {!collapsed && (
+        <div className="flex-1 overflow-hidden">
+          <div className={activeTab === 'script' ? 'h-full' : 'hidden'}>
+            <ScriptPanel selectedDevices={selectedDevices} scriptsDir={scriptsDir} onScriptsDirChange={onScriptsDirChange} />
+          </div>
+          <div className={activeTab === 'log' ? 'h-full px-3 py-2' : 'hidden'}>
+            <LogPanel
+              logs={logs}
+              onClear={onClearLogs}
+              onAddLog={onAddLog}
+              onRunCommand={onRunCommand}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TabButton({ active, onClick, icon, label }: {
+  active: boolean;
+  onClick: () => void;
+  icon: React.ReactNode;
+  label: string;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex items-center gap-1.5 px-3 h-full text-[10px] font-bold uppercase tracking-wider border-b-2 transition-all ${
+        active
+          ? 'border-primary text-primary'
+          : 'border-transparent text-zinc-500 hover:text-zinc-300'
+      }`}
+    >
+      {icon}
+      {label}
+    </button>
+  );
+}
