@@ -378,6 +378,91 @@ pub enum CopyKey {
     Cut = 2,
 }
 
+// ── HID Keyboard ─────────────────────────────────────────────────────────────
+// IDs match scrcpy's SC_HID_ID_KEYBOARD=1 and SC_HID_ID_MOUSE=2.
+
+pub const HID_ID_KEYBOARD: u16 = 1;
+pub const HID_ID_MOUSE: u16 = 2;
+
+/// USB HID keyboard report descriptor (54 bytes). From scrcpy hid_keyboard.c.
+/// Report layout (8 bytes): [modifier, reserved=0, key1..key6]
+/// modifier bits: bit0=LCtrl bit1=LShift bit2=LAlt bit3=LGui
+///                bit4=RCtrl bit5=RShift bit6=RAlt bit7=RGui
+pub const HID_KEYBOARD_RDESC: &[u8] = &[
+    0x05, 0x01, // Usage Page (Generic Desktop)
+    0x09, 0x06, // Usage (Keyboard)
+    0xA1, 0x01, // Collection (Application)
+    0x05, 0x07, // Usage Page (Key Codes)
+    0x19, 0xE0, // Usage Minimum (224) Left Ctrl
+    0x29, 0xE7, // Usage Maximum (231) Right Gui
+    0x15, 0x00, // Logical Minimum (0)
+    0x25, 0x01, // Logical Maximum (1)
+    0x75, 0x01, // Report Size (1)
+    0x95, 0x08, // Report Count (8) — modifier bits
+    0x81, 0x02, // Input (Data, Variable, Absolute)
+    0x75, 0x08, // Report Size (8)
+    0x95, 0x01, // Report Count (1) — reserved byte
+    0x81, 0x01, // Input (Constant)
+    0x05, 0x08, // Usage Page (LEDs)
+    0x19, 0x01, // Usage Minimum (1)
+    0x29, 0x05, // Usage Maximum (5)
+    0x75, 0x01, // Report Size (1)
+    0x95, 0x05, // Report Count (5)
+    0x91, 0x02, // Output (Data, Variable, Absolute)
+    0x75, 0x03, // Report Size (3)
+    0x95, 0x01, // Report Count (1)
+    0x91, 0x01, // Output (Constant)
+    0x05, 0x07, // Usage Page (Key Codes)
+    0x19, 0x00, // Usage Minimum (0)
+    0x29, 0x65, // Usage Maximum (101)
+    0x15, 0x00, // Logical Minimum (0)
+    0x25, 0x65, // Logical Maximum (101)
+    0x75, 0x08, // Report Size (8)
+    0x95, 0x06, // Report Count (6) — up to 6 simultaneous keys
+    0x81, 0x00, // Input (Data, Array)
+    0xC0,       // End Collection
+];
+
+/// USB HID mouse report descriptor (52 bytes). From scrcpy hid_mouse.c.
+/// Report layout (5 bytes): [buttons, rel_x_i8, rel_y_i8, wheel_i8, hscroll_i8]
+/// buttons: bit0=left bit1=right bit2=middle bit3=x1 bit4=x2
+pub const HID_MOUSE_RDESC: &[u8] = &[
+    0x05, 0x01,       // Usage Page (Generic Desktop)
+    0x09, 0x02,       // Usage (Mouse)
+    0xA1, 0x01,       // Collection (Application)
+    0x09, 0x01,       // Usage (Pointer)
+    0xA1, 0x00,       // Collection (Physical)
+    0x05, 0x09,       // Usage Page (Buttons)
+    0x19, 0x01,       // Usage Minimum (1)
+    0x29, 0x05,       // Usage Maximum (5)
+    0x15, 0x00,       // Logical Minimum (0)
+    0x25, 0x01,       // Logical Maximum (1)
+    0x95, 0x05,       // Report Count (5)
+    0x75, 0x01,       // Report Size (1)
+    0x81, 0x02,       // Input (Data, Variable, Absolute)
+    0x95, 0x01,       // Report Count (1) — padding
+    0x75, 0x03,       // Report Size (3)
+    0x81, 0x01,       // Input (Constant)
+    0x05, 0x01,       // Usage Page (Generic Desktop)
+    0x09, 0x30,       // Usage (X)
+    0x09, 0x31,       // Usage (Y)
+    0x09, 0x38,       // Usage (Wheel)
+    0x15, 0x81,       // Logical Minimum (-127)
+    0x25, 0x7F,       // Logical Maximum (127)
+    0x75, 0x08,       // Report Size (8)
+    0x95, 0x03,       // Report Count (3)
+    0x81, 0x06,       // Input (Data, Variable, Relative)
+    0x05, 0x0C,       // Usage Page (Consumer Page)
+    0x0A, 0x38, 0x02, // Usage (AC Pan)
+    0x15, 0x81,       // Logical Minimum (-127)
+    0x25, 0x7F,       // Logical Maximum (127)
+    0x75, 0x08,       // Report Size (8)
+    0x95, 0x01,       // Report Count (1)
+    0x81, 0x06,       // Input (Data, Variable, Relative)
+    0xC0,             // End Collection (Physical)
+    0xC0,             // End Collection (Application)
+];
+
 // ── HID Touch Screen ─────────────────────────────────────────────────────────
 
 pub const TOUCH_HID_ID: u16 = 1;

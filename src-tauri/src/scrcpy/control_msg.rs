@@ -133,6 +133,8 @@ pub enum ScrcpyControlMsg {
     ResetVideo,
     UhidCreate {
         id: u16,
+        vendor_id: u16,
+        product_id: u16,
         name: String,
         rdesc: Vec<u8>,
     },
@@ -232,12 +234,17 @@ impl From<ScrcpyControlMsg> for Vec<u8> {
             ScrcpyControlMsg::ResetVideo => {
                 vec![ScrcpyControlMsgType::ResetVideo as u8]
             }
-            ScrcpyControlMsg::UhidCreate { id, name, rdesc } => {
+            ScrcpyControlMsg::UhidCreate { id, vendor_id, product_id, name, rdesc } => {
                 let name_bytes = name.as_bytes();
-                let mut buf = Vec::with_capacity(1 + 2 + 2 + name_bytes.len() + 2 + rdesc.len());
+                // Wire format (matches server parseUhidCreate):
+                // type(1) + id(2BE) + vendor_id(2BE) + product_id(2BE)
+                //   + name_len(1) + name(N) + rdesc_len(2BE) + rdesc(M)
+                let mut buf = Vec::with_capacity(1 + 2 + 2 + 2 + 1 + name_bytes.len() + 2 + rdesc.len());
                 buf.push(ScrcpyControlMsgType::UhidCreate as u8);
                 buf.extend_from_slice(&id.to_be_bytes());
-                buf.extend_from_slice(&(name_bytes.len() as u16).to_be_bytes());
+                buf.extend_from_slice(&vendor_id.to_be_bytes());
+                buf.extend_from_slice(&product_id.to_be_bytes());
+                buf.push(name_bytes.len() as u8);
                 buf.extend_from_slice(name_bytes);
                 buf.extend_from_slice(&(rdesc.len() as u16).to_be_bytes());
                 buf.extend_from_slice(&rdesc);

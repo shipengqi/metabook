@@ -132,9 +132,91 @@ class Device:
         """Sleep for given seconds."""
         time.sleep(seconds)
 
+    def hid_key(self, keys: List[int], modifiers: int = 0, action: str = "press"):
+        """Send a USB HID keyboard report. Phone sees it as a real USB keyboard.
+
+        keys: list of USB HID usage codes (up to 6 simultaneous keys)
+        modifiers: bitmask — use HidKey.MOD_* constants
+        action: "press" (down+up), "down", or "up"
+
+        Common usage codes: HidKey.A..HidKey.Z, HidKey.ENTER, HidKey.ESC, etc.
+        """
+        _invoke("hid_key", device=self.serial, keys=keys, modifiers=modifiers, action=action)
+
+    def hid_mouse(self, dx: int = 0, dy: int = 0, buttons: int = 0,
+                  wheel: int = 0, hscroll: int = 0):
+        """Send a USB HID mouse report. Phone sees it as a real USB mouse.
+
+        dx/dy: relative movement (-127..127)
+        buttons: bitmask — HidMouse.LEFT, RIGHT, MIDDLE
+        wheel: vertical scroll (-127..127, positive = scroll up)
+        hscroll: horizontal scroll (-127..127)
+        """
+        _invoke("hid_mouse", device=self.serial, dx=dx, dy=dy,
+                buttons=buttons, wheel=wheel, hscroll=hscroll)
+
     def disconnect(self):
         """Release the control socket connection."""
         _invoke("disconnect_control", device=self.serial)
+
+
+class HidKey:
+    """USB HID keyboard usage codes and modifier bitmasks."""
+    # Modifier bitmasks
+    MOD_LCTRL  = 0x01
+    MOD_LSHIFT = 0x02
+    MOD_LALT   = 0x04
+    MOD_LGUI   = 0x08
+    MOD_RCTRL  = 0x10
+    MOD_RSHIFT = 0x20
+    MOD_RALT   = 0x40
+    MOD_RGUI   = 0x80
+
+    # Letters (A=0x04 .. Z=0x1D)
+    A, B, C, D, E, F, G, H, I, J, K, L, M = range(0x04, 0x11)
+    N, O, P, Q, R, S, T, U, V, W, X, Y, Z = range(0x11, 0x1E)
+
+    # Numbers (1..9=0x1E..0x26, 0=0x27)
+    N1, N2, N3, N4, N5, N6, N7, N8, N9 = range(0x1E, 0x27)
+    N0 = 0x27
+
+    # Common keys
+    ENTER     = 0x28
+    ESC       = 0x29
+    BACKSPACE = 0x2A
+    TAB       = 0x2B
+    SPACE     = 0x2C
+    MINUS     = 0x2D
+    EQUALS    = 0x2E
+    LBRACKET  = 0x2F
+    RBRACKET  = 0x30
+    BACKSLASH = 0x31
+    SEMICOLON = 0x33
+    QUOTE     = 0x34
+    GRAVE     = 0x35
+    COMMA     = 0x36
+    DOT       = 0x37
+    SLASH     = 0x38
+    CAPSLOCK  = 0x39
+
+    # Function keys
+    F1  = 0x3A; F2  = 0x3B; F3  = 0x3C; F4  = 0x3D
+    F5  = 0x3E; F6  = 0x3F; F7  = 0x40; F8  = 0x41
+    F9  = 0x42; F10 = 0x43; F11 = 0x44; F12 = 0x45
+
+    # Navigation
+    INSERT   = 0x49; HOME     = 0x4A; PAGEUP   = 0x4B
+    DELETE   = 0x4C; END      = 0x4D; PAGEDOWN = 0x4E
+    RIGHT    = 0x4F; LEFT     = 0x50; DOWN     = 0x51; UP = 0x52
+
+
+class HidMouse:
+    """USB HID mouse button bitmasks."""
+    LEFT   = 0x01
+    RIGHT  = 0x02
+    MIDDLE = 0x04
+    X1     = 0x08
+    X2     = 0x10
 
 
 def setup() -> List[Device]:

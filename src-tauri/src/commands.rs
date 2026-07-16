@@ -1902,24 +1902,6 @@ async fn get_device_size(device: &str, adb_path: &str) -> (u32, u32) {
     (1080, 1920) // fallback
 }
 
-/// Find the local port that scrcpy forwarded for `device` by parsing `adb forward --list`.
-/// scrcpy always forwards to `localabstract:scrcpy`.
-async fn find_scrcpy_forward_port(adb_path: &str, device: &str) -> Option<u16> {
-    let out = create_command(adb_path)
-        .args(["-s", device, "forward", "--list"])
-        .output().await.ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    // Each line: "<serial> tcp:<port> localabstract:scrcpy"
-    // Take the last entry — it's the most recently established forward (current scrcpy session).
-    text.lines()
-        .filter(|l| l.contains(device) && l.contains("localabstract:scrcpy"))
-        .filter_map(|l| {
-            let tcp_part = l.split_whitespace().nth(1)?; // "tcp:PORT"
-            tcp_part.strip_prefix("tcp:")?.parse::<u16>().ok()
-        })
-        .last()
-}
-
 /// Start scrcpy-server directly via adb shell (no scrcpy client), then connect as the sole client.
 /// This avoids the race condition where the scrcpy client connects before Rust can.
 async fn start_server_and_connect(
@@ -2019,7 +2001,7 @@ async fn start_server_and_connect(
     // socket then immediately closes it (EOF). We detect this by checking whether
     // we receive the handshake bytes (1 dummy + 64 device name), and retry if not.
     use tokio::io::AsyncReadExt;
-    let (mut read_half, write_half);
+    let (read_half, write_half);
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     loop {
         // Try to connect; server may not be listening yet, so retry on failure too
@@ -2104,22 +2086,24 @@ async fn start_server_and_connect(
     });
 
     state.sockets.lock().unwrap().insert(device.to_string(), ControlSocket {
-        tx,
+        tx: tx.clone(),
         width,
         height,
         headless,
     });
 
-    Ok(())
-}
+    // Register virtual HID keyboard and mouse devices so scripts can send
+    // realistic input events that the phone sees as real USB peripherals.
+    use crate::scrcpy::constant::{HID_ID_KEYBOARD, HID_ID_MOUSE, HID_KEYBOARD_RDESC, HID_MOUSE_RDESC};
+    let _ = tx.send(ScrcpyControlMsg::UhidCreate {
+        id: HID_ID_KEYBOARD, vendor_id: 0, product_id: 0,
+        name: "Metabook Keyboard".into(), rdesc: HID_KEYBOARD_RDESC.to_vec(),
+    });
+    let _ = tx.send(ScrcpyControlMsg::UhidCreate {
+        id: HID_ID_MOUSE, vendor_id: 0, product_id: 0,
+        name: "Metabook Mouse".into(), rdesc: HID_MOUSE_RDESC.to_vec(),
+    });
 
-/// Register a virtual touch screen HID device on the connected control socket.
-pub async fn register_touch_device(
-    _state: &tauri::State<'_, ControlState>,
-    _device: &str,
-) -> Result<(), String> {
-    // scrcpy's UHID protocol only supports keyboard/mouse/gamepad devices,
-    // not touchscreen. Touch injection uses InjectTouchEvent instead.
     Ok(())
 }
 
@@ -2152,11 +2136,6 @@ pub async fn disconnect_control(
         .args(["-s", &device, "forward", "--remove", "tcp:0"])
         .output().await;
     Ok(())
-}
-
-/// Remove a dead control socket from the map (no adb cleanup needed).
-fn evict_control(state: &tauri::State<'_, ControlState>, device: &str) {
-    state.sockets.lock().unwrap().remove(device);
 }
 
 fn get_control_tx(state: &State<'_, ControlState>, device: &str) -> Result<(broadcast::Sender<ScrcpyControlMsg>, u32, u32), String> {
@@ -2480,57 +2459,6 @@ async fn handle_rpc_conn(mut stream: tokio::net::TcpStream, app: tauri::AppHandl
     let _ = stream.write_all(http_resp.as_bytes()).await;
 }
 
-async fn adb_input(device: &str, subcmd: &str, extra_args: &[&str], custom_path: Option<String>) -> Result<(), String> {
-    let adb_path = get_binary_path("adb", custom_path);
-    let output = create_command(&adb_path)
-        .args(["-s", device, "shell", "input", subcmd])
-        .args(extra_args)
-        .output().await
-        .map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
-}
-
-/// Returns the Android SDK version for `device`, or None if it cannot be determined.
-async fn get_android_sdk(device: &str) -> Option<u32> {
-    let adb_path = get_binary_path("adb", None);
-    let output = create_command(&adb_path)
-        .args(["-s", device, "shell", "getprop", "ro.build.version.sdk"])
-        .output().await.ok()?;
-    String::from_utf8_lossy(&output.stdout).trim().parse::<u32>().ok()
-}
-
-/// Try adb shell input as fallback. On Android 13+ (SDK >= 33) skip straight to the hint.
-/// On older Android, try adb and include the error if it fails.
-async fn adb_input_or_hint(device: &str, subcmd: &str, extra_args: &[&str]) -> Result<(), String> {
-    let sdk = get_android_sdk(device).await;
-    if sdk.map(|v| v >= 33).unwrap_or(false) {
-        return Err(format!(
-            "adb shell input is not supported on Android 13+ (SDK {}). Please start a scrcpy mirror session for this device first.",
-            sdk.unwrap()
-        ));
-    }
-    adb_input(device, subcmd, extra_args, None).await.map_err(|e| {
-        format!("adb shell input failed: {}. Please start a scrcpy mirror session for this device first.", e)
-    })
-}
-
-fn keycode_to_adb(key: &str) -> Result<&'static str, String> {
-    match key.to_uppercase().as_str() {
-        "HOME"        => Ok("3"),
-        "BACK"        => Ok("4"),
-        "RECENT"      => Ok("187"),
-        "POWER"       => Ok("26"),
-        "VOLUME_UP"   => Ok("24"),
-        "VOLUME_DOWN" => Ok("25"),
-        "ENTER"       => Ok("66"),
-        other => Err(format!("Unknown keycode: {}", other)),
-    }
-}
-
 async fn dispatch_rpc(body: &[u8], app: &tauri::AppHandle) -> Result<serde_json::Value, String> {
     let req: serde_json::Value = serde_json::from_slice(body)
         .map_err(|e| format!("Invalid JSON: {}", e))?;
@@ -2644,10 +2572,85 @@ async fn dispatch_rpc(body: &[u8], app: &tauri::AppHandle) -> Result<serde_json:
             send_key(state, device, keycode).await?;
             Ok(serde_json::Value::Null)
         }
+        "hid_key" => {
+            // args: { device, keys: [u8], modifiers: u8, action: "down"|"up"|"press" }
+            // keys: up to 6 USB HID usage codes (0x04=A, 0x28=Enter, 0x29=Esc, ...)
+            // modifiers: bit0=LCtrl bit1=LShift bit2=LAlt bit3=LGui
+            //            bit4=RCtrl bit5=RShift bit6=RAlt bit7=RGui
+            let device = args["device"].as_str().ok_or("Missing device")?.to_string();
+            let modifiers = args["modifiers"].as_u64().unwrap_or(0) as u8;
+            let keys: Vec<u8> = args["keys"]
+                .as_array()
+                .unwrap_or(&vec![])
+                .iter()
+                .take(6)
+                .map(|v| v.as_u64().unwrap_or(0) as u8)
+                .collect();
+            let action = args["action"].as_str().unwrap_or("press").to_string();
+            ensure_control(&app, &device).await?;
+            let state = app.state::<ControlState>();
+            let (tx, _, _) = get_control_tx(&state, &device)?;
+            use crate::scrcpy::constant::HID_ID_KEYBOARD;
+            let mut report = [0u8; 8];
+            report[0] = modifiers;
+            for (i, &k) in keys.iter().enumerate() {
+                report[2 + i] = k;
+            }
+            let tx2 = tx.clone();
+            let down_data = report.to_vec();
+            match action.as_str() {
+                "down" => {
+                    tx.send(ScrcpyControlMsg::UhidInput { id: HID_ID_KEYBOARD, data: down_data })
+                        .map_err(|e| e.to_string())?;
+                }
+                "up" => {
+                    tx.send(ScrcpyControlMsg::UhidInput {
+                        id: HID_ID_KEYBOARD,
+                        data: vec![0u8; 8],
+                    })
+                    .map_err(|e| e.to_string())?;
+                }
+                _ => {
+                    tx.send(ScrcpyControlMsg::UhidInput { id: HID_ID_KEYBOARD, data: down_data })
+                        .map_err(|e| e.to_string())?;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    tx2.send(ScrcpyControlMsg::UhidInput {
+                        id: HID_ID_KEYBOARD,
+                        data: vec![0u8; 8],
+                    })
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(serde_json::Value::Null)
+        }
+        "hid_mouse" => {
+            // args: { device, buttons: u8, dx: i8, dy: i8, wheel: i8, hscroll: i8 }
+            // buttons: bit0=left bit1=right bit2=middle
+            // dx/dy: relative movement -127..127
+            let device = args["device"].as_str().ok_or("Missing device")?.to_string();
+            let buttons = args["buttons"].as_u64().unwrap_or(0) as u8;
+            let dx = args["dx"].as_i64().unwrap_or(0).clamp(-127, 127) as i8;
+            let dy = args["dy"].as_i64().unwrap_or(0).clamp(-127, 127) as i8;
+            let wheel = args["wheel"].as_i64().unwrap_or(0).clamp(-127, 127) as i8;
+            let hscroll = args["hscroll"].as_i64().unwrap_or(0).clamp(-127, 127) as i8;
+            ensure_control(&app, &device).await?;
+            let state = app.state::<ControlState>();
+            let (tx, _, _) = get_control_tx(&state, &device)?;
+            use crate::scrcpy::constant::HID_ID_MOUSE;
+            let report = vec![buttons, dx as u8, dy as u8, wheel as u8, hscroll as u8];
+            tx.send(ScrcpyControlMsg::UhidInput { id: HID_ID_MOUSE, data: report })
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::Value::Null)
+        }
         "screencap_device" => {
             let device = args["device"].as_str().ok_or("Missing device")?.to_string();
             let bytes = screencap_device(device, None).await?;
-            Ok(serde_json::Value::Array(bytes.into_iter().map(|b| serde_json::Value::Number(b.into())).collect()))
+            Ok(serde_json::Value::Array(
+                bytes
+                    .into_iter()
+                    .map(|b| serde_json::Value::Number(b.into()))
+                    .collect(),
+            ))
         }
         other => Err(format!("Unknown command: {}", other)),
     }
