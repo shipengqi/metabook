@@ -2,6 +2,8 @@
 
 A GUI for [scrcpy](https://github.com/Genymobile/scrcpy) built with Tauri v2, React 19, and Rust.
 
+📖 **[使用指南 / User Guide](GUIDE.md)**
+
 ---
 
 ## Installation
