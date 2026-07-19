@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.RELEASE_TOKEN }} # Use a PAT to allow triggering other workflows
+          token: ${{ secrets.PAT }} # Use a PAT to allow triggering other workflows
 
       - name: Setup Node
         uses: actions/setup-node@v4
