@@ -1661,6 +1661,22 @@ pub async fn check_scrcpy_update(custom_path: Option<String>) -> serde_json::Val
     })
 }
 
+#[tauri::command]
+pub async fn validate_api_key(api_key: String, url: String) -> serde_json::Value {
+    let client = match reqwest::Client::builder().build() {
+        Ok(c) => c,
+        Err(e) => return json!({ "valid": false, "status": 0, "message": e.to_string() }),
+    };
+    match client.get(&url).header("X-API-Key", &api_key).send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            json!({ "valid": status >= 200 && status < 300, "status": status, "message": body })
+        }
+        Err(e) => json!({ "valid": false, "status": 0, "message": e.to_string() }),
+    }
+}
+
 // ─── Batch / Multi-device commands ───────────────────────────────────────────
 
 #[derive(serde::Serialize, Clone)]

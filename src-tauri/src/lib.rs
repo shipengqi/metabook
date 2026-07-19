@@ -111,6 +111,7 @@ pub fn run() {
             commands::get_scrcpy_bin_dir,
             commands::run_terminal_command,
             commands::check_scrcpy_update,
+            commands::validate_api_key,
             commands::screencap_device,
             commands::batch_run_scrcpy,
             commands::batch_stop_scrcpy,

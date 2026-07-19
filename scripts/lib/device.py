@@ -29,6 +29,34 @@ except ImportError:
 # RapidOCR engine — lazily initialized on first find_text() call
 _ocr_engine = None
 
+# Background thread pool for async OSS uploads (shared across all Device instances)
+_upload_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="oss_upload")
+_upload_futures: list = []
+
+
+def flush_uploads():
+    """Wait for all pending background OSS uploads to complete.
+
+    Call this at the end of a script to ensure no uploads are dropped before exit.
+    """
+    import concurrent.futures
+    done = [f for f in _upload_futures if f.done()]
+    for f in done:
+        _upload_futures.remove(f)
+    if _upload_futures:
+        concurrent.futures.wait(_upload_futures)
+        _upload_futures.clear()
+
+
+def _upload_frame(oss, frame, task_name: str, serial: str, step: str, local_path: str = None):
+    """Upload a single frame to OSS. Runs in background thread."""
+    try:
+        oss.upload_task_screenshot(frame, task_name, serial, step)
+        if local_path and os.path.exists(local_path):
+            os.remove(local_path)
+    except Exception as e:
+        print(f"[{serial}] OSS 上传失败 ({step}): {e}", flush=True)
+
 
 def _get_ocr_engine():
     global _ocr_engine
@@ -206,8 +234,8 @@ class Device:
     def _require_cv2(self):
         if not HAS_CV2:
             raise ImportError(
-                "opencv-python-headless and numpy are required for image/color operations. "
-                "Run: pip install opencv-python-headless numpy"
+                f"opencv-python-headless and numpy are required for image/color operations.\n"
+                f"Run: {sys.executable} -m pip install opencv-python-headless numpy"
             )
 
     def _get_roi(self, frame: "np.ndarray",
@@ -280,6 +308,57 @@ class Device:
     def invalidate_cache(self):
         """Discard the cached screenshot so the next grab() takes a fresh one."""
         self._cached_screen = None
+
+    def capture_burst(self, label: str = "", count: int = 3,
+                      min_interval: float = 0.10, max_interval: float = 0.25,
+                      save_dir: str = None,
+                      oss=None, task_name: str = "burst",
+                      jpeg_quality: int = 50,
+                      upload_max_width: int = 480) -> List[str]:
+        """Take `count` screenshots in quick succession with random delays between frames.
+
+        Saves JPEG files to save_dir (default: scripts/screenshots/).
+        If oss (OssClient) is provided, each frame is uploaded asynchronously in the
+        background — capture_burst returns immediately without waiting for uploads.
+        upload_max_width: resize frame to this width before uploading (0 = no resize).
+        Call flush_uploads() at the end of the script to ensure all uploads finish.
+        Returns list of saved local file paths.
+        """
+        self._require_cv2()
+        if save_dir is None:
+            save_dir = os.path.join(os.path.dirname(__file__), "..", "screenshots")
+        os.makedirs(save_dir, exist_ok=True)
+        ts = int(time.time() * 1000)
+        safe_serial = self.serial.replace(":", "_").replace(".", "_")
+        safe_label = ("_" + label[:20].replace("/", "_").replace(" ", "_")) if label else ""
+        paths = []
+        for j in range(count):
+            if j > 0:
+                time.sleep(random.uniform(min_interval, max_interval))
+            frame = self.screenshot()
+            filename = f"{safe_serial}_{ts}{safe_label}_{j + 1}.jpg"
+            path = os.path.join(save_dir, filename)
+            cv2.imwrite(path, frame, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
+            paths.append(path)
+            if oss is not None:
+                step = f"{label}_{j + 1}" if label else str(j + 1)
+                serial = self.serial
+                upload_frame = frame.copy()
+                if upload_max_width > 0:
+                    h, w = upload_frame.shape[:2]
+                    if w > upload_max_width:
+                        scale = upload_max_width / w
+                        upload_frame = cv2.resize(
+                            upload_frame,
+                            (upload_max_width, int(h * scale)),
+                            interpolation=cv2.INTER_AREA,
+                        )
+                future = _upload_executor.submit(
+                    _upload_frame, oss, upload_frame, task_name, serial, step, path
+                )
+                _upload_futures.append(future)
+        print(f"[{self.serial}] 连拍 {count} 张 → {os.path.abspath(save_dir)}", flush=True)
+        return paths
 
     # ── Color operations ──────────────────────────────────────────────────────
 

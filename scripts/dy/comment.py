@@ -10,14 +10,15 @@ dy/comment.py — 抖音评论脚本
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from lib.device import setup, Device
+from lib.device import setup, Device, flush_uploads
 from lib.coords import get_coord
 from lib.task import fetch_task, comment_sleep
+from lib.oss import load_oss
 
-TASK_NAME = "dy_comment"
+TASK_NAME = "dy-qirui"
 
 
-def run_on_device(dev: Device, phrases: list, comment_interval: float):
+def run_on_device(dev: Device, phrases: list, comment_interval: float, oss=None):
     serial = dev.serial
     print(f"[{serial}] 开始发送 {len(phrases)} 条评论", flush=True)
 
@@ -29,6 +30,7 @@ def run_on_device(dev: Device, phrases: list, comment_interval: float):
         dev._human_sleep(0.8)
         dev.press("ENTER")
         print(f"[{serial}] 评论 {i}/{len(phrases)}: {phrase}", flush=True)
+        dev.capture_burst(label=f"comment_{i}", oss=oss, task_name=TASK_NAME)
         comment_sleep(comment_interval)
 
     print(f"[{serial}] 全部评论完成 ✓", flush=True)
@@ -36,12 +38,14 @@ def run_on_device(dev: Device, phrases: list, comment_interval: float):
 
 def main():
     task = fetch_task(TASK_NAME)
+    oss = load_oss()
     devices = setup()
     with ThreadPoolExecutor(max_workers=len(devices)) as ex:
         list(ex.map(
-            lambda dev: run_on_device(dev, task["phrases"], task["comment_interval"]),
+            lambda dev: run_on_device(dev, task["phrases"], task["comment_interval"], oss),
             devices,
         ))
+    flush_uploads()
     print("所有设备执行完成", flush=True)
 
 

@@ -11,10 +11,14 @@ import { useMultiDevice } from "./hooks/useMultiDevice";
 import { useDeviceConfigs } from "./hooks/useDeviceConfigs";
 import { getVersion } from '@tauri-apps/api/app';
 import { useI18n } from "./i18n";
+import { useApiKeyValidation } from "./hooks/useApiKeyValidation";
 
 function App() {
   const { t } = useI18n();
   const scrcpy = useScrcpy();
+  const { apiKeyValid } = useApiKeyValidation((msg) =>
+    scrcpy.setLogs((prev: string[]) => [...prev.slice(-200), msg])
+  );
   const { config, setConfig, setLogs, downloadScrcpy, checkScrcpy, scrcpyStatus,
           isDownloading, downloadProgress, theme, setTheme, colorMode, setColorMode,
           devices, runningDevices, pushFile, installApk,
@@ -186,6 +190,7 @@ function App() {
               deviceConfigs={deviceConfigs}
               scriptsDir={scriptsDir}
               onScriptsDirChange={handleScriptsDirChange}
+              apiKeyValid={apiKeyValid}
             />
           </div>
         </div>

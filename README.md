@@ -62,18 +62,34 @@ pip install opencv-python-headless numpy
 
 # OCR text recognition: find_text(), wait_text()
 pip install "rapidocr>=3.9" onnxruntime
+
+# OSS screenshot upload: capture_burst() with oss= parameter
+pip install oss2
 ```
+
+> **Important**: Make sure you install into the same Python that runs the scripts.
+> If you see `ModuleNotFoundError`, use the exact interpreter path shown in the error message:
+> ```bash
+> /path/to/python -m pip install <package>
+> ```
 
 If the download is slow, use a mirror:
 
 ```bash
-pip install opencv-python-headless numpy -i https://pypi.tuna.tsinghua.edu.cn/simple
+pip install opencv-python-headless numpy oss2 -i https://pypi.tuna.tsinghua.edu.cn/simple
 pip install "rapidocr>=3.9" onnxruntime -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
 ### Configuration
 
-Copy or edit `scripts/configs/backend.json` to set your backend URL and API key:
+Copy the example files and fill in your credentials:
+
+```bash
+cp scripts/configs/backend.json.example scripts/configs/backend.json
+cp scripts/configs/oss.json.example scripts/configs/oss.json
+```
+
+`backend.json` — backend URL and API key:
 
 ```json
 {
@@ -84,6 +100,19 @@ Copy or edit `scripts/configs/backend.json` to set your backend URL and API key:
   "retry_delay": 2.0
 }
 ```
+
+`oss.json` — Aliyun OSS credentials (required for screenshot upload):
+
+```json
+{
+  "access_key_id": "YOUR_ACCESS_KEY_ID",
+  "access_key_secret": "YOUR_ACCESS_KEY_SECRET",
+  "bucket_name": "YOUR_BUCKET_NAME",
+  "endpoint": "https://oss-cn-hangzhou.aliyuncs.com"
+}
+```
+
+Both files are gitignored — never commit real credentials.
 
 ### Running a Script
 

@@ -18,6 +18,7 @@ interface MultiToolbarProps {
   onSetInterval: (ms: number) => void;
   onAddDevice: () => void;
   onKillAdb: () => void;
+  apiKeyValid: boolean;
 }
 
 export default function MultiToolbar({
@@ -34,6 +35,7 @@ export default function MultiToolbar({
   onSetInterval,
   onAddDevice,
   onKillAdb,
+  apiKeyValid,
 }: MultiToolbarProps) {
   const [adbCmd, setAdbCmd] = React.useState('');
   const [showAdbInput, setShowAdbInput] = React.useState(false);
@@ -85,7 +87,7 @@ export default function MultiToolbar({
       <ToolbarButton
         icon={<Play size={12} />}
         label={t('multi.toolbar.batchStart')}
-        disabled={!hasSelected}
+        disabled={!hasSelected || !apiKeyValid}
         onClick={() => onBatchStart(selected.filter(d => !runningDevices.includes(d)))}
         variant="green"
       />
@@ -94,7 +96,7 @@ export default function MultiToolbar({
       <ToolbarButton
         icon={<Square size={12} />}
         label={t('multi.toolbar.batchStop')}
-        disabled={!hasSelected}
+        disabled={!hasSelected || !apiKeyValid}
         onClick={() => onBatchStop(selected.filter(d => runningDevices.includes(d)))}
         variant="red"
       />
@@ -105,6 +107,7 @@ export default function MultiToolbar({
       <ToolbarButton
         icon={<PlusCircle size={12} />}
         label={t('multi.toolbar.addDevice')}
+        disabled={!apiKeyValid}
         onClick={onAddDevice}
         variant="primary"
       />

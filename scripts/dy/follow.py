@@ -14,7 +14,7 @@ from lib.device import setup, Device
 from lib.coords import get_coord
 from lib.task import fetch_task
 
-TASK_NAME = "dy_follow"
+TASK_NAME = "dy-qirui"
 
 # ── 脚本逻辑 ─────────────────────────────────────────────────────────────────
 

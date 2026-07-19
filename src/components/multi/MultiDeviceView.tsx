@@ -22,9 +22,10 @@ interface MultiDeviceViewProps {
   deviceConfigs: DeviceConfigsHook;
   scriptsDir: string;
   onScriptsDirChange: (dir: string) => void;
+  apiKeyValid: boolean;
 }
 
-export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsDir, onScriptsDirChange }: MultiDeviceViewProps) {
+export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsDir, onScriptsDirChange, apiKeyValid }: MultiDeviceViewProps) {
   const {
     selectedDevices, toggleDeviceSelection, selectAll, clearSelection,
     deviceGroups, activeGroupId, setActiveGroupId,
@@ -87,6 +88,7 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
           onSetInterval={setScreencapInterval}
           onAddDevice={() => setAddDeviceOpen(true)}
           onKillAdb={handleKillAdb}
+          apiKeyValid={apiKeyValid}
         />
 
         <div className="flex flex-1 overflow-hidden min-h-0">
@@ -135,6 +137,7 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
           onClearLogs={scrcpy.clearLogs}
           onAddLog={(msg) => scrcpy.setLogs((prev: string[]) => [...prev.slice(-100), msg])}
           onRunCommand={scrcpy.runTerminalCommand}
+          apiKeyValid={apiKeyValid}
         />
 
         <StatusBar

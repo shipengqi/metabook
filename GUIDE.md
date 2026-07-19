@@ -184,7 +184,7 @@ Android 端唯一的要求是**启用 USB 调试**（参见 [Android 设备配�
 3. 点击 **脚本目录** 旁的文件夹图标，选择该文件夹。
 4. 脚本将出现在脚本列表中。
 
-如需使用图像匹配或 OCR 功能，请按需安装可选依赖：
+如需使用图像匹配、OCR 或 OSS 上传功能，请按需安装可选依赖：
 
 ```bash
 # 图像匹配：screenshot()、find_image()、wait_image()
@@ -192,13 +192,20 @@ pip install opencv-python-headless numpy
 
 # OCR 文字识别：find_text()、wait_text()
 pip install "rapidocr>=3.9" onnxruntime
+
+# OSS 截图上传：capture_burst() oss= 参数
+pip install oss2
 ```
+
+> **注意**：必须安装到脚本实际使用的 Python 环境中。如果报 `ModuleNotFoundError`，错误信息里会显示当前 Python 路径，直接用它来安装：
+> ```bash
+> /path/to/python -m pip install <package>
+> ```
 
 > **网络较慢或安装失败？** 可指定国内镜像源加速下载：
 >
 > ```bash
-> # 使用清华镜像
-> pip install opencv-python-headless numpy -i https://pypi.tuna.tsinghua.edu.cn/simple
+> pip install opencv-python-headless numpy oss2 -i https://pypi.tuna.tsinghua.edu.cn/simple
 > pip install "rapidocr>=3.9" onnxruntime -i https://pypi.tuna.tsinghua.edu.cn/simple
 > ```
 >

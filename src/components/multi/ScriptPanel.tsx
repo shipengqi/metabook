@@ -10,9 +10,10 @@ interface ScriptPanelProps {
   onlineDevices: string[];
   scriptsDir: string;
   onScriptsDirChange: (dir: string) => void;
+  apiKeyValid: boolean;
 }
 
-export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir, onScriptsDirChange }: ScriptPanelProps) {
+export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir, onScriptsDirChange, apiKeyValid }: ScriptPanelProps) {
   const {
     scripts,
     selectedScript,
@@ -115,7 +116,7 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
             <button
               className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border border-green-700 text-green-400 hover:bg-green-900/40 transition-all disabled:border-zinc-700 disabled:text-zinc-600 disabled:cursor-not-allowed"
               onClick={() => runScript(selectedList)}
-              disabled={!selectedScript || selectedList.length === 0 || !pythonStatus}
+              disabled={!selectedScript || selectedList.length === 0 || !pythonStatus || !apiKeyValid}
             >
               <Play size={11} /> {t('multi.scriptPanel.run')}
             </button>

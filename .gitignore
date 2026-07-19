@@ -38,3 +38,7 @@ scrcpy_temp.tar.gz
 
 # AI Handoff
 history/
+
+# Script secrets
+scripts/configs/backend.json
+scripts/configs/oss.json

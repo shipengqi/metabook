@@ -13,6 +13,7 @@ interface BottomPanelProps {
   onClearLogs: () => void;
   onAddLog: (msg: string) => void;
   onRunCommand: (cmd: string) => void;
+  apiKeyValid: boolean;
 }
 
 export default function BottomPanel({
@@ -24,6 +25,7 @@ export default function BottomPanel({
   onClearLogs,
   onAddLog,
   onRunCommand,
+  apiKeyValid,
 }: BottomPanelProps) {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = React.useState<'script' | 'log'>('script');
@@ -62,7 +64,7 @@ export default function BottomPanel({
       {!collapsed && (
         <div className="flex-1 overflow-hidden">
           <div className={activeTab === 'script' ? 'h-full' : 'hidden'}>
-            <ScriptPanel selectedDevices={selectedDevices} onlineDevices={onlineDevices} scriptsDir={scriptsDir} onScriptsDirChange={onScriptsDirChange} />
+            <ScriptPanel selectedDevices={selectedDevices} onlineDevices={onlineDevices} scriptsDir={scriptsDir} onScriptsDirChange={onScriptsDirChange} apiKeyValid={apiKeyValid} />
           </div>
           <div className={activeTab === 'log' ? 'h-full px-3 py-2' : 'hidden'}>
             <LogPanel

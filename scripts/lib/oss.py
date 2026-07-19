@@ -1,6 +1,8 @@
 """
 lib/oss.py — 阿里云 OSS 上传客户端
 
+load_oss() 从 configs/oss.json 读取配置，返回 OssClient 实例。
+
 用法：
     from lib.oss import OssClient
 
@@ -16,9 +18,26 @@ lib/oss.py — 阿里云 OSS 上传客户端
 """
 
 import json
+import os
 import re
+import sys
 import time
 from typing import List, Optional
+
+_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "..", "configs", "oss.json")
+
+
+def load_oss() -> "OssClient":
+    """Load OssClient from configs/oss.json."""
+    path = os.path.normpath(_CONFIG_PATH)
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+    return OssClient(
+        access_key_id=cfg["access_key_id"],
+        access_key_secret=cfg["access_key_secret"],
+        bucket_name=cfg["bucket_name"],
+        endpoint=cfg["endpoint"],
+    )
 
 try:
     import cv2
@@ -33,13 +52,20 @@ except ImportError:
     HAS_OSS2 = False
 
 
+def _pip_hint(*packages: str) -> str:
+    return f"{sys.executable} -m pip install {' '.join(packages)}"
+
+
 class OssClient:
     """Aliyun OSS client for uploading screenshots and other files."""
 
     def __init__(self, access_key_id: str, access_key_secret: str,
                  bucket_name: str, endpoint: str):
         if not HAS_OSS2:
-            raise ImportError("oss2 is required for OssClient. Run: pip install oss2")
+            raise ImportError(
+                f"oss2 is required for OssClient.\n"
+                f"Run: {_pip_hint('oss2')}"
+            )
         auth = oss2.Auth(access_key_id, access_key_secret)
         self._bucket = oss2.Bucket(auth, endpoint, bucket_name)
 
@@ -47,8 +73,8 @@ class OssClient:
         """Encode a BGR numpy array as JPEG and upload to OSS. Returns the key."""
         if not HAS_CV2:
             raise ImportError(
-                "opencv-python-headless is required for upload_screenshot. "
-                "Run: pip install opencv-python-headless numpy"
+                f"opencv-python-headless is required for upload_screenshot.\n"
+                f"Run: {_pip_hint('opencv-python-headless', 'numpy')}"
             )
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
         if not ok:

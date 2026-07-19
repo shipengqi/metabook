@@ -77,3 +77,6 @@ jobs:
 
       - name: Build Check
         run: npm run tauri build -- --no-bundle
+        env:
+          VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
+          VITE_VALIDATE_URL: ${{ secrets.VITE_VALIDATE_URL }}
