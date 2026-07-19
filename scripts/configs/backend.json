@@ -1,6 +1,6 @@
 {
   "url": "http://116.62.202.132:8080/api",
-  "api_key": "fX3VkmycYNwQ1jYSRm5i",
+  "api_key": "YOUR_API_KEY",
   "timeout": 10,
   "max_retries": 3,
   "retry_delay": 2.0
