@@ -1,4 +1,4 @@
-import { Github, Youtube, Globe, Heart, Coffee } from 'lucide-react';
+import { Github, Globe, Heart } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 export default function Footer({ version }: { version: string }) {
@@ -8,21 +8,13 @@ export default function Footer({ version }: { version: string }) {
             <h3 className="text-xs font-black uppercase tracking-widest text-zinc-500">{t('footer.aboutMetabook')}</h3>
 
             <div className="flex gap-8">
-                <a href="https://github.com/kil0bit-kb" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 group">
+                <a href="https://github.com/shipengqi" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 group">
                     <Github size={16} className="text-zinc-600 group-hover:text-white transition-colors" />
                     <span className="text-[9px] font-bold text-zinc-600 group-hover:text-white uppercase tracking-wider">{t('footer.github')}</span>
                 </a>
-                <a href="https://www.youtube.com/@kilObit" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 group">
-                    <Youtube size={16} className="text-zinc-600 group-hover:text-white transition-colors" />
-                    <span className="text-[9px] font-bold text-zinc-600 group-hover:text-white uppercase tracking-wider">{t('footer.youtube')}</span>
-                </a>
-                <a href="https://kil0bit.blogspot.com/" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 group">
+                <a href="https://shipengqi.github.io" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 group">
                     <Globe size={16} className="text-zinc-600 group-hover:text-white transition-colors" />
                     <span className="text-[9px] font-bold text-zinc-600 group-hover:text-white uppercase tracking-wider">{t('footer.website')}</span>
-                </a>
-                <a href="https://www.patreon.com/cw/KB_kilObit" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 group">
-                    <Coffee size={16} className="text-primary group-hover:text-primary/80 transition-colors animate-pulse" />
-                    <span className="text-[9px] font-bold text-primary group-hover:text-primary/80 uppercase tracking-wider">{t('footer.support')}</span>
                 </a>
             </div>
 
@@ -47,7 +39,7 @@ export default function Footer({ version }: { version: string }) {
             </div>
 
             <div className="text-[10px] text-zinc-600 flex items-center gap-1 mt-2">
-                {t('footer.appVersion', { version })} <Heart size={10} className="text-red-500 fill-red-500" /> {t('footer.byKb')}
+                {t('footer.appVersion', { version })} <Heart size={10} className="text-red-500 fill-red-500" /> {t('footer.byAuthor')}
             </div>
         </footer>
     );

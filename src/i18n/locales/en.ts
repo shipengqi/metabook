@@ -247,7 +247,7 @@ export const en = {
         ui: 'UI',
         assets: 'Assets',
         appVersion: 'APP VERSION v{version} • CREATED WITH',
-        byKb: 'BY KB'
+        byAuthor: 'BY shipengqi'
     },
     errorBoundary: {
         title: 'System Breach Detected',

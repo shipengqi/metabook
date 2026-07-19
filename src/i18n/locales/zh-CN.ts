@@ -249,7 +249,7 @@ export const zhCN: Translations = {
         ui: '界面',
         assets: '资源',
         appVersion: '应用版本 v{version} • 制作',
-        byKb: 'KB'
+        byAuthor: 'shipengqi'
     },
     errorBoundary: {
         title: '检测到系统故障',
