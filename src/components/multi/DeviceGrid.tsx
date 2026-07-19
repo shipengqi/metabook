@@ -1,4 +1,3 @@
-import React from 'react';
 import DeviceCard from './DeviceCard';
 import type { DeviceStatus, DeviceScreenshot } from '../../types/multiDevice';
 import { useI18n } from '../../i18n';
