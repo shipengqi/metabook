@@ -18,6 +18,7 @@ A GUI for [scrcpy](https://github.com/Genymobile/scrcpy) built with Tauri v2, Re
 ### Build
 
 ```bash
+cp .env.example .env   # fill in your API key and backend URL
 npm install
 npm run tauri dev    # Development
 npm run tauri build  # Production
