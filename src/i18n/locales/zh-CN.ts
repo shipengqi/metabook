@@ -239,7 +239,7 @@ export const zhCN: Translations = {
         continueToApp: '进入应用'
     },
     footer: {
-        aboutScrcpyGui: '关于 Metabook',
+        aboutMetabook: '关于 Metabook',
         github: 'GitHub',
         youtube: 'YouTube',
         website: '网站',

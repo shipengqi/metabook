@@ -237,7 +237,7 @@ export const en = {
         continueToApp: 'Continue to App'
     },
     footer: {
-        aboutScrcpyGui: 'About Metabook',
+        aboutMetabook: 'About Metabook',
         github: 'Github',
         youtube: 'Youtube',
         website: 'Website',

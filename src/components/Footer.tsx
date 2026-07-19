@@ -5,7 +5,7 @@ export default function Footer({ version }: { version: string }) {
     const { t } = useI18n();
     return (
         <footer className="w-full p-6 mt-4 glass border-t border-zinc-800 bg-zinc-900/80 backdrop-blur-md flex flex-col items-center justify-center space-y-4">
-            <h3 className="text-xs font-black uppercase tracking-widest text-zinc-500">{t('footer.aboutScrcpyGui')}</h3>
+            <h3 className="text-xs font-black uppercase tracking-widest text-zinc-500">{t('footer.aboutMetabook')}</h3>
 
             <div className="flex gap-8">
                 <a href="https://github.com/kil0bit-kb" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 group">
