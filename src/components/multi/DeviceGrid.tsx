@@ -15,6 +15,7 @@ interface DeviceGridProps {
   onStop: (serial: string) => void;
   onOpenDetail: (serial: string) => void;
   onReconnect: (serial: string) => void;
+  onDisconnect?: (serial: string) => void;
 }
 
 export default function DeviceGrid({
@@ -29,6 +30,7 @@ export default function DeviceGrid({
   onStop,
   onOpenDetail,
   onReconnect,
+  onDisconnect,
 }: DeviceGridProps) {
   const { t } = useI18n();
   if (devices.length === 0) {
@@ -60,6 +62,7 @@ export default function DeviceGrid({
               onStop={onStop}
               onOpenDetail={onOpenDetail}
               onReconnect={onReconnect}
+              onDisconnect={onDisconnect}
             />
           );
         })}

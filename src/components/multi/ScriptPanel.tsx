@@ -7,11 +7,12 @@ import { useI18n } from '../../i18n';
 
 interface ScriptPanelProps {
   selectedDevices: Set<string>;
+  onlineDevices: string[];
   scriptsDir: string;
   onScriptsDirChange: (dir: string) => void;
 }
 
-export default function ScriptPanel({ selectedDevices, scriptsDir, onScriptsDirChange }: ScriptPanelProps) {
+export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir, onScriptsDirChange }: ScriptPanelProps) {
   const {
     scripts,
     selectedScript,
@@ -31,7 +32,7 @@ export default function ScriptPanel({ selectedDevices, scriptsDir, onScriptsDirC
   }, [currentRun?.logs]);
 
   const isRunning = currentRun?.status === 'running';
-  const selectedList = [...selectedDevices];
+  const selectedList = [...selectedDevices].filter(d => onlineDevices.includes(d));
   const { t } = useI18n();
 
   const handleSelectDir = async () => {

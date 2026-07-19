@@ -4,7 +4,7 @@ test_basic.py — 基础功能测试脚本
 测试：连接设备 → 按 HOME → 上滑 → 按 BACK
 """
 from concurrent.futures import ThreadPoolExecutor
-from device_api import setup, Device
+from lib.device import setup, Device
 
 
 def run_on_device(device: Device):

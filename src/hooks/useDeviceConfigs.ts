@@ -5,17 +5,20 @@ const LS_KEY = 'scrcpy_device_configs';
 
 export function useDeviceConfigs() {
   const [configs, setConfigs] = useState<Record<string, Partial<ScrcpyConfig>>>({});
+  const [isInitialized, setIsInitialized] = useState(false);
 
   useEffect(() => {
     try {
       const saved = localStorage.getItem(LS_KEY);
       if (saved) setConfigs(JSON.parse(saved));
     } catch { /* ignore */ }
+    setIsInitialized(true);
   }, []);
 
   useEffect(() => {
+    if (!isInitialized) return;
     localStorage.setItem(LS_KEY, JSON.stringify(configs));
-  }, [configs]);
+  }, [configs, isInitialized]);
 
   const setDeviceConfig = useCallback((serial: string, partial: Partial<ScrcpyConfig>) => {
     setConfigs(prev => ({ ...prev, [serial]: { ...prev[serial], ...partial } }));

@@ -3,10 +3,9 @@ example.py — 示例脚本
 
 演示：在所有选中的设备上并发执行同一个自动化流程。
 """
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from device_api import setup, Device
+from lib.device import setup, Device
 
 
 def run_on_device(device: Device):
@@ -16,7 +15,7 @@ def run_on_device(device: Device):
     # pos = device.find_image("templates/start_btn.png", threshold=0.85)
     # if pos:
     #     print(f"[{device.serial}] 找到按钮，点击 {pos}", flush=True)
-    #     device.tap(*pos)
+    #     device.human_tap(*pos)
     #     device.sleep(2)
 
     # 示例：直接操作
@@ -24,18 +23,15 @@ def run_on_device(device: Device):
     device.sleep(1)
 
     # 示例：滑动
-    # device.swipe(540, 1500, 540, 500, duration_ms=500)
+    # device.scroll_down(distance=500)
 
     print(f"[{device.serial}] 执行完成", flush=True)
 
 
 def main():
     devices = setup()
-
-    # 并发在所有设备上执行
     with ThreadPoolExecutor(max_workers=len(devices)) as ex:
         list(ex.map(run_on_device, devices))
-
     print("所有设备执行完成", flush=True)
 
 

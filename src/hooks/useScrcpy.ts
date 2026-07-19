@@ -463,6 +463,11 @@ export function useScrcpy() {
         }
     };
 
+    const disconnectDevice = async (ip: string) => {
+        await invoke('adb_disconnect', { ip, customPath: config.scrcpyPath });
+        await refreshDevices();
+    };
+
     const listScrcpyOptions = async (device: string, arg: string, customPath?: string) => {
         try {
             setLogs(prev => [...prev.slice(-100), t('logs.runningScrcpyArg', { arg })]);
@@ -566,6 +571,12 @@ export function useScrcpy() {
 
     const clearLogs = () => setLogs([]);
 
+    // Auto-poll device list every 5 s so USB plug/unplug is reflected without manual refresh
+    useEffect(() => {
+        const id = setInterval(() => refreshDevices(undefined, true), 5000);
+        return () => clearInterval(id);
+    }, [config.scrcpyPath]);
+
     return {
         devices,
         offlineDevices,
@@ -585,6 +596,7 @@ export function useScrcpy() {
         scrcpyStatus,
         pairDevice,
         connectDevice,
+        disconnectDevice,
         listScrcpyOptions,
         runTerminalCommand,
         isAutoConnect,

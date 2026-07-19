@@ -6,6 +6,7 @@ import { useI18n } from '../../i18n';
 
 interface BottomPanelProps {
   selectedDevices: Set<string>;
+  onlineDevices: string[];
   scriptsDir: string;
   onScriptsDirChange: (dir: string) => void;
   logs: string[];
@@ -16,6 +17,7 @@ interface BottomPanelProps {
 
 export default function BottomPanel({
   selectedDevices,
+  onlineDevices,
   scriptsDir,
   onScriptsDirChange,
   logs,
@@ -60,7 +62,7 @@ export default function BottomPanel({
       {!collapsed && (
         <div className="flex-1 overflow-hidden">
           <div className={activeTab === 'script' ? 'h-full' : 'hidden'}>
-            <ScriptPanel selectedDevices={selectedDevices} scriptsDir={scriptsDir} onScriptsDirChange={onScriptsDirChange} />
+            <ScriptPanel selectedDevices={selectedDevices} onlineDevices={onlineDevices} scriptsDir={scriptsDir} onScriptsDirChange={onScriptsDirChange} />
           </div>
           <div className={activeTab === 'log' ? 'h-full px-3 py-2' : 'hidden'}>
             <LogPanel

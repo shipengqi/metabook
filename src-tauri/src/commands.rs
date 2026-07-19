@@ -256,6 +256,18 @@ pub async fn get_mdns_devices(custom_path: Option<String>) -> serde_json::Value 
 }
 
 #[tauri::command]
+pub async fn adb_disconnect(ip: String, custom_path: Option<String>) -> Result<serde_json::Value, String> {
+    let adb_path = get_binary_path("adb", custom_path);
+    let output = create_command(&adb_path)
+        .args(["disconnect", &ip])
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok(json!({ "success": true, "message": stdout }))
+}
+
+#[tauri::command]
 pub async fn adb_connect(window: Window, ip: String, custom_path: Option<String>) -> Result<serde_json::Value, String> {
     let adb_path = get_binary_path("adb", custom_path);
     let _ = window.emit("scrcpy-log", format!("[SYSTEM] Attempting wireless connection to {}...", ip));
@@ -2652,6 +2664,33 @@ async fn dispatch_rpc(body: &[u8], app: &tauri::AppHandle) -> Result<serde_json:
                     .collect(),
             ))
         }
+        "adb_shell" => {
+            let device = args
+                .get("device")
+                .and_then(|v| v.as_str())
+                .ok_or("adb_shell: missing 'device'")?
+                .to_string();
+            let command = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .ok_or("adb_shell: missing 'command'")?
+                .to_string();
+            let result = adb_shell(device, command, None).await;
+            Ok(result)
+        }
+        "set_clipboard" => {
+            let device = args["device"].as_str().ok_or("Missing device")?.to_string();
+            let text = args["text"].as_str().ok_or("Missing text")?.to_string();
+            ensure_control(&app, &device).await?;
+            let state = app.state::<ControlState>();
+            let (tx, _, _) = get_control_tx(&state, &device)?;
+            tx.send(ScrcpyControlMsg::SetClipboard {
+                sequence: 0,
+                paste: false,
+                text,
+            }).map_err(|e| e.to_string())?;
+            Ok(serde_json::Value::Null)
+        }
         other => Err(format!("Unknown command: {}", other)),
     }
 }
@@ -2669,26 +2708,40 @@ pub async fn check_python() -> Result<String, String> {
     Err("Python not found. Please install Python 3.9+.".to_string())
 }
 
-/// List .py files in the scripts directory.
+/// List .py files in the scripts directory, recursing into subdirectories.
+/// Skips lib/, __pycache__, and hidden directories.
+/// Returns paths relative to scripts_dir, e.g. "test/test_basic.py".
 #[tauri::command]
 pub async fn list_scripts(scripts_dir: String) -> Result<Vec<String>, String> {
-    let dir = std::path::Path::new(&scripts_dir);
-    if !dir.exists() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let root = std::path::Path::new(&scripts_dir);
+    if !root.exists() {
+        std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
         return Ok(vec![]);
     }
-    let entries = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
-    let mut names = vec![];
+    let mut scripts = vec![];
+    collect_scripts(root, root, &mut scripts);
+    scripts.sort();
+    Ok(scripts)
+}
+
+fn collect_scripts(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("py") {
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                names.push(name.to_string());
+        if path.is_dir() {
+            let dir_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if dir_name == "lib" || dir_name.starts_with('.') || dir_name == "__pycache__" {
+                continue;
+            }
+            collect_scripts(root, &path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("py") {
+            if let Ok(rel) = path.strip_prefix(root) {
+                if let Some(s) = rel.to_str() {
+                    out.push(s.replace('\\', "/"));
+                }
             }
         }
     }
-    names.sort();
-    Ok(names)
 }
 
 /// Launch a Python script, passing device serials and RPC port.
@@ -2741,6 +2794,8 @@ pub async fn run_script(
         .arg("--devices").arg(&devices_arg)
         .arg("--rpc-port").arg(rpc_port.to_string())
         .arg("--device-api").arg(&device_api_path)
+        .current_dir(&scripts_dir)
+        .env("PYTHONPATH", &scripts_dir)  // allow 'from lib.xxx import ...' from any subdirectory
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

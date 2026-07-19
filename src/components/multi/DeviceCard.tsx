@@ -1,5 +1,5 @@
 import React from 'react';
-import { Monitor, Square, Settings, RefreshCw, Wifi } from 'lucide-react';
+import { Monitor, Square, Settings, RefreshCw, Wifi, Trash2 } from 'lucide-react';
 import type { DeviceStatus } from '../../types/multiDevice';
 import { acquireScreencapSlot } from '../../utils/screencapQueue';
 import { useMultiDeviceContext } from '../../contexts/MultiDeviceContext';
@@ -18,6 +18,7 @@ interface DeviceCardProps {
   onStop: (serial: string) => void;
   onOpenDetail: (serial: string) => void;
   onReconnect?: (serial: string) => void;
+  onDisconnect?: (serial: string) => void;
 }
 
 function ReconnectModal({ serial, onClose, onReconnect }: {
@@ -87,6 +88,7 @@ export default function DeviceCard({
   onStop,
   onOpenDetail,
   onReconnect,
+  onDisconnect,
 }: DeviceCardProps) {
   const { screencapInterval, scrcpyPath } = useMultiDeviceContext();
   const { t } = useI18n();
@@ -224,13 +226,24 @@ export default function DeviceCard({
             <Settings size={11} />
           </button>
           {status === 'offline' ? (
-            <button
-              className="text-amber-400 hover:text-amber-300 transition-colors p-0.5"
-              title={t('multi.deviceCard.reconnect')}
-              onClick={(e) => { e.stopPropagation(); setReconnectOpen(true); }}
-            >
-              <RefreshCw size={12} />
-            </button>
+            <>
+              <button
+                className="text-amber-400 hover:text-amber-300 transition-colors p-0.5"
+                title={t('multi.deviceCard.reconnect')}
+                onClick={(e) => { e.stopPropagation(); setReconnectOpen(true); }}
+              >
+                <RefreshCw size={12} />
+              </button>
+              {isWifi && (
+                <button
+                  className="text-zinc-500 hover:text-red-400 transition-colors p-0.5"
+                  title={t('multi.deviceCard.disconnect')}
+                  onClick={(e) => { e.stopPropagation(); onDisconnect?.(serial); }}
+                >
+                  <Trash2 size={11} />
+                </button>
+              )}
+            </>
           ) : status === 'mirroring' ? (
             <button
               className="text-red-400 hover:text-red-300 transition-colors p-0.5"

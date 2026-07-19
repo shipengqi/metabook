@@ -122,11 +122,13 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
             onStop={handleStop}
             onOpenDetail={setDetailSerial}
             onReconnect={handleReconnect}
+            onDisconnect={(serial) => scrcpy.disconnectDevice(serial)}
           />
         </div>
 
         <BottomPanel
           selectedDevices={selectedDevices}
+          onlineDevices={onlineDevices}
           scriptsDir={scriptsDir}
           onScriptsDirChange={onScriptsDirChange}
           logs={scrcpy.logs}

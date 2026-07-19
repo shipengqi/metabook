@@ -17,23 +17,22 @@ interface UseMultiDeviceParams {
 export function useMultiDevice({ devices, offlineDevices, runningDevices, scrcpyPath }: UseMultiDeviceParams) {
   const [multiMode, setMultiMode] = useState(false);
   const [selectedDevices, setSelectedDevices] = useState<Set<string>>(new Set());
-  const [deviceGroups, setDeviceGroups] = useState<DeviceGroup[]>([]);
+  const [deviceGroups, setDeviceGroups] = useState<DeviceGroup[]>(() => {
+    try {
+      const saved = localStorage.getItem(LS_GROUPS);
+      if (saved) return JSON.parse(saved);
+    } catch { /* ignore malformed storage */ }
+    return [];
+  });
   const [activeGroupId, setActiveGroupId] = useState<string>('all');
   const [deviceScreenshots, setDeviceScreenshots] = useState<Record<string, DeviceScreenshot>>({});
-  const [screencapInterval, setScreencapInterval] = useState(3000);
-  const [showConnectedOnly, setShowConnectedOnly] = useState(false);
-
-  // ── Persistence: load ────────────────────────────────────────────────────
-  useEffect(() => {
-    try {
-      const groups = localStorage.getItem(LS_GROUPS);
-      if (groups) setDeviceGroups(JSON.parse(groups));
-      const interval = localStorage.getItem(LS_INTERVAL);
-      if (interval) setScreencapInterval(Number(interval));
-      const connectedOnly = localStorage.getItem(LS_CONNECTED_ONLY);
-      if (connectedOnly) setShowConnectedOnly(connectedOnly === 'true');
-    } catch { /* ignore malformed storage */ }
-  }, []);
+  const [screencapInterval, setScreencapInterval] = useState<number>(() => {
+    const saved = localStorage.getItem(LS_INTERVAL);
+    return saved ? Number(saved) : 3000;
+  });
+  const [showConnectedOnly, setShowConnectedOnly] = useState<boolean>(() => {
+    return localStorage.getItem(LS_CONNECTED_ONLY) === 'true';
+  });
 
   useEffect(() => {
     localStorage.setItem(LS_GROUPS, JSON.stringify(deviceGroups));
@@ -70,11 +69,11 @@ export function useMultiDevice({ devices, offlineDevices, runningDevices, scrcpy
     const group: DeviceGroup = {
       id: `group_${Date.now()}`,
       name,
-      deviceSerials: [...selectedDevices],
+      deviceSerials: [],
     };
     setDeviceGroups(prev => [...prev, group]);
     setActiveGroupId(group.id);
-  }, [selectedDevices]);
+  }, []);
 
   const deleteGroup = useCallback((id: string) => {
     setDeviceGroups(prev => prev.filter(g => g.id !== id));

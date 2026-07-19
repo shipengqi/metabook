@@ -113,6 +113,7 @@ export default function MultiToolbar({
       <ToolbarButton
         icon={<PowerOff size={12} />}
         label={t('sidebar.killAdb')}
+        disabled={false}
         onClick={() => setShowKillConfirm(true)}
         variant="red"
       />
@@ -213,7 +214,7 @@ function ToolbarButton({
   variant?: 'default' | 'green' | 'red' | 'primary';
   active?: boolean;
 }) {
-  const base = 'flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-all border';
+  const base = 'flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-all border cursor-pointer disabled:cursor-not-allowed';
   const colors =
     variant === 'green' ? 'border-green-700 text-green-400 hover:bg-green-900/40 disabled:border-zinc-700 disabled:text-zinc-600' :
     variant === 'red' ? 'border-red-800 text-red-400 hover:bg-red-900/40 disabled:border-zinc-700 disabled:text-zinc-600' :
