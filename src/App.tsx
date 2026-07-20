@@ -72,9 +72,19 @@ function App() {
       try {
         const v = await getVersion();
         setAppVersion(v);
-        const { invoke } = await import('@tauri-apps/api/core');
-        await invoke('close_splashscreen');
       } catch (e) { console.error("Initialization failed:", e); }
+
+      // Retry closing the splashscreen until it succeeds — on Windows the
+      // webview can invoke before Tauri has fully registered the command.
+      const { invoke } = await import('@tauri-apps/api/core');
+      for (let i = 0; i < 10; i++) {
+        try {
+          await invoke('close_splashscreen');
+          break;
+        } catch {
+          await new Promise(r => setTimeout(r, 200));
+        }
+      }
     };
     const timer = setTimeout(init, 500);
     return () => clearTimeout(timer);
