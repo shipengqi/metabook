@@ -2,8 +2,8 @@ use tauri::{State, Window, Emitter, Manager};
 use std::process::{Command as StdCommand, Stdio};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::json;
 use crate::ScrcpyState;
@@ -22,6 +22,12 @@ use flate2::read::GzDecoder;
 use tar::Archive;
 
 const AUDIO_FALLBACK_CHAIN: &[&str] = &["aac", "flac", "raw"];
+
+static RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn init_resource_dir(path: PathBuf) {
+    let _ = RESOURCE_DIR.set(path);
+}
 
 fn is_audio_codec_error(text: &str) -> bool {
     let lower = text.to_lowercase();
@@ -61,8 +67,16 @@ fn get_binary_path(binary_name: &str, custom_folder: Option<String>) -> String {
             }
         }
     }
-    
-    // 2. Check local scrcpy-bin folder (relative to executable for portable/production)
+
+    // 2. Check bundled resources (Windows installer / portable package)
+    if let Some(resource_dir) = RESOURCE_DIR.get() {
+        let bundled = resource_dir.join("scrcpy-bin").join(&binary_filename);
+        if bundled.exists() && bundled.is_file() {
+            return bundled.to_string_lossy().to_string();
+        }
+    }
+
+    // 3. Check local scrcpy-bin folder (relative to executable for portable/production)
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
              let local_bin = exe_dir.join("scrcpy-bin").join(&binary_filename);
@@ -72,7 +86,7 @@ fn get_binary_path(binary_name: &str, custom_folder: Option<String>) -> String {
         }
     }
 
-    // 3. Fallback to current working directory scrcpy-bin
+    // 4. Fallback to current working directory scrcpy-bin
     if let Ok(current_dir) = std::env::current_dir() {
         let local_bin = current_dir.join("scrcpy-bin").join(&binary_filename);
         if local_bin.exists() && local_bin.is_file() {
@@ -80,7 +94,7 @@ fn get_binary_path(binary_name: &str, custom_folder: Option<String>) -> String {
         }
     }
 
-    // 4. Return simple name to rely on system PATH
+    // 5. Return simple name to rely on system PATH
     binary_name.to_string()
 }
 
@@ -1955,11 +1969,19 @@ async fn start_server_and_connect(
             .and_then(|p| std::fs::canonicalize(&p).ok())
             .unwrap_or_else(|| scrcpy_bin.clone().into())
     };
+    // Bundled/portable layout: scrcpy-server sits alongside the scrcpy binary.
+    // Homebrew/system layout:  scrcpy-server lives at <prefix>/share/scrcpy/scrcpy-server.
     let server_jar = resolved
-        .parent()                          // bin/
-        .and_then(|p| p.parent())          // scrcpy-VERSION/
-        .map(|p| p.join("share/scrcpy/scrcpy-server"))
+        .parent()
+        .map(|bin_dir| bin_dir.join("scrcpy-server"))
         .filter(|p| p.exists())
+        .or_else(|| {
+            resolved
+                .parent()                          // bin/
+                .and_then(|p| p.parent())          // scrcpy-VERSION/ or prefix/
+                .map(|p| p.join("share/scrcpy/scrcpy-server"))
+                .filter(|p| p.exists())
+        })
         .ok_or_else(|| format!("scrcpy-server not found (resolved scrcpy to {})", resolved.display()))?;
 
     let server_jar_str = server_jar.to_string_lossy().to_string();
