@@ -1,4 +1,4 @@
-import { X, AlertTriangle, AlertCircle, Info, CheckCircle2 } from 'lucide-react';
+import { X, TriangleAlert, CircleAlert, Info, CircleCheck } from 'lucide-react';
 import React from 'react';
 
 type ModalKind = 'warning' | 'error' | 'info' | 'success';
@@ -32,13 +32,13 @@ export default function ThemedModal({
 
     const config = {
         warning: {
-            icon: <AlertTriangle size={22} className="text-amber-400" />,
+            icon: <TriangleAlert size={22} className="text-amber-400" />,
             border: 'border-amber-500/30',
             bg: 'bg-amber-500/5',
             glow: 'from-amber-500/20'
         },
         error: {
-            icon: <AlertCircle size={22} className="text-red-400" />,
+            icon: <CircleAlert size={22} className="text-red-400" />,
             border: 'border-red-500/30',
             bg: 'bg-red-500/5',
             glow: 'from-red-500/20'
@@ -50,7 +50,7 @@ export default function ThemedModal({
             glow: 'from-primary/20'
         },
         success: {
-            icon: <CheckCircle2 size={22} className="text-emerald-400" />,
+            icon: <CircleCheck size={22} className="text-emerald-400" />,
             border: 'border-emerald-500/30',
             bg: 'bg-emerald-500/5',
             glow: 'from-emerald-500/20'

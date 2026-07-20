@@ -1,5 +1,5 @@
 import React from 'react';
-import { Terminal, Code2, ChevronDown, ChevronUp } from 'lucide-react';
+import { Terminal, CodeXml, ChevronDown, ChevronUp } from 'lucide-react';
 import ScriptPanel from './ScriptPanel';
 import LogPanel from '../LogPanel';
 import { useI18n } from '../../i18n';
@@ -41,7 +41,7 @@ export default function BottomPanel({
         <TabButton
           active={activeTab === 'script'}
           onClick={() => { setActiveTab('script'); setCollapsed(false); }}
-          icon={<Code2 size={11} />}
+          icon={<CodeXml size={11} />}
           label={t('multi.bottomPanel.scriptExecution')}
         />
         <TabButton

@@ -194,30 +194,30 @@ function App() {
             />
           </div>
         </div>
-
-        <OnboardingModal
-          isOpen={isOnboardingOpen}
-          onClose={() => setIsOnboardingOpen(false)}
-          binaryStatus={scrcpyStatus}
-          onDownload={downloadScrcpy}
-          isDownloading={isDownloading}
-          downloadProgress={downloadProgress}
-          onComplete={completeOnboarding}
-        />
-
-        <ThemedModal
-          isOpen={alertState.isOpen}
-          onClose={() => setAlertState(prev => ({ ...prev, isOpen: false }))}
-          title={alertState.title}
-          message={alertState.message}
-          kind={alertState.kind}
-          actionLabel={alertState.actionLabel}
-          onAction={alertState.onAction}
-          showCancel={alertState.showCancel}
-          cancelLabel={alertState.cancelLabel}
-          onCancel={alertState.onCancel}
-        />
       </div>
+
+      <OnboardingModal
+        isOpen={isOnboardingOpen}
+        onClose={() => setIsOnboardingOpen(false)}
+        binaryStatus={scrcpyStatus}
+        onDownload={downloadScrcpy}
+        isDownloading={isDownloading}
+        downloadProgress={downloadProgress}
+        onComplete={completeOnboarding}
+      />
+
+      <ThemedModal
+        isOpen={alertState.isOpen}
+        onClose={() => setAlertState(prev => ({ ...prev, isOpen: false }))}
+        title={alertState.title}
+        message={alertState.message}
+        kind={alertState.kind}
+        actionLabel={alertState.actionLabel}
+        onAction={alertState.onAction}
+        showCancel={alertState.showCancel}
+        cancelLabel={alertState.cancelLabel}
+        onCancel={alertState.onCancel}
+      />
     </ErrorBoundary>
   );
 }

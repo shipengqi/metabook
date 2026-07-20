@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Download, FolderOpen, RefreshCcw, Palette, HelpCircle, X, ExternalLink, Languages, ChevronDown, Sun, Moon, Monitor } from 'lucide-react';
+import { Download, FolderOpen, RefreshCcw, Palette, CircleQuestionMark, X, ExternalLink, Languages, ChevronDown, Sun, Moon, Monitor } from 'lucide-react';
 import { SUPPORTED_LOCALES, useI18n, type Locale } from '../i18n';
 
 interface HeaderProps {
@@ -40,7 +40,7 @@ export default function Header({ onThemeChange, currentTheme, colorMode, onColor
                     <div className="glass max-w-md w-full p-6 rounded-2xl border border-zinc-800 shadow-2xl animate-in fade-in zoom-in-95 duration-200 bg-zinc-950/90">
                         <div className="flex justify-between items-center mb-4">
                             <h3 className="text-sm font-black uppercase tracking-widest text-primary flex items-center gap-2">
-                                <HelpCircle size={18} /> {t('header.manualSetupGuide')}
+                                <CircleQuestionMark size={18} /> {t('header.manualSetupGuide')}
                             </h3>
                             <button onClick={() => setShowHelp(false)} className="text-zinc-500 hover:text-white transition-colors">
                                 <X size={20} />
@@ -189,7 +189,7 @@ export default function Header({ onThemeChange, currentTheme, colorMode, onColor
                         className="px-4 py-2 glass rounded-xl border border-primary/50 text-primary hover:text-white transition-all hover:scale-105 hover:bg-primary/20 shadow-[0_0_15px_rgba(139,92,246,0.2)] flex items-center gap-2 group/help animate-pulse hover:animate-none"
                         title={t('header.setupHelpTitle')}
                     >
-                        <HelpCircle size={18} className="group-hover/help:rotate-12 transition-transform" />
+                        <CircleQuestionMark size={18} className="group-hover/help:rotate-12 transition-transform" />
                         <span className="text-[10px] font-black uppercase tracking-widest">{t('header.setupHelp')}</span>
                     </button>
                 )}

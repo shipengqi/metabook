@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, Square, UploadCloud, Package, Terminal, Camera, RefreshCw, PlusCircle, PowerOff } from 'lucide-react';
+import { Play, Square, CloudUpload, Package, Terminal, Camera, RefreshCw, CirclePlus, PowerOff } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useI18n } from '../../i18n';
 import ThemedModal from '../ThemedModal';
@@ -105,7 +105,7 @@ export default function MultiToolbar({
 
       {/* Add device */}
       <ToolbarButton
-        icon={<PlusCircle size={12} />}
+        icon={<CirclePlus size={12} />}
         label={t('multi.toolbar.addDevice')}
         disabled={!apiKeyValid}
         onClick={onAddDevice}
@@ -125,7 +125,7 @@ export default function MultiToolbar({
 
       {/* Send file */}
       <ToolbarButton
-        icon={<UploadCloud size={12} />}
+        icon={<CloudUpload size={12} />}
         label={t('multi.toolbar.sendFile')}
         disabled={!hasSelected}
         onClick={handlePushFile}

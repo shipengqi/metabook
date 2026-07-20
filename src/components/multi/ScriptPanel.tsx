@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, Square, RefreshCw, FolderOpen, FolderSearch, AlertCircle, CheckCircle } from 'lucide-react';
+import { Play, Square, RefreshCw, FolderOpen, FolderSearch, CircleAlert, CircleCheckBig } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useScriptEngine } from '../../hooks/useScriptEngine';
 import { BtnTooltip } from '../Tooltip';
@@ -50,9 +50,9 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
         {/* Python status */}
         <div className="flex items-center gap-1">
           {pythonStatus ? (
-            <><CheckCircle size={10} className="text-green-400" /><span className="text-[10px] text-green-400">{pythonStatus}</span></>
+            <><CircleCheckBig size={10} className="text-green-400" /><span className="text-[10px] text-green-400">{pythonStatus}</span></>
           ) : (
-            <><AlertCircle size={10} className="text-red-400" /><span className="text-[10px] text-red-400">{t('multi.scriptPanel.pythonNotFound')}</span></>
+            <><CircleAlert size={10} className="text-red-400" /><span className="text-[10px] text-red-400">{t('multi.scriptPanel.pythonNotFound')}</span></>
           )}
         </div>
 
