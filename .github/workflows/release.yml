@@ -24,12 +24,14 @@ jobs:
     env:
       PKG_CONFIG_ALLOW_CROSS: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
       - name: Install Rust
@@ -51,6 +53,21 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
+      - name: Generate Changelog
+        id: changelog
+        shell: bash
+        run: |
+          CURRENT_TAG="${{ github.ref_name }}"
+          PREV_TAG=$(git tag --sort=-version:refname | grep -v "^${CURRENT_TAG}$" | head -1)
+          if [ -z "$PREV_TAG" ]; then
+            LOG=$(git log --pretty=format:"- %s (%h)")
+          else
+            LOG=$(git log --pretty=format:"- %s (%h)" "${PREV_TAG}..HEAD")
+          fi
+          echo "BODY<<EOF" >> $GITHUB_OUTPUT
+          echo "$LOG" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -59,7 +76,7 @@ jobs:
         with:
           tagName: v__VERSION__ # tauri-action replaces this with the app version
           releaseName: 'metabook v__VERSION__'
-          releaseBody: 'See the assets below for the release.'
+          releaseBody: ${{ steps.changelog.outputs.BODY }}
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
