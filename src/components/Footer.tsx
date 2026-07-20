@@ -1,4 +1,4 @@
-import { GithubIconIcon, Globe, Heart } from 'lucide-react';
+import { GithubIcon, Globe, Heart } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 export default function Footer({ version }: { version: string }) {
