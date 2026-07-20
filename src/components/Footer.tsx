@@ -1,4 +1,4 @@
-import { Github, Globe, Heart } from 'lucide-react';
+import { GithubIconIcon, Globe, Heart } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 export default function Footer({ version }: { version: string }) {
@@ -9,7 +9,7 @@ export default function Footer({ version }: { version: string }) {
 
             <div className="flex gap-8">
                 <a href="https://github.com/shipengqi" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 group">
-                    <Github size={16} className="text-zinc-600 group-hover:text-white transition-colors" />
+                    <GithubIcon size={16} className="text-zinc-600 group-hover:text-white transition-colors" />
                     <span className="text-[9px] font-bold text-zinc-600 group-hover:text-white uppercase tracking-wider">{t('footer.github')}</span>
                 </a>
                 <a href="https://shipengqi.github.io" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-1 group">
