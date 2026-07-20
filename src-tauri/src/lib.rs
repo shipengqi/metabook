@@ -82,6 +82,10 @@ pub fn run() {
                 processes: Mutex::new(HashMap::new()),
                 rpc_port: Mutex::new(None),
             });
+            // Cache resource dir so get_binary_path() can find bundled binaries
+            if let Ok(resource_dir) = app.path().resource_dir() {
+                commands::init_resource_dir(resource_dir);
+            }
             // Show splashscreen instantly
             if let Some(splash_window) = app.get_webview_window("splashscreen") {
                 splash_window.show().unwrap();

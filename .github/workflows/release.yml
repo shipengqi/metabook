@@ -53,6 +53,10 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
+      - name: Bundle scrcpy binaries (Windows only)
+        if: matrix.platform == 'windows-latest'
+        run: npm run prepare-binaries
+
       - name: Generate Changelog
         id: changelog
         shell: bash
