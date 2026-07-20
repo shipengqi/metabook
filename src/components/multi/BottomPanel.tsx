@@ -29,7 +29,18 @@ export default function BottomPanel({
 }: BottomPanelProps) {
   const { t } = useI18n();
   const [activeTab, setActiveTab] = React.useState<'script' | 'log'>('script');
-  const [collapsed, setCollapsed] = React.useState(false);
+  const [collapsed, setCollapsed] = React.useState(() => {
+    const saved = localStorage.getItem('bottomPanel.collapsed');
+    return saved === null ? true : saved === 'true';
+  });
+
+  const toggleCollapsed = () => {
+    setCollapsed(v => {
+      const next = !v;
+      localStorage.setItem('bottomPanel.collapsed', String(next));
+      return next;
+    });
+  };
 
   return (
     <div
@@ -40,20 +51,20 @@ export default function BottomPanel({
       <div className="flex items-center gap-0 px-2 border-b border-zinc-800/60 flex-shrink-0 h-9">
         <TabButton
           active={activeTab === 'script'}
-          onClick={() => { setActiveTab('script'); setCollapsed(false); }}
+          onClick={() => { setActiveTab('script'); if (collapsed) toggleCollapsed(); }}
           icon={<CodeXml size={11} />}
           label={t('multi.bottomPanel.scriptExecution')}
         />
         <TabButton
           active={activeTab === 'log'}
-          onClick={() => { setActiveTab('log'); setCollapsed(false); }}
+          onClick={() => { setActiveTab('log'); if (collapsed) toggleCollapsed(); }}
           icon={<Terminal size={11} />}
           label={t('multi.bottomPanel.systemLogs')}
         />
         <div className="flex-1" />
         <button
           className="text-zinc-600 hover:text-zinc-400 transition-colors p-1"
-          onClick={() => setCollapsed(v => !v)}
+          onClick={() => toggleCollapsed()}
           title={collapsed ? t('multi.bottomPanel.expand') : t('multi.bottomPanel.collapse')}
         >
           {collapsed ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
