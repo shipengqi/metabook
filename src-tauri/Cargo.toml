@@ -1,6 +1,6 @@
 [package]
 name = "metabook"
-version = "5.1.1"
+version = "5.2.0"
 authors = ["KB-kil0bit"]
 description = "A modern GUI for Scrcpy written in React and Rust"
 edition = "2021"
