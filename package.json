@@ -18,7 +18,7 @@
     "@tauri-apps/plugin-dialog": "2.7.2",
     "browserslist": "4.28.2",
     "caniuse-lite": "1.0.30001806",
-    "lucide-react": "0.564.0",
+    "lucide-react": "1.25.0",
     "react": "19.2.5",
     "react-dom": "19.2.5"
   },
