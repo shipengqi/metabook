@@ -26,6 +26,18 @@ const AUDIO_FALLBACK_CHAIN: &[&str] = &["aac", "flac", "raw"];
 static RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn init_resource_dir(path: PathBuf) {
+    // Tauri on Windows returns a \\?\ extended-length prefix via Rust's path
+    // canonicalization. POSIX-style C programs (scrcpy) call stat() via MSVC
+    // CRT which does not recognize \\?\ and reports ENOENT. Strip it here.
+    #[cfg(target_os = "windows")]
+    let path = {
+        let s = path.to_string_lossy();
+        if s.starts_with(r"\\?\") {
+            PathBuf::from(s[4..].to_string())
+        } else {
+            path
+        }
+    };
     let _ = RESOURCE_DIR.set(path);
 }
 
