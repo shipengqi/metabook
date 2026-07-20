@@ -1,5 +1,5 @@
 import React from 'react';
-import { Smartphone, RefreshCw, Usb, Wifi, UploadCloud, Zap } from 'lucide-react';
+import { Smartphone, RefreshCw, Usb, Wifi, CloudUpload, Zap } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 export interface SidebarProps {
@@ -281,7 +281,7 @@ export default function Sidebar({
                 className="glass p-5 rounded-xl flex flex-col items-center justify-center space-y-2 cursor-pointer hover:bg-primary/5 transition-all border-2 border-dashed border-zinc-800/50 hover:border-primary/30 group bg-zinc-900/40 backdrop-blur-md"
             >
                 <div className="p-3 bg-primary/10 rounded-full group-hover:bg-primary/20 transition-colors">
-                    <UploadCloud className="text-primary group-hover:scale-110 transition-transform" size={24} />
+                    <CloudUpload className="text-primary group-hover:scale-110 transition-transform" size={24} />
                 </div>
                 <div className="text-center">
                     <h3 className="text-[11px] font-black text-zinc-300 uppercase tracking-widest">{t('sidebar.flashPushFiles')}</h3>

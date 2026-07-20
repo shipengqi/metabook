@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Monitor, Camera, LayoutGrid, ChevronDown, Lock, Unlock, Settings2, Video, ExternalLink, Keyboard, Mouse } from 'lucide-react';
+import { Monitor, Camera, LayoutGrid, ChevronDown, Lock, LockOpen, Settings2, Video, ExternalLink, Keyboard, Mouse } from 'lucide-react';
 import { RenderDriverSupport, ScrcpyConfig } from '../../hooks/useScrcpy';
 import Tooltip from '../Tooltip';
 import { buildRendererOptions, mapRendererSelection } from './rendererOptions';
@@ -458,7 +458,7 @@ export default function ControlPanel({
                                             className={`flex items-center gap-1.5 transition-colors ${config.aspectRatioLock ? 'text-primary' : 'text-zinc-600 hover:text-zinc-400'}`}
                                             title={t('controlPanel.ratioLockTitle')}
                                         >
-                                            {config.aspectRatioLock ? <Lock size={10} /> : <Unlock size={10} />}
+                                            {config.aspectRatioLock ? <Lock size={10} /> : <LockOpen size={10} />}
                                             <span className="text-[8px] font-black uppercase tracking-tighter">{t('controlPanel.ratioLock')}</span>
                                         </button>
                                     </div>

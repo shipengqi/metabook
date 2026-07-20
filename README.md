@@ -47,6 +47,39 @@ npm run tauri build  # Production
 
 The [Release CI](.github/workflows/release.yml) builds for macOS (universal), Linux, and Windows, then creates a draft release on GitHub. Review the draft and publish it when ready.
 
+## Upgrading Tauri
+
+Tauri requires the Rust crate (`tauri`) and the NPM package (`@tauri-apps/api`, `@tauri-apps/cli`) to share the same **major.minor** version. Bump them together in one commit to avoid CI failures.
+
+1. Update the NPM packages in `package.json`:
+
+   ```json
+   "@tauri-apps/api": "2.X.Y",
+   "@tauri-apps/cli": "2.X.Y"
+   ```
+
+2. Update the Rust crate version in `src-tauri/Cargo.toml` to the matching minor:
+
+   ```toml
+   tauri = { version = "2.X", features = [] }
+   ```
+
+3. Regenerate the lock files:
+
+   ```bash
+   npm install                        # updates package-lock.json
+   cd src-tauri && cargo update -p tauri   # updates Cargo.lock
+   ```
+
+4. Commit everything together:
+
+   ```bash
+   git add package.json package-lock.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+   git commit -m "chore: upgrade tauri to 2.X"
+   ```
+
+> **Why not let Dependabot handle it?** Dependabot opens separate PRs for npm and cargo, which land independently and break the version alignment check. The [dependabot config](.github/dependabot.yml) therefore restricts `@tauri-apps/*` to patch-only auto-updates. Minor/major bumps must be done manually across both ecosystems in a single commit.
+
 ## Scripts (Python)
 
 The `scripts/` directory contains Python automation scripts for controlling Android devices.

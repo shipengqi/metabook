@@ -1,5 +1,5 @@
 import React, { ErrorInfo, ReactNode } from "react";
-import { AlertCircle, Download, RefreshCcw } from "lucide-react";
+import { CircleAlert, Download, RefreshCcw } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { I18nContext } from "../i18n";
 import { en } from "../i18n/locales/en";
@@ -83,7 +83,7 @@ export default class ErrorBoundary extends React.Component<Props, State> {
                 <div className="min-h-screen bg-zinc-950 flex items-center justify-center p-6 text-zinc-200 font-sans">
                     <div className="max-w-md w-full glass border border-red-500/20 bg-red-500/5 p-8 rounded-3xl space-y-6 text-center shadow-2xl backdrop-blur-xl">
                         <div className="inline-flex p-4 bg-red-500/10 rounded-2xl text-red-500 mb-2">
-                            <AlertCircle size={40} />
+                            <CircleAlert size={40} />
                         </div>
 
                         <div className="space-y-2">

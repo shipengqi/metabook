@@ -1,4 +1,4 @@
-import { CheckCircle2, Download, Cpu, ArrowRight, X, ExternalLink, HelpCircle } from 'lucide-react';
+import { CircleCheck, Download, Cpu, ArrowRight, X, ExternalLink, CircleQuestionMark } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 interface OnboardingModalProps {
@@ -73,7 +73,7 @@ export default function OnboardingModal({
                                         ? 'bg-emerald-500/10 border-emerald-500/50 shadow-[0_0_15px_rgba(16,185,129,0.2)]'
                                         : 'bg-zinc-900 border-zinc-800'
                                         }`}>
-                                        {isReady ? <CheckCircle2 size={20} className="text-emerald-400" /> : <Cpu size={20} className="text-zinc-500" />}
+                                        {isReady ? <CircleCheck size={20} className="text-emerald-400" /> : <Cpu size={20} className="text-zinc-500" />}
                                     </div>
                                 </div>
 
@@ -109,7 +109,7 @@ export default function OnboardingModal({
 
                                             <div className="pt-6 border-t border-zinc-900">
                                                 <div className="flex items-center gap-2 text-zinc-500 mb-2">
-                                                    <HelpCircle size={14} />
+                                                    <CircleQuestionMark size={14} />
                                                     <span className="text-[10px] font-black uppercase tracking-widest">{t('onboarding.manualSetupFallback')}</span>
                                                 </div>
                                                 <p className="text-[10px] text-zinc-600 mb-3 leading-loose">

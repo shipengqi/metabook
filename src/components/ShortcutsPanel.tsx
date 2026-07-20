@@ -1,11 +1,11 @@
-import { Maximize, Home, ChevronLeft, List, Power, RotateCw, Clipboard, MonitorOff, Keyboard } from 'lucide-react';
+import { Maximize, House, ChevronLeft, List, Power, RotateCw, Clipboard, MonitorOff, Keyboard } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 export default function ShortcutsPanel() {
     const { t } = useI18n();
     const shortcuts = [
         { label: t('shortcuts.full'), key: "F", icon: Maximize },
-        { label: t('shortcuts.home'), key: "H", icon: Home },
+        { label: t('shortcuts.home'), key: "H", icon: House },
         { label: t('shortcuts.back'), key: "B", icon: ChevronLeft },
         { label: t('shortcuts.recents'), key: "S", icon: List },
         { label: t('shortcuts.power'), key: "P", icon: Power },
