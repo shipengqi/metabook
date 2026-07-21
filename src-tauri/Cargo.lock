@@ -2110,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "metabook"
-version = "5.2.1"
+version = "5.2.2"
 dependencies = [
  "bitflags 2.13.1",
  "chrono",

@@ -193,7 +193,7 @@ function App() {
             version={appVersion}
           />
 
-          <div className="flex-1 overflow-hidden">
+          <div className="flex-1 overflow-hidden min-h-0">
             <MultiDeviceView
               multi={multi}
               scrcpy={scrcpy}
