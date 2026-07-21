@@ -147,10 +147,10 @@ fn get_app_version(app: tauri::AppHandle) -> String {
 
 #[tauri::command]
 async fn close_splashscreen(app: tauri::AppHandle) {
-    if let Some(main_window) = app.get_webview_window("main") {
-        main_window.show().unwrap();
-    }
     if let Some(splash_window) = app.get_webview_window("splashscreen") {
-        splash_window.close().unwrap();
+        let _ = splash_window.close();
+    }
+    if let Some(main_window) = app.get_webview_window("main") {
+        let _ = main_window.show();
     }
 }

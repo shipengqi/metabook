@@ -82,7 +82,7 @@ function App() {
           await invoke('close_splashscreen');
           break;
         } catch {
-          await new Promise(r => setTimeout(r, 200));
+          await new Promise(r => setTimeout(r, 500));
         }
       }
     };
@@ -166,7 +166,7 @@ function App() {
   return (
     <ErrorBoundary>
       <div
-        className="min-h-screen font-sans selection:bg-primary selection:text-on-primary overflow-hidden flex flex-col transition-opacity duration-1000 ease-in-out"
+        className="h-full font-sans selection:bg-primary selection:text-on-primary overflow-hidden flex flex-col transition-opacity duration-1000 ease-in-out"
         style={{ backgroundColor: 'var(--bg-base)', color: 'var(--text-base)', opacity: 0, animation: 'fadeIn 0.8s ease-out forwards' }}
       >
         <style>{`
@@ -178,7 +178,7 @@ function App() {
         <div className="fixed inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] opacity-20 pointer-events-none z-0" />
         <div className="fixed top-[-50%] left-[-50%] w-[200%] h-[200%] bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-primary/30 via-transparent to-transparent pointer-events-none z-0" />
 
-        <div className="relative z-10 flex flex-col h-screen">
+        <div className="relative z-10 flex flex-col flex-1 min-h-0">
           <Header
             onThemeChange={setTheme}
             currentTheme={theme}

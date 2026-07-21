@@ -1779,10 +1779,24 @@ pub async fn screencap_device(device: String, custom_path: Option<String>) -> Re
 
     let bytes = output.stdout;
 
-    // On Windows, ADB opens the pipe in text mode which inserts \r before \n,
-    // corrupting the PNG binary. Strip all \r bytes.
+    // On Windows, ADB opens the pipe in text mode which turns every \n (0x0A)
+    // into \r\n (0x0D 0x0A), corrupting PNG binary data. Replace \r\n pairs
+    // with \n only — do NOT strip lone \r bytes, as 0x0D is valid in PNG data.
     #[cfg(target_os = "windows")]
-    let bytes: Vec<u8> = bytes.into_iter().filter(|&b| b != b'\r').collect();
+    let bytes: Vec<u8> = {
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                // skip the \r, keep the \n on the next iteration
+                i += 1;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        out
+    };
 
     #[cfg(not(target_os = "windows"))]
     let bytes = bytes;
