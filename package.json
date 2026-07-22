@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@tailwindcss/postcss": "4.3.3",
-    "@tauri-apps/api": "2.10.1",
+    "@tauri-apps/api": "2.11.1",
     "@tauri-apps/plugin-dialog": "2.7.2",
     "browserslist": "4.28.6",
     "caniuse-lite": "1.0.30001806",
