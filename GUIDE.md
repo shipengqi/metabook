@@ -24,7 +24,6 @@
 - **USB 数据线**：高质量数据线（避免使用仅充电线）。
 - **电脑**：Windows、macOS 或 Linux。
 - **Scrcpy 二进制文件**：应用可自动下载，也可自行提供。
-
 ---
 
 ## 🚀 安装指南
@@ -173,114 +172,100 @@ Android 端唯一的要求是**启用 USB 调试**（参见 [Android 设备配�
 
 ## 🤖 脚本引擎
 
-脚本引擎允许通过 Python 脚本在一台或多台 Android 设备上自动执行操作。脚本运行于电脑端，通过本地 RPC 连接与应用通信。
+脚本引擎允许通过 Rhai 脚本在一台或多台 Android 设备上自动执行操作。Rhai 解释器已内置于 MetaBook，**无需安装任何额外工具**（不需要 Python、Node.js 或其他 runtime）。
 
 > **重要提示**：执行脚本前，需控制的每台设备都必须有**正在运行的镜像会话**。请先启动镜像（参见 [启动镜像会话](#-启动镜像会话)）。
 
 ### 配置
 
-1. 将 `.py` 脚本文件放入电脑上的某个文件夹。
+1. 将 `.rhai` 脚本文件放入电脑上的某个文件夹（可使用随附的 `automation/` 目录作为起点）。
 2. 打开 MetaBook 的 **脚本引擎** 面板。
-3. 点击 **脚本目录** 旁的文件夹图标，选择该文件夹。
+3. 点击文件夹图标，选择脚本所在目录。
 4. 脚本将出现在脚本列表中。
-
-如需使用图像匹配、OCR 或 OSS 上传功能，请按需安装可选依赖：
-
-```bash
-# 图像匹配：screenshot()、find_image()、wait_image()
-pip install opencv-python-headless numpy
-
-# OCR 文字识别：find_text()、wait_text()
-pip install "rapidocr>=3.9" onnxruntime
-
-# OSS 截图上传：capture_burst() oss= 参数
-pip install oss2
-```
-
-> **注意**：必须安装到脚本实际使用的 Python 环境中。如果报 `ModuleNotFoundError`，错误信息里会显示当前 Python 路径，直接用它来安装：
-> ```bash
-> /path/to/python -m pip install <package>
-> ```
-
-> **网络较慢或安装失败？** 可指定国内镜像源加速下载：
->
-> ```bash
-> pip install opencv-python-headless numpy oss2 -i https://pypi.tuna.tsinghua.edu.cn/simple
-> pip install "rapidocr>=3.9" onnxruntime -i https://pypi.tuna.tsinghua.edu.cn/simple
-> ```
->
-> 其他可用镜像：
-> - 阿里云：`https://mirrors.aliyun.com/pypi/simple`
-> - 腾讯云：`https://mirrors.cloud.tencent.com/pypi/simple`
-> - 华为云：`https://repo.huaweicloud.com/repository/pypi/simple`
 
 ### 运行脚本
 
 1. 在 **脚本引擎** 面板中，选择一台或多台正在镜像的设备。
-2. 从列表中选择要运行的脚本。
-3. 点击 **运行**，输出（stdout/stderr）将实时显示在下方日志面板中。
+2. 从列表中选择要运行的脚本（`.rhai` 文件）。
+3. 点击 **运行**，日志实时显示在下方面板中。
 4. 点击 **停止** 可随时终止正在运行的脚本。
+
+选中多台设备时，每台设备会并发独立执行同一脚本，无需额外编写并发代码。
 
 ### 编写脚本
 
-每个脚本必须从 `device_api.py`（由启动器自动注入）中导入并调用 `setup()`：
+脚本语法接近 JavaScript，直接调用内置函数操作设备：
 
-```python
-from device_api import setup, Device
+```rhai
+// 从后台获取任务配置
+let task = fetch_task("my-task");
 
-def main():
-    devices = setup()          # 连接所有选中的设备
-    for dev in devices:
-        dev.press("HOME")
-        dev.sleep(1)
-        dev.tap(540, 960)
+// 启动 App
+start_app("com.ss.android.ugc.aweme");
+sleep(3.0);
 
-if __name__ == "__main__":
-    main()
+// 点击、输入、按键
+tap(coord("dy.search_btn"));
+type_text(task.keyword);
+press("ENTER");
+sleep(2.0);
+
+// 条件判断和循环
+for phrase in task.phrases {
+    tap(coord("dy.comment_input"));
+    clear_and_type(phrase);
+    press("ENTER");
+    comment_sleep(task.comment_interval);
+}
 ```
 
-### `device_api.py` — 方法参考
+### 内置函数参考
 
-| 方法 | 说明 |
-|--------|-------------|
+| 函数 | 说明 |
+|------|------|
 | `tap(x, y)` | 点击像素坐标 `(x, y)` |
-| `swipe(x1, y1, x2, y2, duration_ms=300)` | 从一点滑动到另一点 |
-| `text(s)` | 输入一段文字 |
-| `press(key)` | 按下硬件按键（见下方按键列表） |
-| `screenshot()` | 截图——返回 OpenCV `numpy` 数组（需安装 `opencv-python-headless`） |
-| `find_image(path, threshold=0.8)` | 在屏幕上查找模板图片——返回 `(cx, cy)` 或 `None` |
-| `wait_image(path, timeout_s=10, threshold=0.8)` | 等待模板出现——返回坐标或超时时返回 `None` |
-| `find_text(text, region=None, min_confidence=0.6)` | OCR 识别屏幕文字——返回 `(cx, cy)` 或 `None`（需安装 `rapidocr`） |
-| `wait_text(text, timeout_s=10, region=None)` | 等待文字出现——返回坐标或超时时返回 `None` |
+| `tap(coord_key)` | 按坐标配置文件中的 key 点击（自动适配分辨率） |
+| `human_tap(x, y)` | 带随机抖动的点击，模拟真实手指 |
+| `swipe(x1, y1, x2, y2)` | 从一点滑动到另一点（默认 300ms） |
+| `swipe(x1, y1, x2, y2, ms)` | 指定时长的滑动 |
+| `swipe(from_key, to_key)` | 按坐标 key 滑动 |
+| `scroll_up(dist?)` | 向上滚动（默认 500px） |
+| `scroll_down(dist?)` | 向下滚动 |
+| `type_text(s)` | 输入文字（中文自动走剪贴板粘贴） |
+| `clear_and_type(s)` | 全选清空后输入 |
+| `press(key)` | 按硬件键（见下方） |
+| `start_app(package)` | 启动 App，如 `"com.ss.android.ugc.aweme"` |
+| `shell(cmd)` | 执行 `adb shell` 命令，返回输出字符串 |
 | `sleep(seconds)` | 暂停执行 |
-| `disconnect()` | 释放设备控制套接字 |
+| `comment_sleep(interval)` | 评论间隔：0 = 随机 2-5s；>0 = interval ±20% 抖动 |
+| `coord(key)` | 返回 `[x, y]`，按设备分辨率/型号自动适配 |
+| `screen_size()` | 返回 `[width, height]` |
+| `screenshot_save(label)` | 截图保存到 `screenshots/` 目录，返回文件路径 |
+| `fetch_task(name)` | 从后台 API 获取任务配置，返回包含 `keyword`、`phrases`、`comment_interval` 的 map |
+| `device_serial()` | 返回当前设备序列号 |
+| `print(msg)` | 输出日志到面板 |
 
 **`press()` 支持的按键名称：**
 `HOME`、`BACK`、`RECENT`、`POWER`、`VOLUME_UP`、`VOLUME_DOWN`、`ENTER`
 
-### 多设备并发执行
+### 坐标配置
 
-使用 `ThreadPoolExecutor` 在多台设备上并发运行同一流程：
+坐标定义在脚本目录下的 `configs/ui_coords.json`，使用屏幕比例（0.0–1.0）存储，自动适配不同分辨率：
 
-```python
-from concurrent.futures import ThreadPoolExecutor
-from device_api import setup, Device
-
-def run_on_device(dev: Device):
-    dev.press("HOME")
-    dev.sleep(1)
-    dev.swipe(540, 1500, 540, 500, duration_ms=400)
-
-def main():
-    devices = setup()
-    with ThreadPoolExecutor(max_workers=len(devices)) as ex:
-        list(ex.map(run_on_device, devices))
-
-if __name__ == "__main__":
-    main()
+```json
+{
+  "default": {
+    "dy.search_btn": [0.93, 0.075],
+    "dy.comment_input": [0.223, 0.952]
+  }
+}
 ```
 
-完整示例参见 `scripts/example.py`。
+可按设备型号或分辨率（如 `"1080x2280"`）添加独立配置覆盖默认值。
+
+### 后台任务配置
+
+在 `configs/backend.json` 中配置后台服务地址（参考 `configs/backend.json.example`）。`fetch_task(name)` 会读取此文件并向后台 API 请求任务数据。
 
 ---
 

@@ -376,7 +376,6 @@ export const en = {
             selectApk: 'Select APK',
         },
         scriptPanel: {
-            pythonNotFound: 'Python not found',
             noScripts: '(no scripts)',
             refreshScripts: 'Refresh script list',
             openDir: 'Open directory: {dir}',

@@ -2,7 +2,11 @@
   "permissions": {
     "allow": [
       "Bash(npm run *)",
-      "mcp__tavily__tavily_search"
+      "mcp__tavily__tavily_search",
+      "Bash(xargs sed -n '330,380p')",
+      "Bash(xargs sed -n '512,570p')",
+      "Bash(xargs sed -n '482,515p')",
+      "Bash(grep \"\\\\.py$\")"
     ]
   }
 }

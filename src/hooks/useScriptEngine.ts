@@ -11,15 +11,7 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
   const [scripts, setScripts] = useState<string[]>([]);
   const [selectedScript, setSelectedScript] = useState<string>('');
   const [currentRun, setCurrentRun] = useState<ScriptRun | null>(null);
-  const [pythonStatus, setPythonStatus] = useState<string>('');
   const logIdRef = useRef(0);
-
-  // Check Python on mount
-  useEffect(() => {
-    invoke<string>('check_python')
-      .then(v => setPythonStatus(v))
-      .catch(() => setPythonStatus(''));
-  }, []);
 
   // Listen for script log events
   useEffect(() => {
@@ -100,7 +92,6 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
     selectedScript,
     setSelectedScript,
     currentRun,
-    pythonStatus,
     refreshScripts,
     runScript,
     stopScript,

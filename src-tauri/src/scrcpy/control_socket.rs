@@ -14,6 +14,9 @@ pub struct ControlSocket {
     /// True when this socket was created by a headless scrcpy started for script use.
     /// On disconnect_control, a headless process should be killed; a mirror session should not.
     pub headless: bool,
+    /// Unique id for this session; writer tasks check this before evicting so a stale
+    /// task from a previous session cannot evict a newer session's socket.
+    pub session_id: u64,
 }
 
 pub struct ControlSockets {

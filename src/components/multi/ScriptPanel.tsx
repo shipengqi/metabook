@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, Square, RefreshCw, FolderOpen, FolderSearch, CircleAlert, CircleCheckBig } from 'lucide-react';
+import { Play, Square, RefreshCw, FolderOpen, FolderSearch } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useScriptEngine } from '../../hooks/useScriptEngine';
 import { BtnTooltip } from '../Tooltip';
@@ -19,7 +19,6 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
     selectedScript,
     setSelectedScript,
     currentRun,
-    pythonStatus,
     refreshScripts,
     runScript,
     stopScript,
@@ -47,15 +46,6 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
     <div className="flex flex-col h-full">
       {/* Header */}
       <div className="flex items-center gap-2 px-3 py-2 border-b border-zinc-800/60 flex-shrink-0">
-        {/* Python status */}
-        <div className="flex items-center gap-1">
-          {pythonStatus ? (
-            <><CircleCheckBig size={10} className="text-green-400" /><span className="text-[10px] text-green-400">{pythonStatus}</span></>
-          ) : (
-            <><CircleAlert size={10} className="text-red-400" /><span className="text-[10px] text-red-400">{t('multi.scriptPanel.pythonNotFound')}</span></>
-          )}
-        </div>
-
         <div className="flex-1" />
 
         {/* Controls */}
@@ -116,7 +106,7 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
             <button
               className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border border-green-700 text-green-400 hover:bg-green-900/40 transition-all disabled:border-zinc-700 disabled:text-zinc-600 disabled:cursor-not-allowed"
               onClick={() => runScript(selectedList)}
-              disabled={!selectedScript || selectedList.length === 0 || !pythonStatus || !apiKeyValid}
+              disabled={!selectedScript || selectedList.length === 0 || !apiKeyValid}
             >
               <Play size={11} /> {t('multi.scriptPanel.run')}
             </button>

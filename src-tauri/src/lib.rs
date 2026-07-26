@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 use tokio::process::Child;
+use tokio_util::sync::CancellationToken;
 use crate::scrcpy::control_socket::ControlSocket;
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
@@ -20,8 +21,7 @@ pub struct ControlState {
 }
 
 pub struct ScriptState {
-    pub processes: Mutex<HashMap<String, tokio::process::Child>>,
-    pub rpc_port: Mutex<Option<u16>>,
+    pub runs: Mutex<HashMap<String, CancellationToken>>,
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -79,8 +79,7 @@ pub fn run() {
                 sockets: Arc::new(Mutex::new(HashMap::new())),
             });
             app.manage(ScriptState {
-                processes: Mutex::new(HashMap::new()),
-                rpc_port: Mutex::new(None),
+                runs: Mutex::new(HashMap::new()),
             });
             // Cache resource dir so get_binary_path() can find bundled binaries
             if let Ok(resource_dir) = app.path().resource_dir() {
@@ -131,7 +130,7 @@ pub fn run() {
             commands::run_script,
             commands::stop_script,
             commands::list_scripts,
-            commands::check_python,
+            commands::check_runtime,
             commands::open_in_finder,
             close_splashscreen,
             get_app_version

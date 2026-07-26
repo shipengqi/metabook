@@ -378,7 +378,6 @@ export const zhCN: Translations = {
             selectApk: '选择 APK',
         },
         scriptPanel: {
-            pythonNotFound: 'Python 未找到',
             noScripts: '（无脚本）',
             refreshScripts: '刷新脚本列表',
             openDir: '打开目录：{dir}',
