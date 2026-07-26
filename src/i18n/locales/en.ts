@@ -367,7 +367,7 @@ export const en = {
             sendFile: 'Send File',
             installApk: 'Install APK',
             adbShell: 'ADB Shell',
-            adbShellPlaceholder: 'adb shell command...',
+            adbShellPlaceholder: 'shell command, e.g.: input tap 100 200',
             execute: 'Execute',
             saveScreenshots: 'Save Screenshots',
             selected: 'Selected',

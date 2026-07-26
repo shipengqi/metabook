@@ -34,6 +34,13 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
   const isRunning = currentRun?.status === 'running';
   const selectedList = [...selectedDevices].filter(d => onlineDevices.includes(d));
   const { t } = useI18n();
+  const [isRefreshing, setIsRefreshing] = React.useState(false);
+
+  const handleRefresh = async () => {
+    setIsRefreshing(true);
+    await refreshScripts();
+    setIsRefreshing(false);
+  };
 
   const handleSelectDir = async () => {
     const selected = await open({ directory: true, multiple: false, title: t('multi.scriptPanel.selectDirDialogTitle') });
@@ -63,10 +70,11 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
 
           <BtnTooltip text={t('multi.scriptPanel.refreshScripts')}>
             <button
-              className="text-zinc-500 hover:text-zinc-300 transition-colors"
-              onClick={refreshScripts}
+              className="text-zinc-500 hover:text-zinc-300 transition-colors disabled:opacity-40"
+              onClick={handleRefresh}
+              disabled={isRefreshing}
             >
-              <RefreshCw size={12} />
+              <RefreshCw size={12} className={isRefreshing ? 'animate-spin' : ''} />
             </button>
           </BtnTooltip>
 

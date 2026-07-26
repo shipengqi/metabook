@@ -369,7 +369,7 @@ export const zhCN: Translations = {
             sendFile: '发送文件',
             installApk: '安装 APK',
             adbShell: 'ADB Shell',
-            adbShellPlaceholder: 'adb shell 命令...',
+            adbShellPlaceholder: 'shell 命令，例如：input tap 100 200',
             execute: '执行',
             saveScreenshots: '保存截图',
             selected: '已选',
