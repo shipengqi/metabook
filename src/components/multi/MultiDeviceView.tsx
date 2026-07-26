@@ -88,6 +88,7 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
           onSetInterval={setScreencapInterval}
           onAddDevice={() => setAddDeviceOpen(true)}
           onKillAdb={handleKillAdb}
+          onLog={(msg) => scrcpy.setLogs((prev: string[]) => [...prev.slice(-100), msg])}
           apiKeyValid={apiKeyValid}
         />
 

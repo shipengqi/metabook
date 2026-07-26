@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, Square, CloudUpload, Package, Terminal, Camera, RefreshCw, CirclePlus, PowerOff } from 'lucide-react';
+import { Play, Square, CloudUpload, Package, Terminal, Camera, RefreshCw, CirclePlus, PowerOff, CheckCircle, XCircle, Loader } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useI18n } from '../../i18n';
 import ThemedModal from '../ThemedModal';
@@ -11,15 +11,18 @@ interface MultiToolbarProps {
   screencapInterval: number;
   onBatchStart: (devices: string[]) => void;
   onBatchStop: (devices: string[]) => void;
-  onBatchPushFile: (devices: string[], filePath: string) => void;
-  onBatchInstallApk: (devices: string[], filePath: string) => void;
+  onBatchPushFile: (devices: string[], filePath: string) => Promise<any>;
+  onBatchInstallApk: (devices: string[], filePath: string) => Promise<any>;
   onBatchAdbCommand: (devices: string[], cmd: string) => void;
   onSaveScreenshots: (devices: string[]) => void;
   onSetInterval: (ms: number) => void;
   onAddDevice: () => void;
   onKillAdb: () => void;
+  onLog: (msg: string) => void;
   apiKeyValid: boolean;
 }
+
+type OpStatus = { state: 'idle' } | { state: 'loading'; label: string } | { state: 'done'; ok: boolean; msg: string };
 
 export default function MultiToolbar({
   selectedCount,
@@ -35,19 +38,43 @@ export default function MultiToolbar({
   onSetInterval,
   onAddDevice,
   onKillAdb,
+  onLog,
   apiKeyValid,
 }: MultiToolbarProps) {
   const [adbCmd, setAdbCmd] = React.useState('');
   const [showAdbInput, setShowAdbInput] = React.useState(false);
   const [showKillConfirm, setShowKillConfirm] = React.useState(false);
+  const [opStatus, setOpStatus] = React.useState<OpStatus>({ state: 'idle' });
   const { t } = useI18n();
   const selected = [...selectedDevices];
   const hasSelected = selected.length > 0;
 
+  const withStatus = async (label: string, fn: () => Promise<any[]>) => {
+    setOpStatus({ state: 'loading', label });
+    try {
+      const results: any[] = await fn();
+      const failed = results.filter(r => !r.success);
+      if (failed.length === 0) {
+        const msg = `[${label}] 成功 (${results.length} 台设备)`;
+        setOpStatus({ state: 'done', ok: true, msg: `${label} ✓` });
+        onLog(msg);
+      } else {
+        failed.forEach((r: any) => onLog(`[${label}] ${r.device}: ${r.error || 'failed'}`));
+        const errMsg = failed.map((r: any) => `${r.device}: ${r.error || 'failed'}`).join(', ');
+        setOpStatus({ state: 'done', ok: false, msg: errMsg });
+      }
+    } catch (e: any) {
+      const msg = `[${label}] 错误: ${String(e)}`;
+      setOpStatus({ state: 'done', ok: false, msg: String(e) });
+      onLog(msg);
+    }
+    setTimeout(() => setOpStatus({ state: 'idle' }), 3000);
+  };
+
   const handlePushFile = async () => {
     const filePath = await open({ multiple: false, title: t('multi.toolbar.selectFileToPush') });
     if (filePath && typeof filePath === 'string') {
-      onBatchPushFile(selected, filePath);
+      await withStatus(t('multi.toolbar.sendFile'), () => onBatchPushFile(selected, filePath));
     }
   };
 
@@ -58,7 +85,7 @@ export default function MultiToolbar({
       filters: [{ name: 'APK', extensions: ['apk'] }],
     });
     if (filePath && typeof filePath === 'string') {
-      onBatchInstallApk(selected, filePath);
+      await withStatus(t('multi.toolbar.installApk'), () => onBatchInstallApk(selected, filePath));
     }
   };
 
@@ -177,6 +204,21 @@ export default function MultiToolbar({
       />
 
       <div className="flex-1" />
+
+      {/* Op status */}
+      {opStatus.state !== 'idle' && (
+        <div className={`flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded border ${
+          opStatus.state === 'loading' ? 'border-zinc-600 text-zinc-400' :
+          opStatus.ok ? 'border-green-700 text-green-400' : 'border-red-700 text-red-400'
+        }`}>
+          {opStatus.state === 'loading' && <Loader size={11} className="animate-spin" />}
+          {opStatus.state === 'done' && opStatus.ok && <CheckCircle size={11} />}
+          {opStatus.state === 'done' && !opStatus.ok && <XCircle size={11} />}
+          <span className="max-w-[240px] truncate">
+            {opStatus.state === 'loading' ? opStatus.label : opStatus.msg}
+          </span>
+        </div>
+      )}
 
       {/* Selected count */}
       <span className="text-[11px] text-zinc-500">
