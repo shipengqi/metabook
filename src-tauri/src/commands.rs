@@ -2617,52 +2617,6 @@ fn png_to_jpeg(png: &[u8], quality: u8, max_width: u32) -> Result<Vec<u8>, Strin
     Ok(buf)
 }
 
-/// Load configs/backend.json relative to scripts_dir and fetch task from backend.
-fn load_and_fetch_task(scripts_dir: &str, task_name: &str) -> Result<rhai::Map, String> {
-    let config_path = std::path::Path::new(scripts_dir).join("configs").join("backend.json");
-    let config_str = std::fs::read_to_string(&config_path)
-        .map_err(|e| format!("Cannot read configs/backend.json: {}", e))?;
-    let config: serde_json::Value = serde_json::from_str(&config_str)
-        .map_err(|e| format!("Invalid configs/backend.json: {}", e))?;
-    let base_url = config["url"].as_str().ok_or("backend.json missing 'url'")?.trim_end_matches('/').to_string();
-    let api_key = config["api_key"].as_str().unwrap_or("").to_string();
-    let timeout_secs = config["timeout"].as_u64().unwrap_or(30);
-
-    let url = format!("{}/live/task?name={}", base_url, task_name);
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let resp: serde_json::Value = client.get(&url)
-        .header("Authorization", &api_key)
-        .send()
-        .map_err(|e| format!("Backend request failed: {}", e))?
-        .json()
-        .map_err(|e| format!("Backend response parse failed: {}", e))?;
-
-    if resp["code"].as_i64() != Some(200) {
-        return Err(format!("Backend error: {}", resp["message"].as_str().unwrap_or("unknown")));
-    }
-    let data = &resp["data"];
-    let task = &data["task"];
-    let keyword = task["search_keyword"].as_str()
-        .or_else(|| task["room_id"].as_str())
-        .unwrap_or("")
-        .to_string();
-    let phrases: rhai::Array = data["phrases"].as_array()
-        .unwrap_or(&vec![])
-        .iter()
-        .map(|v| rhai::Dynamic::from(v.as_str().unwrap_or("").to_string()))
-        .collect();
-    let comment_interval = task["comment_interval"].as_f64().unwrap_or(0.0);
-
-    let mut map = rhai::Map::new();
-    map.insert("keyword".into(), rhai::Dynamic::from(keyword));
-    map.insert("phrases".into(), rhai::Dynamic::from(phrases));
-    map.insert("comment_interval".into(), rhai::Dynamic::from(comment_interval));
-    Ok(map)
-}
-
 /// Load configs/ui_coords.json and resolve a coord key for the given device.
 fn resolve_coord(scripts_dir: &str, app: &tauri::AppHandle, device: &str, key: &str) -> Result<(i64, i64), String> {
     let coords_path = std::path::Path::new(scripts_dir).join("configs").join("ui_coords.json");
@@ -2756,22 +2710,19 @@ fn build_rhai_engine(
         engine.register_fn("device_serial", move || -> String { d.clone() });
     }
 
+    // ── scripts_dir() ─────────────────────────────────────────────────────────
+    {
+        let sd = scripts_dir.clone();
+        engine.register_fn("scripts_dir", move || -> String { sd.clone() });
+    }
+
     // ── sleep(seconds: float) ─────────────────────────────────────────────────
     engine.register_fn("sleep", |secs: f64| {
         std::thread::sleep(std::time::Duration::from_secs_f64(secs.max(0.0)));
     });
 
-    // ── comment_sleep(interval: float) ────────────────────────────────────────
-    engine.register_fn("comment_sleep", |interval: f64| {
-        use std::time::Duration;
-        let dur = if interval <= 0.0 {
-            Duration::from_secs_f64(2.0 + (rand_f64() * 3.0))
-        } else {
-            let jitter = interval * (rand_f64() * 0.4 - 0.2);
-            Duration::from_secs_f64((interval + jitter).max(0.5))
-        };
-        std::thread::sleep(dur);
-    });
+    // ── rand_float() -> float  [0.0, 1.0) ────────────────────────────────────
+    engine.register_fn("rand_float", rand_f64);
 
     // ── tap(x, y) ─────────────────────────────────────────────────────────────
     {
@@ -3122,13 +3073,14 @@ fn build_rhai_engine(
         });
     }
 
-    // ── fetch_task(name) -> map ────────────────────────────────────────────────
-    {
-        let sd2 = scripts_dir.clone();
-        engine.register_fn("fetch_task", move |name: &str| -> Result<rhai::Map, Box<rhai::EvalAltResult>> {
-            load_and_fetch_task(&sd2, name).map_err(|e| e.into())
-        });
-    }
+    // ── load_json(path) -> Map ────────────────────────────────────────────────
+    engine.register_fn("load_json", |path: &str| -> Result<rhai::Dynamic, Box<rhai::EvalAltResult>> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| -> Box<rhai::EvalAltResult> { format!("load_json: cannot read '{}': {}", path, e).into() })?;
+        let json: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| -> Box<rhai::EvalAltResult> { format!("load_json: invalid JSON in '{}': {}", path, e).into() })?;
+        Ok(json_to_rhai(&json))
+    });
 
     // ── screenshot_save(label) ────────────────────────────────────────────────
     {
@@ -3226,7 +3178,94 @@ fn build_rhai_engine(
         });
     }
 
+    // ── http(method, url, body, headers) -> Map ───────────────────────────────
+    engine.register_fn("http", |method: &str, url: &str, body: rhai::Map, headers: rhai::Map|
+        -> Result<rhai::Map, Box<rhai::EvalAltResult>> {
+
+        let client = reqwest::blocking::Client::new();
+        let mut req = match method.to_uppercase().as_str() {
+            "GET"    => client.get(url),
+            "POST"   => client.post(url),
+            "PUT"    => client.put(url),
+            "DELETE" => client.delete(url),
+            "PATCH"  => client.patch(url),
+            other    => return Err(format!("http: unsupported method '{}'", other).into()),
+        };
+
+        for (k, v) in &headers {
+            let val = v.clone().into_string()
+                .map_err(|_| -> Box<rhai::EvalAltResult> { "http: header values must be strings".into() })?;
+            req = req.header(k.as_str(), val);
+        }
+
+        if !body.is_empty() {
+            let json_body: serde_json::Value = body.iter()
+                .map(|(k, v)| (k.to_string(), rhai_to_json(v)))
+                .collect();
+            req = req.json(&json_body);
+        }
+
+        let resp = req.send()
+            .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+        let status = resp.status().as_u16() as i64;
+        let text = resp.text()
+            .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+
+        let body_val = if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+            json_to_rhai(&json)
+        } else {
+            rhai::Dynamic::from(text)
+        };
+
+        let mut result = rhai::Map::new();
+        result.insert("status".into(), rhai::Dynamic::from(status));
+        result.insert("body".into(), body_val);
+        Ok(result)
+    });
+
     engine
+}
+
+fn rhai_to_json(v: &rhai::Dynamic) -> serde_json::Value {
+    if let Ok(i) = v.as_int() {
+        serde_json::Value::Number(i.into())
+    } else if let Ok(f) = v.as_float() {
+        serde_json::Number::from_f64(f)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null)
+    } else if let Ok(b) = v.as_bool() {
+        serde_json::Value::Bool(b)
+    } else if let Ok(s) = v.clone().into_string() {
+        serde_json::Value::String(s)
+    } else if let Ok(arr) = v.clone().into_array() {
+        serde_json::Value::Array(arr.iter().map(rhai_to_json).collect())
+    } else if let Some(map) = v.clone().try_cast::<rhai::Map>() {
+        serde_json::Value::Object(map.iter().map(|(k, v)| (k.to_string(), rhai_to_json(v))).collect())
+    } else {
+        serde_json::Value::Null
+    }
+}
+
+fn json_to_rhai(v: &serde_json::Value) -> rhai::Dynamic {
+    match v {
+        serde_json::Value::Null    => rhai::Dynamic::UNIT,
+        serde_json::Value::Bool(b) => rhai::Dynamic::from(*b),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() { rhai::Dynamic::from(i) }
+            else if let Some(f) = n.as_f64() { rhai::Dynamic::from(f) }
+            else { rhai::Dynamic::UNIT }
+        }
+        serde_json::Value::String(s) => rhai::Dynamic::from(s.clone()),
+        serde_json::Value::Array(arr) => {
+            rhai::Dynamic::from(arr.iter().map(json_to_rhai).collect::<rhai::Array>())
+        }
+        serde_json::Value::Object(obj) => {
+            let map: rhai::Map = obj.iter()
+                .map(|(k, v)| (k.clone().into(), json_to_rhai(v)))
+                .collect();
+            rhai::Dynamic::from(map)
+        }
+    }
 }
 
 /// Simple non-crypto random float [0.0, 1.0) using thread_rng seed.
