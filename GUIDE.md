@@ -131,6 +131,29 @@ MetaBook 支持高级硬件模拟（HID），带来低延迟体验。
 - **安装应用**：将 `.apk` 文件从电脑拖放至 MetaBook 窗口任意位置即可安装。
 - **传输文件**：将任意文件拖入窗口，自动推送至设备的 `/sdcard/Download/` 文件夹。
 
+> **安装 APK 失败？** 若提示 `INSTALL_FAILED_USER_RESTRICTED`，需在手机上开启 **设置 → 开发者选项 → USB 安装**，然后在弹出的确认框中点击允许。
+
+### 🖥 ADB Shell
+
+工具栏的 **ADB Shell** 按钮可向选中设备批量执行 shell 命令。输入框只需填写 `shell` 命令本身，无需加 `adb -s <设备> shell` 前缀。
+
+**常用命令示例：**
+
+| 命令 | 说明 |
+|------|------|
+| `input tap 540 1200` | 点击坐标 (540, 1200) |
+| `input swipe 540 1200 540 600 300` | 从 (540,1200) 滑动到 (540,600)，耗时 300ms |
+| `input text hello` | 输入纯 ASCII 文本（中文请用脚本引擎） |
+| `input keyevent 4` | 发送返回键 |
+| `input keyevent 3` | 发送 Home 键 |
+| `input keyevent 187` | 发送最近任务键 |
+| `wm size` | 查看屏幕分辨率 |
+| `dumpsys battery` | 查看电池状态 |
+| `am start -n com.example/.MainActivity` | 启动应用 Activity |
+| `am force-stop com.example` | 强制停止应用 |
+| `pm list packages` | 列出所有已安装包名 |
+| `getprop ro.product.model` | 查看设备型号 |
+
 ---
 
 ---

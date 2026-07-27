@@ -13,7 +13,7 @@ interface MultiToolbarProps {
   onBatchStop: (devices: string[]) => void;
   onBatchPushFile: (devices: string[], filePath: string) => Promise<any>;
   onBatchInstallApk: (devices: string[], filePath: string) => Promise<any>;
-  onBatchAdbCommand: (devices: string[], cmd: string) => void;
+  onBatchAdbCommand: (devices: string[], cmd: string) => Promise<any>;
   onSaveScreenshots: (devices: string[]) => void;
   onSetInterval: (ms: number) => void;
   onAddDevice: () => void;
@@ -89,11 +89,12 @@ export default function MultiToolbar({
     }
   };
 
-  const handleAdbExec = () => {
+  const handleAdbExec = async () => {
     if (!adbCmd.trim()) return;
-    onBatchAdbCommand(selected, adbCmd.trim());
+    const cmd = adbCmd.trim();
     setAdbCmd('');
     setShowAdbInput(false);
+    await withStatus(`shell: ${cmd}`, () => onBatchAdbCommand(selected, cmd));
   };
 
   return (

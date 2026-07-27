@@ -6,7 +6,8 @@
       "Bash(xargs sed -n '330,380p')",
       "Bash(xargs sed -n '512,570p')",
       "Bash(xargs sed -n '482,515p')",
-      "Bash(grep \"\\\\.py$\")"
+      "Bash(grep \"\\\\.py$\")",
+      "Bash(npx tsc *)"
     ]
   }
 }
