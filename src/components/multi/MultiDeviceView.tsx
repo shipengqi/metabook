@@ -144,7 +144,6 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
       <StatusBar
         totalDevices={scrcpy.devices.length}
         connectedDevices={scrcpy.devices.length}
-        mirroringDevices={runningDevices.length}
         selectedDevices={selectedDevices.size}
       />
 
