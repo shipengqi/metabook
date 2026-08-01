@@ -2835,6 +2835,13 @@ pub async fn start_mirror_stream(
     mirror_state: State<'_, MirrorState>,
     device: String,
     custom_path: Option<String>,
+    max_size: Option<u32>,
+    max_fps: Option<u32>,
+    bitrate: Option<u32>,
+    rotation: Option<u32>,
+    stay_awake: Option<bool>,
+    keep_active: Option<bool>,
+    turn_off_screen: Option<bool>,
 ) -> Result<(u32, u32), String> {
     // Stop any existing stream for this device first
     let old_token = mirror_state.streams.lock().unwrap().remove(&device);
@@ -2908,23 +2915,35 @@ pub async fn start_mirror_stream(
     // tunnel_forward=true: server does localServerSocket.accept() in order: video, control
     // We will make two TCP connections: first for video, second for control
     let scid_param = format!("scid={}", scid_hex);
+    // Build dynamic server args from config
+    let mut server_args: Vec<String> = vec![
+        format!("-s"), device.clone(),
+        "shell".into(),
+        "CLASSPATH=/data/local/tmp/scrcpy-server.jar".into(),
+        "app_process".into(), "/".into(),
+        "com.genymobile.scrcpy.Server".into(), "4.1".into(),
+        scid_param.clone(),
+        "log_level=info".into(),
+        "video=true".into(),
+        "audio=false".into(),
+        "control=true".into(),
+        "tunnel_forward=true".into(),
+        "cleanup=false".into(),
+        "send_device_meta=false".into(),
+        "send_dummy_byte=false".into(),
+    ];
+    if let Some(s) = max_size { if s > 0 { server_args.push(format!("max_size={}", s)); } }
+    if let Some(f) = max_fps  { if f > 0 { server_args.push(format!("max_fps={}", f)); } }
+    if let Some(b) = bitrate  { if b > 0 { server_args.push(format!("video_bit_rate={}000000", b)); } }
+    if let Some(r) = rotation { if r > 0 { server_args.push(format!("lock_video_orientation={}", r)); } }
+    let power_on = if turn_off_screen.unwrap_or(false) { "false" } else { "false" };
+    server_args.push(format!("power_on={}", power_on));
+    if stay_awake.unwrap_or(false)   { server_args.push("stay_awake=true".into()); }
+    if keep_active.unwrap_or(false)  { server_args.push("keep_active=true".into()); }
+    if turn_off_screen.unwrap_or(false) { server_args.push("screen_off_timeout=0".into()); }
+
     let server_child = create_command(&adb_path)
-        .args([
-            "-s", &device, "shell",
-            "CLASSPATH=/data/local/tmp/scrcpy-server.jar",
-            "app_process", "/",
-            "com.genymobile.scrcpy.Server", "4.1",
-            &scid_param,
-            "log_level=info",
-            "video=true",
-            "audio=false",
-            "control=true",
-            "tunnel_forward=true",
-            "power_on=false",
-            "cleanup=false",
-            "send_device_meta=false",
-            "send_dummy_byte=false",
-        ])
+        .args(&server_args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

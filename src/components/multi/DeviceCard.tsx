@@ -4,6 +4,7 @@ import type { DeviceStatus } from '../../types/multiDevice';
 import { invoke } from '@tauri-apps/api/core';
 import { useI18n } from '../../i18n';
 import DeviceStream from '../group/DeviceStream';
+import { useMultiDeviceContext } from '../../contexts/MultiDeviceContext';
 
 interface DeviceCardProps {
   serial: string;
@@ -89,6 +90,7 @@ export default function DeviceCard({
   onReconnect,
   onDisconnect,
 }: DeviceCardProps) {
+  const { config } = useMultiDeviceContext();
   const { t } = useI18n();
   const cardRef = React.useRef<HTMLDivElement>(null);
   const [isVisible, setIsVisible] = React.useState(false);
@@ -110,7 +112,17 @@ export default function DeviceCard({
   React.useEffect(() => {
     if (!isVisible || status === 'offline') return;
     let cancelled = false;
-    invoke<[number, number]>('start_mirror_stream', { device: serial })
+    invoke<[number, number]>('start_mirror_stream', {
+        device: serial,
+        customPath: config?.scrcpyPath,
+        maxSize: config?.res ? parseInt(config.res) || undefined : undefined,
+        maxFps: config?.fps ?? undefined,
+        bitrate: config?.bitrate ?? undefined,
+        rotation: config?.rotation ? parseInt(config.rotation) || undefined : undefined,
+        stayAwake: config?.stayAwake ?? false,
+        keepActive: config?.keepActive ?? false,
+        turnOffScreen: config?.turnOff ?? false,
+      })
       .then(([w, h]) => { if (!cancelled) setStreamSize({ w, h }); })
       .catch(() => {});
     return () => {

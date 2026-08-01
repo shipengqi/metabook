@@ -1,5 +1,6 @@
 import React from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { MultiDeviceContext } from '../../contexts/MultiDeviceContext';
 import MultiToolbar from './MultiToolbar';
 import DeviceGroupPanel from './DeviceGroupPanel';
 import DeviceGrid from './DeviceGrid';
@@ -70,7 +71,13 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
     ? getEffectiveConfig(detailSerial, scrcpy.config)
     : scrcpy.config;
 
+  const contextValue = React.useMemo(() => ({
+    scrcpyPath: scrcpy.config?.scrcpyPath,
+    config: scrcpy.config,
+  }), [scrcpy.config]);
+
   return (
+    <MultiDeviceContext.Provider value={contextValue}>
     <div className="flex flex-col h-full overflow-hidden">
       <MultiToolbar
         selectedCount={selectedDevices.size}
@@ -163,12 +170,8 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
         onConfigChange={(partial) => {
           if (detailSerial) setDeviceConfig(detailSerial, partial);
         }}
-        detectedCameras={scrcpy.detectedCameras}
-        renderDriverSupport={scrcpy.renderDriverSupport}
-        onListOptions={(arg) => {
-          if (detailSerial) scrcpy.listScrcpyOptions(detailSerial, arg);
-        }}
       />
     </div>
+    </MultiDeviceContext.Provider>
   );
 }

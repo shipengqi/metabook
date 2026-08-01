@@ -1,7 +1,7 @@
 import React from 'react';
 import { X, Maximize2, Info, Settings } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
-import type { ScrcpyConfig, RenderDriverSupport } from '../../hooks/useScrcpy';
+import type { ScrcpyConfig } from '../../hooks/useScrcpy';
 import ControlPanel from '../ControlPanel';
 import SessionBehavior from '../SessionBehavior';
 import { useI18n } from '../../i18n';
@@ -11,9 +11,6 @@ interface DeviceDetailDrawerProps {
   onClose: () => void;
   effectiveConfig: ScrcpyConfig;
   onConfigChange: (partial: Partial<ScrcpyConfig>) => void;
-  detectedCameras: { id: string; name: string }[];
-  renderDriverSupport: RenderDriverSupport;
-  onListOptions: (arg: string) => void;
 }
 
 export default function DeviceDetailDrawer({
@@ -21,9 +18,6 @@ export default function DeviceDetailDrawer({
   onClose,
   effectiveConfig,
   onConfigChange,
-  detectedCameras,
-  renderDriverSupport,
-  onListOptions,
 }: DeviceDetailDrawerProps) {
   const [activeTab, setActiveTab] = React.useState<'config' | 'info'>('config');
   const [deviceInfo, setDeviceInfo] = React.useState<Record<string, string>>({});
@@ -103,9 +97,6 @@ export default function DeviceDetailDrawer({
                 config={effectiveConfig}
                 setConfig={setConfig}
                 isRunning={false}
-                detectedCameras={detectedCameras}
-                renderDriverSupport={renderDriverSupport}
-                onListOptions={onListOptions}
               />
               <SessionBehavior
                 config={effectiveConfig}
