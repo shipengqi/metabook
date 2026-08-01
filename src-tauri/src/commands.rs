@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::ScrcpyState;
 use crate::ControlState;
 use crate::ScriptState;
+use crate::MirrorState;
 use crate::scrcpy::control_msg::ScrcpyControlMsg;
 use crate::scrcpy::control_socket::ControlSocket;
 use crate::scrcpy::constant::{MotionEventAction, MotionEventButtons, Keycode, KeyEventAction, MetaState};
@@ -17,6 +18,7 @@ use tokio::io::{BufReader, AsyncBufReadExt};
 use tokio::net::TcpStream;
 use tokio::time::{timeout, Duration};
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 use serde::{Deserialize, Serialize};
 use flate2::read::GzDecoder;
 use tar::Archive;
@@ -3438,6 +3440,449 @@ pub async fn open_in_finder(path: String) -> Result<(), String> {
             .arg(&path)
             .spawn()
             .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+
+// ─── Group Control ────────────────────────────────────────────────────────────
+
+/// Input event sent from the Master canvas to be broadcast to all followers.
+#[derive(serde::Deserialize, Clone)]
+#[serde(tag = "type")]
+pub enum GroupInputEvent {
+    TouchDown { x: i32, y: i32 },
+    TouchMove { x: i32, y: i32 },
+    TouchUp   { x: i32, y: i32 },
+    Text      { text: String },
+    Key       { keycode: String },
+}
+
+/// Start streaming video from scrcpy-server for the given device and push H.264
+/// NAL units to the frontend via "mirror-frame" events.
+#[tauri::command]
+pub async fn start_mirror_stream(
+    app: tauri::AppHandle,
+    state: State<'_, ControlState>,
+    scrcpy_state: State<'_, ScrcpyState>,
+    mirror_state: State<'_, MirrorState>,
+    device: String,
+    custom_path: Option<String>,
+) -> Result<(u32, u32), String> {
+    // Stop any existing stream for this device first
+    let old_token = mirror_state.streams.lock().unwrap().remove(&device);
+    if let Some(t) = old_token {
+        t.cancel();
+    }
+
+    let adb_path = get_binary_path("adb", custom_path);
+
+    // Clean up stale server process
+    let server_key = format!("__mirror__{}", device);
+    let old = scrcpy_state.processes.lock().unwrap().remove(&server_key);
+    if let Some(mut c) = old {
+        let _ = c.kill().await;
+        let _ = c.wait().await;
+    }
+
+    // Locate scrcpy-server jar
+    let scrcpy_bin = get_binary_path("scrcpy", None);
+    let resolved = if std::path::Path::new(&scrcpy_bin).is_absolute() {
+        std::fs::canonicalize(&scrcpy_bin).unwrap_or_else(|_| scrcpy_bin.clone().into())
+    } else {
+        std::process::Command::new("sh")
+            .args(["-c", &format!("which {}", scrcpy_bin)])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| std::path::PathBuf::from(s.trim()))
+            .and_then(|p| std::fs::canonicalize(&p).ok())
+            .unwrap_or_else(|| scrcpy_bin.clone().into())
+    };
+    let server_jar = resolved
+        .parent()
+        .map(|d| d.join("scrcpy-server"))
+        .filter(|p| p.exists())
+        .or_else(|| {
+            resolved.parent().and_then(|p| p.parent())
+                .map(|p| p.join("share/scrcpy/scrcpy-server"))
+                .filter(|p| p.exists())
+        })
+        .ok_or_else(|| format!("scrcpy-server not found (resolved scrcpy to {})", resolved.display()))?;
+
+    let server_jar_str = server_jar.to_string_lossy().to_string();
+
+    // Push server to device
+    let push = create_command(&adb_path)
+        .args(["-s", &device, "push", &server_jar_str, "/data/local/tmp/scrcpy-server.jar"])
+        .output().await
+        .map_err(|e| format!("adb push failed: {}", e))?;
+    if !push.status.success() {
+        return Err(format!("adb push failed: {}", String::from_utf8_lossy(&push.stderr)));
+    }
+
+    let port = find_free_port()?;
+    let scid: u32 = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos()) & 0x7FFFFFFFu32;
+    let scid_hex = format!("{:08x}", scid);
+    let socket_name = format!("localabstract:scrcpy_{}", scid_hex);
+
+    let fwd = create_command(&adb_path)
+        .args(["-s", &device, "forward", &format!("tcp:{}", port), &socket_name])
+        .output().await
+        .map_err(|e| format!("adb forward failed: {}", e))?;
+    if !fwd.status.success() {
+        return Err(format!("adb forward failed: {}", String::from_utf8_lossy(&fwd.stderr)));
+    }
+
+    // Start scrcpy-server with video=true, control=true
+    // tunnel_forward=true: server does localServerSocket.accept() in order: video, control
+    // We will make two TCP connections: first for video, second for control
+    let scid_param = format!("scid={}", scid_hex);
+    let server_child = create_command(&adb_path)
+        .args([
+            "-s", &device, "shell",
+            "CLASSPATH=/data/local/tmp/scrcpy-server.jar",
+            "app_process", "/",
+            "com.genymobile.scrcpy.Server", "4.1",
+            &scid_param,
+            "log_level=info",
+            "video=true",
+            "audio=false",
+            "control=true",
+            "tunnel_forward=true",
+            "power_on=false",
+            "cleanup=false",
+            "send_device_meta=false",
+            "send_dummy_byte=false",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to start scrcpy-server: {}", e))?;
+
+    scrcpy_state.processes.lock().unwrap().insert(server_key, server_child);
+
+    // Connect with retry (JVM takes ~500ms to init).
+    // After TCP connect, peek 1 byte with a short timeout:
+    //   - EOF (0 bytes)  → server not ready yet, retry
+    //   - timeout        → server is ready (send_dummy_byte=false so nothing expected)
+    use tokio::io::AsyncReadExt;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let video_stream = loop {
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("Timed out waiting for scrcpy-server on port {}", port));
+        }
+        let s = match timeout(
+            Duration::from_millis(300),
+            TcpStream::connect(format!("127.0.0.1:{}", port)),
+        ).await {
+            Ok(Ok(s)) => s,
+            _ => { tokio::time::sleep(Duration::from_millis(100)).await; continue; }
+        };
+        let mut probe = [0u8; 1];
+        match timeout(Duration::from_millis(600), s.peek(&mut probe)).await {
+            Ok(Ok(0)) => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => break s,
+        }
+    };
+
+    // Second connection: control socket (server accepts video first, then control)
+    let control_stream = timeout(
+        Duration::from_secs(5),
+        TcpStream::connect(format!("127.0.0.1:{}", port)),
+    ).await
+    .map_err(|_| "Timeout connecting control socket".to_string())?
+    .map_err(|e| format!("Failed to connect control socket: {}", e))?;
+
+    let (mut read_half, write_half) = video_stream.into_split();
+
+    // Protocol (from scrcpy demuxer.c):
+    // 1. Read 4-byte codec id (send_stream_meta=true by default)
+    // 2. Read first 12-byte header which must be a session packet (MSB=1),
+    //    containing width (bytes 4-7) and height (bytes 8-11)
+    // 3. Then loop: 12-byte header + [size] bytes payload per frame
+
+    // Step 1: codec id (4 bytes)
+    let mut codec_id_buf = [0u8; 4];
+    timeout(Duration::from_secs(10), read_half.read_exact(&mut codec_id_buf))
+        .await
+        .map_err(|_| "Timeout reading codec id".to_string())?
+        .map_err(|e| format!("Failed to read codec id: {}", e))?;
+    let codec_id = u32::from_be_bytes(codec_id_buf);
+    eprintln!("[mirror] {} codec id: 0x{:08x}", device, codec_id);
+
+    // Step 2: first session header (12 bytes, MSB must be 1)
+    let mut session_hdr = [0u8; 12];
+    timeout(Duration::from_secs(10), read_half.read_exact(&mut session_hdr))
+        .await
+        .map_err(|_| "Timeout reading session header".to_string())?
+        .map_err(|e| format!("Failed to read session header: {}", e))?;
+
+    if session_hdr[0] & 0x80 == 0 {
+        return Err("Expected session header (MSB=1) as first packet".to_string());
+    }
+    let width  = u32::from_be_bytes([session_hdr[4], session_hdr[5], session_hdr[6], session_hdr[7]]);
+    let height = u32::from_be_bytes([session_hdr[8], session_hdr[9], session_hdr[10], session_hdr[11]]);
+    eprintln!("[mirror] {} video {}x{}", device, width, height);
+
+    // Register control socket from the second connection
+    {
+        let (tx, rx) = broadcast::channel::<ScrcpyControlMsg>(64);
+        let session_id: u64 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+
+        let evict_map = Arc::clone(&state.sockets);
+        let device_log = device.clone();
+
+        let (ctrl_read, ctrl_write) = control_stream.into_split();
+
+        // Keep control read half alive (server may send clipboard events etc.)
+        tokio::spawn(async move {
+            let mut rh = ctrl_read;
+            let mut buf = [0u8; 256];
+            loop {
+                match rh.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        // Writer task: drain broadcast channel → write to control TCP socket
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let mut wh = ctrl_write;
+            let mut rx = rx;
+            loop {
+                match rx.recv().await {
+                    Ok(msg) => {
+                        let data: Vec<u8> = msg.into();
+                        if wh.write_all(&data).await.is_err() { break; }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+            {
+                let mut map = evict_map.lock().unwrap();
+                if map.get(&device_log).map(|s| s.session_id) == Some(session_id) {
+                    map.remove(&device_log);
+                }
+            }
+            let _ = wh.shutdown().await;
+        });
+
+        state.sockets.lock().unwrap().insert(device.clone(), ControlSocket {
+            tx,
+            width,
+            height,
+            headless: false,
+            session_id,
+        });
+
+        // Register virtual HID devices
+        use crate::scrcpy::constant::{HID_ID_KEYBOARD, HID_ID_MOUSE, HID_KEYBOARD_RDESC, HID_MOUSE_RDESC};
+        let tx2 = state.sockets.lock().unwrap().get(&device).map(|s| s.tx.clone());
+        if let Some(tx) = tx2 {
+            let _ = tx.send(ScrcpyControlMsg::UhidCreate {
+                id: HID_ID_KEYBOARD, vendor_id: 0, product_id: 0,
+                name: "Metabook Keyboard".into(), rdesc: HID_KEYBOARD_RDESC.to_vec(),
+            });
+            let _ = tx.send(ScrcpyControlMsg::UhidCreate {
+                id: HID_ID_MOUSE, vendor_id: 0, product_id: 0,
+                name: "Metabook Mouse".into(), rdesc: HID_MOUSE_RDESC.to_vec(),
+            });
+        }
+        // Wait for Android to register HID devices
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    }
+
+
+    // Spawn background task: read H.264 packets and emit to frontend
+    let token = CancellationToken::new();
+    let child_token = token.clone();
+    let device_clone = device.clone();
+
+    tokio::spawn(async move {
+        // Keep write_half alive so the TCP connection stays open (server closes on write EOF)
+        let _write_half = write_half;
+
+        // Each packet: 12-byte header + [size] bytes payload
+        // Header layout (from demuxer.c):
+        //   bytes 0-7: pts_flags (u64 big-endian)
+        //     bit63=1 → session packet (no payload, width in bytes 4-7, height in bytes 8-11)
+        //     bit62=1 → config packet (SPS/PPS for H264, must be merged with next keyframe)
+        //     bit61=1 → key frame
+        //   bytes 8-11: payload size (u32 big-endian) — only for media packets
+        let mut header = [0u8; 12];
+        // For H264: config packets must be prepended to the next keyframe
+        let mut pending_config: Option<Vec<u8>> = None;
+
+        loop {
+            tokio::select! {
+                _ = child_token.cancelled() => break,
+                result = read_half.read_exact(&mut header) => {
+                    if let Err(e) = result {
+                        eprintln!("[mirror] {} read header failed: {}", device_clone, e);
+                        break;
+                    }
+                    let pts_flags = u64::from_be_bytes([
+                        header[0], header[1], header[2], header[3],
+                        header[4], header[5], header[6], header[7],
+                    ]);
+
+                    // Session packet (MSB=1): no payload, just new dimensions
+                    if pts_flags & (1u64 << 63) != 0 {
+                        let w = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+                        let h = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+                        eprintln!("[mirror] {} session update {}x{}", device_clone, w, h);
+                        continue;
+                    }
+
+                    let size = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
+                    if size == 0 { continue; }
+
+                    let mut payload = vec![0u8; size];
+                    if let Err(e) = read_half.read_exact(&mut payload).await {
+                        eprintln!("[mirror] {} read payload failed: {}", device_clone, e);
+                        break;
+                    }
+
+                    let is_config   = pts_flags & (1u64 << 62) != 0;
+                    let is_keyframe = pts_flags & (1u64 << 61) != 0;
+
+                    if is_config {
+                        // Save config (SPS/PPS) to prepend to next keyframe
+                        pending_config = Some(payload);
+                        continue;
+                    }
+
+                    // For keyframes, prepend any pending config packet (SPS/PPS)
+                    let final_payload = if is_keyframe {
+                        if let Some(cfg) = pending_config.take() {
+                            let mut merged = cfg;
+                            merged.extend_from_slice(&payload);
+                            merged
+                        } else {
+                            payload
+                        }
+                    } else {
+                        payload
+                    };
+
+                    let _ = app.emit("mirror-frame", serde_json::json!({
+                        "device": device_clone,
+                        "data": final_payload,
+                        "keyframe": is_keyframe,
+                    }));
+                }
+            }
+        }
+        eprintln!("[mirror] {} stream task ended", device_clone);
+    });
+
+    mirror_state.streams.lock().unwrap().insert(device, token);
+    Ok((width, height))
+}
+
+/// Stop the video stream for a device.
+#[tauri::command]
+pub async fn stop_mirror_stream(
+    mirror_state: State<'_, MirrorState>,
+    device: String,
+) -> Result<(), String> {
+    if let Some(token) = mirror_state.streams.lock().unwrap().remove(&device) {
+        token.cancel();
+    }
+    Ok(())
+}
+
+/// Broadcast an input event to multiple follower devices simultaneously.
+#[tauri::command]
+pub async fn broadcast_input(
+    state: State<'_, ControlState>,
+    devices: Vec<String>,
+    event: GroupInputEvent,
+) -> Result<(), String> {
+    let senders: Vec<_> = {
+        let map = state.sockets.lock().unwrap();
+        devices.iter().filter_map(|d| {
+            map.get(d).map(|s| (s.tx.clone(), s.width, s.height))
+        }).collect()
+    };
+
+    let pressure_down = half::f16::from_f32(1.0);
+
+    for (tx, w, h) in senders {
+        let msg = match &event {
+            GroupInputEvent::TouchDown { x, y } => ScrcpyControlMsg::InjectTouchEvent {
+                action: MotionEventAction::Down,
+                pointer_id: u64::MAX,
+                x: *x, y: *y,
+                w: w as u16, h: h as u16,
+                pressure: pressure_down,
+                action_button: MotionEventButtons::PRIMARY,
+                buttons: MotionEventButtons::PRIMARY,
+            },
+            GroupInputEvent::TouchMove { x, y } => ScrcpyControlMsg::InjectTouchEvent {
+                action: MotionEventAction::Move,
+                pointer_id: u64::MAX,
+                x: *x, y: *y,
+                w: w as u16, h: h as u16,
+                pressure: pressure_down,
+                action_button: MotionEventButtons::empty(),
+                buttons: MotionEventButtons::PRIMARY,
+            },
+            GroupInputEvent::TouchUp { x, y } => ScrcpyControlMsg::InjectTouchEvent {
+                action: MotionEventAction::Up,
+                pointer_id: u64::MAX,
+                x: *x, y: *y,
+                w: w as u16, h: h as u16,
+                pressure: half::f16::ZERO,
+                action_button: MotionEventButtons::PRIMARY,
+                buttons: MotionEventButtons::empty(),
+            },
+            GroupInputEvent::Text { text } => ScrcpyControlMsg::InjectText {
+                text: text.clone(),
+            },
+            GroupInputEvent::Key { keycode } => {
+                let kc = match keycode.to_uppercase().as_str() {
+                    "HOME"        => Keycode::Home,
+                    "BACK"        => Keycode::Back,
+                    "RECENT"      => Keycode::AppSwitch,
+                    "POWER"       => Keycode::Power,
+                    "VOLUME_UP"   => Keycode::VolumeUp,
+                    "VOLUME_DOWN" => Keycode::VolumeDown,
+                    "ENTER"       => Keycode::Enter,
+                    other => {
+                        eprintln!("[broadcast_input] unknown keycode: {}", other);
+                        continue;
+                    }
+                };
+                let _ = tx.send(ScrcpyControlMsg::InjectKeycode {
+                    action: KeyEventAction::Down,
+                    keycode: kc.clone(),
+                    repeat: 0,
+                    metastate: MetaState::NONE,
+                });
+                ScrcpyControlMsg::InjectKeycode {
+                    action: KeyEventAction::Up,
+                    keycode: kc,
+                    repeat: 0,
+                    metastate: MetaState::NONE,
+                }
+            }
+        };
+        let _ = tx.send(msg);
     }
     Ok(())
 }

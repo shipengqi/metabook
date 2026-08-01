@@ -23,6 +23,10 @@ pub struct ControlState {
 pub struct ScriptState {
     pub runs: Mutex<HashMap<String, CancellationToken>>,
 }
+
+pub struct MirrorState {
+    pub streams: Mutex<HashMap<String, CancellationToken>>,
+}
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Fix for white screen on Linux (Wayland/NVIDIA)
@@ -81,6 +85,9 @@ pub fn run() {
             app.manage(ScriptState {
                 runs: Mutex::new(HashMap::new()),
             });
+            app.manage(MirrorState {
+                streams: Mutex::new(HashMap::new()),
+            });
             // Cache resource dir so get_binary_path() can find bundled binaries
             if let Ok(resource_dir) = app.path().resource_dir() {
                 commands::init_resource_dir(resource_dir);
@@ -132,6 +139,9 @@ pub fn run() {
             commands::list_scripts,
             commands::check_runtime,
             commands::open_in_finder,
+            commands::start_mirror_stream,
+            commands::stop_mirror_stream,
+            commands::broadcast_input,
             close_splashscreen,
             get_app_version
         ])

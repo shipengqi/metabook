@@ -8,6 +8,7 @@ import StatusBar from './StatusBar';
 import BottomPanel from './BottomPanel';
 import AddDeviceDrawer from './AddDeviceDrawer';
 import DeviceDetailDrawer from './DeviceDetailDrawer';
+import GroupControlView from '../group/GroupControlView';
 import type { useMultiDevice } from '../../hooks/useMultiDevice';
 import type { useScrcpy } from '../../hooks/useScrcpy';
 import type { useDeviceConfigs } from '../../hooks/useDeviceConfigs';
@@ -43,6 +44,7 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
 
   const [addDeviceOpen, setAddDeviceOpen] = React.useState(false);
   const [detailSerial, setDetailSerial] = React.useState<string | null>(null);
+  const [groupControlActive, setGroupControlActive] = React.useState(false);
 
   const handleOpenWindow = React.useCallback((serial: string) => {
     const cfg = getEffectiveConfig(serial, scrcpy.config);
@@ -89,45 +91,59 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
           onAddDevice={() => setAddDeviceOpen(true)}
           onKillAdb={handleKillAdb}
           onLog={(msg) => scrcpy.setLogs((prev: string[]) => [...prev.slice(-100), msg])}
+          onEnterGroupControl={() => setGroupControlActive(true)}
           apiKeyValid={apiKeyValid}
         />
 
-        <div className="flex flex-1 overflow-hidden min-h-0">
-          <DeviceGroupPanel
-            devices={visibleDevices}
-            allDevices={allDevices}
-            runningDevices={runningDevices}
+        {groupControlActive ? (
+          <GroupControlView
             selectedDevices={selectedDevices}
-            deviceGroups={deviceGroups}
-            activeGroupId={activeGroupId}
-            showConnectedOnly={showConnectedOnly}
-            onToggleSelect={toggleDeviceSelection}
-            onSelectAll={selectAll}
-            onClearSelection={clearSelection}
-            onSetActiveGroup={setActiveGroupId}
-            onCreateGroup={createGroup}
-            onDeleteGroup={deleteGroup}
-            onRenameGroup={renameGroup}
-            onToggleConnectedOnly={() => setShowConnectedOnly(v => !v)}
-            onAddToGroup={(groupId, serial) => addDevicesToGroup(groupId, [serial])}
-            onRemoveFromGroup={removeDeviceFromGroup}
-          />
-
-          <DeviceGrid
-            devices={visibleDevices}
+            runningDevices={runningDevices}
             onlineDevices={onlineDevices}
-            runningDevices={runningDevices}
-            selectedDevices={selectedDevices}
             deviceScreenshots={deviceScreenshots}
-            onToggleSelect={toggleDeviceSelection}
             onScreenshotUpdate={updateScreenshot}
-            onOpenWindow={handleOpenWindow}
-            onStop={handleStop}
-            onOpenDetail={setDetailSerial}
-            onReconnect={handleReconnect}
-            onDisconnect={(serial) => scrcpy.disconnectDevice(serial)}
+            screencapInterval={screencapInterval}
+            scrcpyPath={scrcpy.config?.scrcpyPath}
+            onExit={() => setGroupControlActive(false)}
           />
-        </div>
+        ) : (
+          <div className="flex flex-1 overflow-hidden min-h-0">
+            <DeviceGroupPanel
+              devices={visibleDevices}
+              allDevices={allDevices}
+              runningDevices={runningDevices}
+              selectedDevices={selectedDevices}
+              deviceGroups={deviceGroups}
+              activeGroupId={activeGroupId}
+              showConnectedOnly={showConnectedOnly}
+              onToggleSelect={toggleDeviceSelection}
+              onSelectAll={selectAll}
+              onClearSelection={clearSelection}
+              onSetActiveGroup={setActiveGroupId}
+              onCreateGroup={createGroup}
+              onDeleteGroup={deleteGroup}
+              onRenameGroup={renameGroup}
+              onToggleConnectedOnly={() => setShowConnectedOnly(v => !v)}
+              onAddToGroup={(groupId, serial) => addDevicesToGroup(groupId, [serial])}
+              onRemoveFromGroup={removeDeviceFromGroup}
+            />
+
+            <DeviceGrid
+              devices={visibleDevices}
+              onlineDevices={onlineDevices}
+              runningDevices={runningDevices}
+              selectedDevices={selectedDevices}
+              deviceScreenshots={deviceScreenshots}
+              onToggleSelect={toggleDeviceSelection}
+              onScreenshotUpdate={updateScreenshot}
+              onOpenWindow={handleOpenWindow}
+              onStop={handleStop}
+              onOpenDetail={setDetailSerial}
+              onReconnect={handleReconnect}
+              onDisconnect={(serial) => scrcpy.disconnectDevice(serial)}
+            />
+          </div>
+        )}
 
         <BottomPanel
           selectedDevices={selectedDevices}

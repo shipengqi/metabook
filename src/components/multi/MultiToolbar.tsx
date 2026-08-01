@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, Square, CloudUpload, Package, Terminal, Camera, RefreshCw, CirclePlus, PowerOff, CheckCircle, XCircle, Loader } from 'lucide-react';
+import { Play, Square, CloudUpload, Package, Terminal, Camera, RefreshCw, CirclePlus, PowerOff, CheckCircle, XCircle, Loader, Zap } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useI18n } from '../../i18n';
 import ThemedModal from '../ThemedModal';
@@ -19,6 +19,7 @@ interface MultiToolbarProps {
   onAddDevice: () => void;
   onKillAdb: () => void;
   onLog: (msg: string) => void;
+  onEnterGroupControl: () => void;
   apiKeyValid: boolean;
 }
 
@@ -39,6 +40,7 @@ export default function MultiToolbar({
   onAddDevice,
   onKillAdb,
   onLog,
+  onEnterGroupControl,
   apiKeyValid,
 }: MultiToolbarProps) {
   const [adbCmd, setAdbCmd] = React.useState('');
@@ -127,6 +129,15 @@ export default function MultiToolbar({
         disabled={!hasSelected || !apiKeyValid}
         onClick={() => onBatchStop(selected.filter(d => runningDevices.includes(d)))}
         variant="red"
+      />
+
+      {/* Group control */}
+      <ToolbarButton
+        icon={<Zap size={12} />}
+        label="群控"
+        disabled={selectedCount < 1}
+        onClick={onEnterGroupControl}
+        variant="primary"
       />
 
       <div className="w-px h-5 bg-zinc-700 mx-1" />
