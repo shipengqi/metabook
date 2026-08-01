@@ -1,0 +1,92 @@
+import React from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import DeviceStream from '../components/group/DeviceStream';
+
+export default function DeviceControlWindow() {
+  const params = new URLSearchParams(window.location.search);
+  const master = params.get('master') ?? '';
+  const targets = params.get('targets')?.split(',').filter(Boolean) ?? [master];
+
+  const [streamSize, setStreamSize] = React.useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const startedRef = React.useRef(false);
+  // Whether we are reusing an existing stream (vs starting fresh)
+  const reusingStreamRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!master || startedRef.current) return;
+    startedRef.current = true;
+
+    console.log('[DCW] starting for master:', master, 'targets:', targets);
+
+    invoke<[number, number]>('get_stream_size', { device: master })
+      .then(([w, h]) => {
+        console.log('[DCW] get_stream_size returned:', w, h);
+        if (w > 0 && h > 0) {
+          reusingStreamRef.current = true;
+          console.log('[DCW] reusing existing stream, setting size');
+          setStreamSize({ w, h });
+        } else {
+          console.log('[DCW] no existing stream, calling start_mirror_stream');
+          invoke<[number, number]>('start_mirror_stream', { device: master })
+            .then(([sw, sh]) => {
+              console.log('[DCW] start_mirror_stream returned:', sw, sh);
+              setStreamSize({ w: sw, h: sh });
+            })
+            .catch(e => console.error('[DCW] start_mirror_stream error', e));
+        }
+      })
+      .catch(e => {
+        console.error('[DCW] get_stream_size error', e);
+        invoke<[number, number]>('start_mirror_stream', { device: master })
+          .then(([w, h]) => {
+            console.log('[DCW] fallback start_mirror_stream returned:', w, h);
+            setStreamSize({ w, h });
+          })
+          .catch(e2 => console.error('[DCW] fallback start_mirror_stream error', e2));
+      });
+  }, [master]);
+
+  const handleListenerReady = React.useCallback(() => {
+    console.log('[DCW] onListenerReady fired, reusingStream:', reusingStreamRef.current);
+    if (!reusingStreamRef.current) return;
+    console.log('[DCW] calling reset_device_video');
+    invoke('reset_device_video', { device: master }).catch(console.error);
+  }, [master]);
+
+  if (!master) {
+    return (
+      <div className="h-screen flex items-center justify-center bg-zinc-950 text-zinc-500 text-sm">
+        无效的设备参数
+      </div>
+    );
+  }
+
+  const isGroup = targets.length > 1;
+
+  return (
+    <div className="h-screen flex flex-col bg-zinc-950">
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-zinc-800 bg-zinc-900 flex-shrink-0">
+        <span className="text-[11px] text-zinc-400 font-mono truncate">{master}</span>
+        {isGroup && (
+          <span className="text-[10px] text-primary bg-primary/10 border border-primary/30 px-1.5 py-0.5 rounded">
+            群控 {targets.length} 台
+          </span>
+        )}
+        {streamSize.w > 0 && (
+          <span className="text-[10px] text-zinc-600 ml-auto">{streamSize.w}×{streamSize.h}</span>
+        )}
+      </div>
+
+      <div className="flex-1 overflow-hidden">
+        <DeviceStream
+          device={master}
+          broadcastTargets={targets}
+          width={streamSize.w}
+          height={streamSize.h}
+          interactive={true}
+          onListenerReady={handleListenerReady}
+        />
+      </div>
+    </div>
+  );
+}

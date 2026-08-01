@@ -3,10 +3,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 interface Props {
-  masterDevice: string;
-  followerDevices: string[];
+  device: string;
+  broadcastTargets: string[];
   width: number;
   height: number;
+  className?: string;
+  interactive?: boolean;
+  onListenerReady?: () => void;
 }
 
 interface MirrorFramePayload {
@@ -15,37 +18,48 @@ interface MirrorFramePayload {
   keyframe: boolean;
 }
 
-export default function MasterCanvas({ masterDevice, followerDevices, width, height }: Props) {
+export default function DeviceStream({
+  device,
+  broadcastTargets,
+  width,
+  height,
+  className = '',
+  interactive = true,
+  onListenerReady,
+}: Props) {
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const decoderRef = React.useRef<VideoDecoder | null>(null);
   const isPointerDown = React.useRef(false);
-  const containerRef = React.useRef<HTMLDivElement>(null);
 
-  // Initialize WebCodecs VideoDecoder and listen for mirror-frame events
   React.useEffect(() => {
     if (!canvasRef.current) return;
     const canvas = canvasRef.current;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    console.log('[DeviceStream] init decoder for device:', device);
+
     const decoder = new VideoDecoder({
       output: (frame) => {
         ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
         frame.close();
       },
-      error: (e) => console.error('[MasterCanvas] decoder error', e),
+      error: (e) => console.error('[DeviceStream] decoder error', e),
     });
 
-    decoder.configure({
-      codec: 'avc1.42001f',
-      optimizeForLatency: true,
-    });
+    decoder.configure({ codec: 'avc1.42001f', optimizeForLatency: true });
+    console.log('[DeviceStream] decoder configured, state:', decoder.state);
     decoderRef.current = decoder;
 
+    let frameCount = 0;
     let unlisten: UnlistenFn | null = null;
     listen<MirrorFramePayload>('mirror-frame', (event) => {
-      if (event.payload.device !== masterDevice) return;
+      if (event.payload.device !== device) return;
       if (decoder.state === 'closed') return;
+      frameCount++;
+      if (frameCount <= 5 || frameCount % 60 === 0) {
+        console.log(`[DeviceStream] frame #${frameCount} keyframe=${event.payload.keyframe} size=${event.payload.data.length} decoder=${decoder.state}`);
+      }
       const data = new Uint8Array(event.payload.data);
       try {
         decoder.decode(new EncodedVideoChunk({
@@ -54,18 +68,22 @@ export default function MasterCanvas({ masterDevice, followerDevices, width, hei
           data,
         }));
       } catch (e) {
-        console.warn('[MasterCanvas] decode error', e);
+        console.warn('[DeviceStream] decode error', e);
       }
-    }).then(fn => { unlisten = fn; });
+    }).then(fn => {
+      unlisten = fn;
+      console.log('[DeviceStream] listener registered, calling onListenerReady');
+      onListenerReady?.();
+    });
 
     return () => {
+      console.log('[DeviceStream] cleanup device:', device, 'frames received:', frameCount);
       unlisten?.();
       if (decoder.state !== 'closed') decoder.close();
       decoderRef.current = null;
     };
-  }, [masterDevice]);
+  }, [device]);
 
-  // Convert canvas coordinates to device pixel coordinates
   const toDeviceCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current!.getBoundingClientRect();
     const x = Math.round(((e.clientX - rect.left) / rect.width) * width);
@@ -74,9 +92,7 @@ export default function MasterCanvas({ masterDevice, followerDevices, width, hei
   };
 
   const broadcast = (event: object) => {
-    // Always include master itself — the master canvas IS the interaction surface
-    const targets = [masterDevice, ...followerDevices];
-    invoke('broadcast_input', { devices: targets, event }).catch(console.error);
+    invoke('broadcast_input', { devices: broadcastTargets, event }).catch(console.error);
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -99,13 +115,10 @@ export default function MasterCanvas({ masterDevice, followerDevices, width, hei
   const handleMouseLeave = () => {
     if (!isPointerDown.current) return;
     isPointerDown.current = false;
-    // No coordinates available on leave; send a TouchUp at last known position is not needed
-    // since scrcpy will auto-cancel the touch after a brief timeout
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    // Map common keys to scrcpy keycodes first; fall back to InjectText for printable chars
     const keyMap: Record<string, string> = {
       Enter: 'ENTER', Backspace: 'BACK', Home: 'HOME', Escape: 'BACK',
       VolumeUp: 'VOLUME_UP', VolumeDown: 'VOLUME_DOWN',
@@ -119,23 +132,23 @@ export default function MasterCanvas({ masterDevice, followerDevices, width, hei
   };
 
   return (
-    <div ref={containerRef} className="relative w-full h-full flex items-center justify-center bg-black">
+    <div className={`relative w-full h-full flex items-center justify-center bg-black ${className}`}>
       <canvas
         ref={canvasRef}
-        width={width}
-        height={height}
-        tabIndex={0}
-        className="max-w-full max-h-full object-contain cursor-crosshair outline-none"
-        style={{ aspectRatio: `${width}/${height}` }}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseLeave}
-        onKeyDown={handleKeyDown}
+        width={width || 1080}
+        height={height || 1920}
+        tabIndex={interactive ? 0 : -1}
+        className={`max-w-full max-h-full object-contain outline-none ${interactive ? 'cursor-crosshair' : ''}`}
+        style={{ aspectRatio: width && height ? `${width}/${height}` : '9/16' }}
+        onMouseDown={interactive ? handleMouseDown : undefined}
+        onMouseMove={interactive ? handleMouseMove : undefined}
+        onMouseUp={interactive ? handleMouseUp : undefined}
+        onMouseLeave={interactive ? handleMouseLeave : undefined}
+        onKeyDown={interactive ? handleKeyDown : undefined}
       />
       {width === 0 && (
-        <div className="absolute inset-0 flex items-center justify-center text-zinc-500 text-sm">
-          正在连接视频流...
+        <div className="absolute inset-0 flex items-center justify-center text-zinc-500 text-xs">
+          正在连接...
         </div>
       )}
     </div>

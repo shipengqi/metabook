@@ -239,17 +239,9 @@ export function useScrcpy() {
             }
         });
 
-        const unlistenRestore = listen<any>('restore-mirror', (event) => {
-            const cfg = event.payload;
-            if (cfg && cfg.device) {
-                invoke('run_scrcpy', { config: cfg }).catch(console.error);
-            }
-        });
-
         return () => {
             unlistenLog.then(f => f());
             unlistenStatus.then(f => f());
-            unlistenRestore.then(f => f());
         };
     }, [t]);
 
@@ -323,23 +315,6 @@ export function useScrcpy() {
             setLogs(prev => [...prev.slice(-100), t('logs.errorRefreshingDevices', { error: String(e) })]);
         } finally {
             setIsRefreshing(false);
-        }
-    };
-
-    const runScrcpy = async (config: ScrcpyConfig) => {
-        try {
-            setLogs(prev => [...prev.slice(-100), t('logs.initializingScrcpy', { device: config.device })]);
-            await invoke('run_scrcpy', { config });
-        } catch (e: any) {
-            setLogs(prev => [...prev.slice(-100), t('logs.failedToStartScrcpy', { error: String(e) })]);
-        }
-    };
-
-    const stopScrcpy = async (device: string) => {
-        try {
-            await invoke('stop_scrcpy', { device });
-        } catch (e) {
-            console.error(e);
         }
     };
 
@@ -587,8 +562,6 @@ export function useScrcpy() {
         downloadProgress,
         status,
         refreshDevices,
-        runScrcpy,
-        stopScrcpy,
         downloadScrcpy,
         activeDevice,
         setActiveDevice,

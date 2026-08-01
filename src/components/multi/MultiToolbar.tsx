@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, Square, CloudUpload, Package, Terminal, Camera, RefreshCw, CirclePlus, PowerOff, CheckCircle, XCircle, Loader, Zap } from 'lucide-react';
+import { CloudUpload, Package, Terminal, CirclePlus, PowerOff, CheckCircle, XCircle, Loader, Zap } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useI18n } from '../../i18n';
 import ThemedModal from '../ThemedModal';
@@ -8,14 +8,9 @@ interface MultiToolbarProps {
   selectedCount: number;
   selectedDevices: Set<string>;
   runningDevices: string[];
-  screencapInterval: number;
-  onBatchStart: (devices: string[]) => void;
-  onBatchStop: (devices: string[]) => void;
   onBatchPushFile: (devices: string[], filePath: string) => Promise<any>;
   onBatchInstallApk: (devices: string[], filePath: string) => Promise<any>;
   onBatchAdbCommand: (devices: string[], cmd: string) => Promise<any>;
-  onSaveScreenshots: (devices: string[]) => void;
-  onSetInterval: (ms: number) => void;
   onAddDevice: () => void;
   onKillAdb: () => void;
   onLog: (msg: string) => void;
@@ -28,15 +23,9 @@ type OpStatus = { state: 'idle' } | { state: 'loading'; label: string } | { stat
 export default function MultiToolbar({
   selectedCount,
   selectedDevices,
-  runningDevices,
-  screencapInterval,
-  onBatchStart,
-  onBatchStop,
   onBatchPushFile,
   onBatchInstallApk,
   onBatchAdbCommand,
-  onSaveScreenshots,
-  onSetInterval,
   onAddDevice,
   onKillAdb,
   onLog,
@@ -113,25 +102,6 @@ export default function MultiToolbar({
         onAction={onKillAdb}
       />
 
-      {/* Batch start */}
-      <ToolbarButton
-        icon={<Play size={12} />}
-        label={t('multi.toolbar.batchStart')}
-        disabled={!hasSelected || !apiKeyValid}
-        onClick={() => onBatchStart(selected.filter(d => !runningDevices.includes(d)))}
-        variant="green"
-      />
-
-      {/* Batch stop */}
-      <ToolbarButton
-        icon={<Square size={12} />}
-        label={t('multi.toolbar.batchStop')}
-        disabled={!hasSelected || !apiKeyValid}
-        onClick={() => onBatchStop(selected.filter(d => runningDevices.includes(d)))}
-        variant="red"
-      />
-
-      {/* Group control */}
       <ToolbarButton
         icon={<Zap size={12} />}
         label="群控"
@@ -142,7 +112,6 @@ export default function MultiToolbar({
 
       <div className="w-px h-5 bg-zinc-700 mx-1" />
 
-      {/* Add device */}
       <ToolbarButton
         icon={<CirclePlus size={12} />}
         label={t('multi.toolbar.addDevice')}
@@ -151,7 +120,6 @@ export default function MultiToolbar({
         variant="primary"
       />
 
-      {/* Kill ADB */}
       <ToolbarButton
         icon={<PowerOff size={12} />}
         label={t('sidebar.killAdb')}
@@ -162,7 +130,6 @@ export default function MultiToolbar({
 
       <div className="w-px h-5 bg-zinc-700 mx-1" />
 
-      {/* Send file */}
       <ToolbarButton
         icon={<CloudUpload size={12} />}
         label={t('multi.toolbar.sendFile')}
@@ -170,7 +137,6 @@ export default function MultiToolbar({
         onClick={handlePushFile}
       />
 
-      {/* Install APK */}
       <ToolbarButton
         icon={<Package size={12} />}
         label={t('multi.toolbar.installApk')}
@@ -178,7 +144,6 @@ export default function MultiToolbar({
         onClick={handleInstallApk}
       />
 
-      {/* ADB Shell */}
       <div className="relative">
         <ToolbarButton
           icon={<Terminal size={12} />}
@@ -207,17 +172,8 @@ export default function MultiToolbar({
         )}
       </div>
 
-      {/* Save screenshots */}
-      <ToolbarButton
-        icon={<Camera size={12} />}
-        label={t('multi.toolbar.saveScreenshots')}
-        disabled={!hasSelected}
-        onClick={() => onSaveScreenshots(selected)}
-      />
-
       <div className="flex-1" />
 
-      {/* Op status */}
       {opStatus.state !== 'idle' && (
         <div className={`flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded border ${
           opStatus.state === 'loading' ? 'border-zinc-600 text-zinc-400' :
@@ -232,26 +188,9 @@ export default function MultiToolbar({
         </div>
       )}
 
-      {/* Selected count */}
       <span className="text-[11px] text-zinc-500">
         {t('multi.toolbar.selected')} <span className="text-zinc-300 font-semibold">{selectedCount}</span> {t('multi.toolbar.devices')}
       </span>
-
-      {/* Screencap interval */}
-      <div className="flex items-center gap-1.5">
-        <RefreshCw size={10} className="text-zinc-500" />
-        <select
-          className="text-[11px] bg-zinc-800 text-zinc-300 border border-zinc-700 rounded px-1 py-0.5 outline-none"
-          value={screencapInterval}
-          onChange={e => onSetInterval(Number(e.target.value))}
-        >
-          <option value={1000}>1s</option>
-          <option value={2000}>2s</option>
-          <option value={3000}>3s</option>
-          <option value={5000}>5s</option>
-          <option value={10000}>10s</option>
-        </select>
-      </div>
     </div>
   );
 }

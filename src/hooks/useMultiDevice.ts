@@ -1,10 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import type { DeviceGroup, DeviceScreenshot, BatchOperationResult } from '../types/multiDevice';
-import type { ScrcpyConfig } from './useScrcpy';
+import type { DeviceGroup, BatchOperationResult } from '../types/multiDevice';
 
 const LS_GROUPS = 'scrcpy_multi_groups';
-const LS_INTERVAL = 'scrcpy_multi_poll_interval';
 const LS_CONNECTED_ONLY = 'scrcpy_multi_show_connected_only';
 
 interface UseMultiDeviceParams {
@@ -25,11 +23,6 @@ export function useMultiDevice({ devices, offlineDevices, runningDevices, scrcpy
     return [];
   });
   const [activeGroupId, setActiveGroupId] = useState<string>('all');
-  const [deviceScreenshots, setDeviceScreenshots] = useState<Record<string, DeviceScreenshot>>({});
-  const [screencapInterval, setScreencapInterval] = useState<number>(() => {
-    const saved = localStorage.getItem(LS_INTERVAL);
-    return saved ? Number(saved) : 3000;
-  });
   const [showConnectedOnly, setShowConnectedOnly] = useState<boolean>(() => {
     return localStorage.getItem(LS_CONNECTED_ONLY) === 'true';
   });
@@ -37,10 +30,6 @@ export function useMultiDevice({ devices, offlineDevices, runningDevices, scrcpy
   useEffect(() => {
     localStorage.setItem(LS_GROUPS, JSON.stringify(deviceGroups));
   }, [deviceGroups]);
-
-  useEffect(() => {
-    localStorage.setItem(LS_INTERVAL, String(screencapInterval));
-  }, [screencapInterval]);
 
   useEffect(() => {
     localStorage.setItem(LS_CONNECTED_ONLY, String(showConnectedOnly));
@@ -100,30 +89,7 @@ export function useMultiDevice({ devices, offlineDevices, runningDevices, scrcpy
     ));
   }, []);
 
-  // ── Screenshot state ─────────────────────────────────────────────────────
-  const updateScreenshot = useCallback((serial: string, url: string) => {
-    setDeviceScreenshots(prev => {
-      const old = prev[serial];
-      if (old) URL.revokeObjectURL(old.url);
-      return { ...prev, [serial]: { url, timestamp: Date.now() } };
-    });
-  }, []);
-
   // ── Batch operations ─────────────────────────────────────────────────────
-  const batchRunScrcpy = useCallback(async (deviceList: string[], baseConfig: Partial<ScrcpyConfig>) => {
-    const configs: ScrcpyConfig[] = deviceList.map(device => ({
-      sessionMode: 'mirror',
-      ...baseConfig,
-      device,
-      scrcpyPath,
-    }));
-    return invoke<BatchOperationResult[]>('batch_run_scrcpy', { configs });
-  }, [scrcpyPath]);
-
-  const batchStopScrcpy = useCallback(async (deviceList: string[]) => {
-    return invoke<BatchOperationResult[]>('batch_stop_scrcpy', { devices: deviceList });
-  }, []);
-
   const batchPushFile = useCallback(async (deviceList: string[], filePath: string) => {
     return invoke<BatchOperationResult[]>('batch_push_file', {
       devices: deviceList,
@@ -148,20 +114,7 @@ export function useMultiDevice({ devices, offlineDevices, runningDevices, scrcpy
     });
   }, [scrcpyPath]);
 
-  const saveAllScreenshots = useCallback(async (deviceList: string[]) => {
-    for (const serial of deviceList) {
-      const shot = deviceScreenshots[serial];
-      if (!shot) continue;
-      // Trigger browser download of the blob URL
-      const a = document.createElement('a');
-      a.href = shot.url;
-      a.download = `screenshot_${serial.replace(/[:.]/g, '_')}_${Date.now()}.png`;
-      a.click();
-    }
-  }, [deviceScreenshots]);
-
   // ── Derived: filtered device list for current group/filter ───────────────
-  // Include offline devices so they remain visible with a reconnect button
   const allDevicesWithOffline = [
     ...devices,
     ...offlineDevices.filter(d => !devices.includes(d)),
@@ -181,13 +134,10 @@ export function useMultiDevice({ devices, offlineDevices, runningDevices, scrcpy
     selectedDevices, toggleDeviceSelection, selectAll, clearSelection,
     deviceGroups, activeGroupId, setActiveGroupId,
     createGroup, deleteGroup, renameGroup, addDevicesToGroup, removeDeviceFromGroup,
-    deviceScreenshots, updateScreenshot,
-    screencapInterval, setScreencapInterval,
     showConnectedOnly, setShowConnectedOnly,
     visibleDevices,
     onlineDevices: devices,
-    batchRunScrcpy, batchStopScrcpy, batchPushFile, batchInstallApk, batchAdbCommand,
-    saveAllScreenshots,
+    batchPushFile, batchInstallApk, batchAdbCommand,
     runningDevices,
     devices,
   };

@@ -7,11 +7,6 @@ export interface DeviceGroup {
 
 export type DeviceStatus = 'mirroring' | 'idle' | 'offline';
 
-export interface DeviceScreenshot {
-  url: string;
-  timestamp: number;
-}
-
 export interface BatchOperationResult {
   device: string;
   success: boolean;
