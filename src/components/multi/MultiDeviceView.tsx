@@ -30,12 +30,9 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
     selectedDevices, toggleDeviceSelection, selectAll, clearSelection,
     deviceGroups, activeGroupId, setActiveGroupId,
     createGroup, deleteGroup, renameGroup, addDevicesToGroup, removeDeviceFromGroup,
-    deviceScreenshots, updateScreenshot,
-    screencapInterval, setScreencapInterval,
     showConnectedOnly, setShowConnectedOnly,
     visibleDevices, devices: allDevices, onlineDevices,
-    batchRunScrcpy, batchStopScrcpy, batchPushFile, batchInstallApk, batchAdbCommand,
-    saveAllScreenshots,
+    batchPushFile, batchInstallApk, batchAdbCommand,
     runningDevices,
   } = multi;
 
@@ -43,15 +40,23 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
 
   const [addDeviceOpen, setAddDeviceOpen] = React.useState(false);
   const [detailSerial, setDetailSerial] = React.useState<string | null>(null);
+  const [masterDevice, setMasterDevice] = React.useState<string | null>(null);
 
-  const handleOpenWindow = React.useCallback((serial: string) => {
-    const cfg = getEffectiveConfig(serial, scrcpy.config);
-    invoke('run_scrcpy', { config: cfg }).catch(console.error);
-  }, [getEffectiveConfig, scrcpy.config]);
-
-  const handleStop = React.useCallback((serial: string) => {
-    invoke('stop_scrcpy', { device: serial }).catch(console.error);
+  const handleOpenSolo = React.useCallback((serial: string) => {
+    invoke('open_device_window', { master: serial, targets: [serial] }).catch(console.error);
   }, []);
+
+  const handleSetMaster = React.useCallback((serial: string) => {
+    setMasterDevice(prev => prev === serial ? null : serial);
+  }, []);
+
+  const handleEnterGroupControl = React.useCallback(() => {
+    const selected = [...selectedDevices];
+    if (selected.length === 0 && !masterDevice) return;
+    const master = masterDevice ?? (selected.find(d => onlineDevices.includes(d)) ?? selected[0]);
+    const targets = selected.length > 0 ? selected : [master];
+    invoke('open_device_window', { master, targets }).catch(console.error);
+  }, [selectedDevices, masterDevice, onlineDevices]);
 
   const handleKillAdb = async () => {
     await invoke('kill_adb', { customPath: scrcpy.config.scrcpyPath }).catch(console.error);
@@ -62,94 +67,86 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
     scrcpy.connectDevice(serial).catch(console.error);
   }, [scrcpy.connectDevice]);
 
-  const contextValue = React.useMemo(() => ({
-    screencapInterval,
-    scrcpyPath: scrcpy.config?.scrcpyPath,
-  }), [screencapInterval, scrcpy.config?.scrcpyPath]);
-
   const detailEffectiveConfig = detailSerial
     ? getEffectiveConfig(detailSerial, scrcpy.config)
     : scrcpy.config;
 
+  const contextValue = React.useMemo(() => ({
+    scrcpyPath: scrcpy.config?.scrcpyPath,
+    config: scrcpy.config,
+  }), [scrcpy.config]);
+
   return (
     <MultiDeviceContext.Provider value={contextValue}>
-      <div className="flex flex-col h-full overflow-hidden">
-        <MultiToolbar
-          selectedCount={selectedDevices.size}
-          selectedDevices={selectedDevices}
+    <div className="flex flex-col h-full overflow-hidden">
+      <MultiToolbar
+        selectedCount={selectedDevices.size}
+        selectedDevices={selectedDevices}
+        runningDevices={runningDevices}
+        onBatchPushFile={batchPushFile}
+        onBatchInstallApk={batchInstallApk}
+        onBatchAdbCommand={batchAdbCommand}
+        onAddDevice={() => setAddDeviceOpen(true)}
+        onKillAdb={handleKillAdb}
+        onLog={(msg) => scrcpy.setLogs((prev: string[]) => [...prev.slice(-100), msg])}
+        onEnterGroupControl={handleEnterGroupControl}
+        apiKeyValid={apiKeyValid}
+      />
+
+      <div className="flex flex-1 overflow-hidden min-h-0">
+        <DeviceGroupPanel
+          devices={visibleDevices}
+          allDevices={allDevices}
           runningDevices={runningDevices}
-          screencapInterval={screencapInterval}
-          onBatchStart={(devices) => batchRunScrcpy(devices, scrcpy.config)}
-          onBatchStop={(devices) => batchStopScrcpy(devices)}
-          onBatchPushFile={batchPushFile}
-          onBatchInstallApk={batchInstallApk}
-          onBatchAdbCommand={batchAdbCommand}
-          onSaveScreenshots={saveAllScreenshots}
-          onSetInterval={setScreencapInterval}
-          onAddDevice={() => setAddDeviceOpen(true)}
-          onKillAdb={handleKillAdb}
-          onLog={(msg) => scrcpy.setLogs((prev: string[]) => [...prev.slice(-100), msg])}
-          apiKeyValid={apiKeyValid}
-        />
-
-        <div className="flex flex-1 overflow-hidden min-h-0">
-          <DeviceGroupPanel
-            devices={visibleDevices}
-            allDevices={allDevices}
-            runningDevices={runningDevices}
-            selectedDevices={selectedDevices}
-            deviceGroups={deviceGroups}
-            activeGroupId={activeGroupId}
-            showConnectedOnly={showConnectedOnly}
-            onToggleSelect={toggleDeviceSelection}
-            onSelectAll={selectAll}
-            onClearSelection={clearSelection}
-            onSetActiveGroup={setActiveGroupId}
-            onCreateGroup={createGroup}
-            onDeleteGroup={deleteGroup}
-            onRenameGroup={renameGroup}
-            onToggleConnectedOnly={() => setShowConnectedOnly(v => !v)}
-            onAddToGroup={(groupId, serial) => addDevicesToGroup(groupId, [serial])}
-            onRemoveFromGroup={removeDeviceFromGroup}
-          />
-
-          <DeviceGrid
-            devices={visibleDevices}
-            onlineDevices={onlineDevices}
-            runningDevices={runningDevices}
-            selectedDevices={selectedDevices}
-            deviceScreenshots={deviceScreenshots}
-            onToggleSelect={toggleDeviceSelection}
-            onScreenshotUpdate={updateScreenshot}
-            onOpenWindow={handleOpenWindow}
-            onStop={handleStop}
-            onOpenDetail={setDetailSerial}
-            onReconnect={handleReconnect}
-            onDisconnect={(serial) => scrcpy.disconnectDevice(serial)}
-          />
-        </div>
-
-        <BottomPanel
           selectedDevices={selectedDevices}
-          onlineDevices={onlineDevices}
-          scriptsDir={scriptsDir}
-          onScriptsDirChange={onScriptsDirChange}
-          logs={scrcpy.logs}
-          onClearLogs={scrcpy.clearLogs}
-          onAddLog={(msg) => scrcpy.setLogs((prev: string[]) => [...prev.slice(-100), msg])}
-          onRunCommand={scrcpy.runTerminalCommand}
-          apiKeyValid={apiKeyValid}
+          deviceGroups={deviceGroups}
+          activeGroupId={activeGroupId}
+          showConnectedOnly={showConnectedOnly}
+          onToggleSelect={toggleDeviceSelection}
+          onSelectAll={selectAll}
+          onClearSelection={clearSelection}
+          onSetActiveGroup={setActiveGroupId}
+          onCreateGroup={createGroup}
+          onDeleteGroup={deleteGroup}
+          onRenameGroup={renameGroup}
+          onToggleConnectedOnly={() => setShowConnectedOnly(v => !v)}
+          onAddToGroup={(groupId, serial) => addDevicesToGroup(groupId, [serial])}
+          onRemoveFromGroup={removeDeviceFromGroup}
         />
 
-        <StatusBar
-          totalDevices={scrcpy.devices.length}
-          connectedDevices={scrcpy.devices.length}
-          mirroringDevices={runningDevices.length}
-          selectedDevices={selectedDevices.size}
+        <DeviceGrid
+          devices={visibleDevices}
+          onlineDevices={onlineDevices}
+          runningDevices={runningDevices}
+          selectedDevices={selectedDevices}
+          masterDevice={masterDevice}
+          onToggleSelect={toggleDeviceSelection}
+          onOpenSolo={handleOpenSolo}
+          onSetMaster={handleSetMaster}
+          onOpenDetail={setDetailSerial}
+          onReconnect={handleReconnect}
+          onDisconnect={(serial) => scrcpy.disconnectDevice(serial)}
         />
       </div>
 
-      {/* Add Device Drawer */}
+      <BottomPanel
+        selectedDevices={selectedDevices}
+        onlineDevices={onlineDevices}
+        scriptsDir={scriptsDir}
+        onScriptsDirChange={onScriptsDirChange}
+        logs={scrcpy.logs}
+        onClearLogs={scrcpy.clearLogs}
+        onAddLog={(msg) => scrcpy.setLogs((prev: string[]) => [...prev.slice(-100), msg])}
+        onRunCommand={scrcpy.runTerminalCommand}
+        apiKeyValid={apiKeyValid}
+      />
+
+      <StatusBar
+        totalDevices={scrcpy.devices.length}
+        connectedDevices={scrcpy.devices.length}
+        selectedDevices={selectedDevices.size}
+      />
+
       <AddDeviceDrawer
         isOpen={addDeviceOpen}
         onClose={() => setAddDeviceOpen(false)}
@@ -165,7 +162,6 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
         onClearHistory={scrcpy.clearHistory}
       />
 
-      {/* Device Detail Drawer */}
       <DeviceDetailDrawer
         serial={detailSerial}
         onClose={() => setDetailSerial(null)}
@@ -173,13 +169,8 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
         onConfigChange={(partial) => {
           if (detailSerial) setDeviceConfig(detailSerial, partial);
         }}
-        isRunning={detailSerial ? runningDevices.includes(detailSerial) : false}
-        detectedCameras={scrcpy.detectedCameras}
-        renderDriverSupport={scrcpy.renderDriverSupport}
-        onListOptions={(arg) => {
-          if (detailSerial) scrcpy.listScrcpyOptions(detailSerial, arg);
-        }}
       />
+    </div>
     </MultiDeviceContext.Provider>
   );
 }

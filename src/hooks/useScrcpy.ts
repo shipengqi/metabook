@@ -21,36 +21,12 @@ export interface ScrcpyConfig {
     fps?: number;
     stayAwake?: boolean;
     turnOff?: boolean;
-    audioEnabled?: boolean;
-    audioCodec?: string;
-    alwaysOnTop?: boolean;
-    fullscreen?: boolean;
-    borderless?: boolean;
-    record?: boolean;
-    recordPath?: string;
     scrcpyPath?: string;
-    otgPure?: boolean;
-    cameraFacing?: string;
-    cameraId?: string;
-    codec?: string;
-    cameraAr?: string;
-    cameraHighSpeed?: boolean;
-    vdWidth?: number;
-    vdHeight?: number;
-    vdDpi?: number;
     rotation?: string;
     res?: string;
-    aspectRatioLock?: boolean;
     hidKeyboard?: boolean;
     hidMouse?: boolean;
-    renderDriver?: string;
-    // v4 features
-    flexDisplay?: boolean;
-    cameraTorch?: boolean;
-    cameraZoom?: number;
-    backgroundColor?: string;
     keepActive?: boolean;
-    vsync?: boolean;
 }
 
 export function useScrcpy() {
@@ -91,24 +67,10 @@ export function useScrcpy() {
         fps: undefined,
         stayAwake: false,
         turnOff: false,
-        audioEnabled: true,
-        audioCodec: "auto",
-        alwaysOnTop: false,
         res: "0",
-        recordPath: "",
-        vdWidth: 1920,
-        vdHeight: 1080,
-        vdDpi: 420,
-        aspectRatioLock: true,
         hidKeyboard: false,
         hidMouse: false,
-        // v4 features
-        flexDisplay: false,
-        cameraTorch: false,
-        cameraZoom: 1.0,
-        backgroundColor: '',
         keepActive: false,
-        vsync: true
     });
     const prevDevicesRef = useRef<string[]>([]);
 
@@ -142,15 +104,6 @@ export function useScrcpy() {
             try {
                 const defaultDir: string = await invoke('get_videos_dir');
                 setDefaultRecordPath(defaultDir);
-
-                // If no saved path in config, set it now
-                setConfig(prev => {
-                    if (!prev.recordPath) {
-                        return { ...prev, recordPath: defaultDir };
-                    }
-                    return prev;
-                });
-
                 return defaultDir;
             } catch (e) {
                 console.error("Failed to fetch videos dir", e);
@@ -239,17 +192,9 @@ export function useScrcpy() {
             }
         });
 
-        const unlistenRestore = listen<any>('restore-mirror', (event) => {
-            const cfg = event.payload;
-            if (cfg && cfg.device) {
-                invoke('run_scrcpy', { config: cfg }).catch(console.error);
-            }
-        });
-
         return () => {
             unlistenLog.then(f => f());
             unlistenStatus.then(f => f());
-            unlistenRestore.then(f => f());
         };
     }, [t]);
 
@@ -323,23 +268,6 @@ export function useScrcpy() {
             setLogs(prev => [...prev.slice(-100), t('logs.errorRefreshingDevices', { error: String(e) })]);
         } finally {
             setIsRefreshing(false);
-        }
-    };
-
-    const runScrcpy = async (config: ScrcpyConfig) => {
-        try {
-            setLogs(prev => [...prev.slice(-100), t('logs.initializingScrcpy', { device: config.device })]);
-            await invoke('run_scrcpy', { config });
-        } catch (e: any) {
-            setLogs(prev => [...prev.slice(-100), t('logs.failedToStartScrcpy', { error: String(e) })]);
-        }
-    };
-
-    const stopScrcpy = async (device: string) => {
-        try {
-            await invoke('stop_scrcpy', { device });
-        } catch (e) {
-            console.error(e);
         }
     };
 
@@ -587,8 +515,6 @@ export function useScrcpy() {
         downloadProgress,
         status,
         refreshDevices,
-        runScrcpy,
-        stopScrcpy,
         downloadScrcpy,
         activeDevice,
         setActiveDevice,

@@ -1,27 +1,24 @@
 use tauri::{State, Window, Emitter, Manager};
-use std::process::{Command as StdCommand, Stdio};
+use std::process::Stdio;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::json;
 use crate::ScrcpyState;
 use crate::ControlState;
 use crate::ScriptState;
+use crate::MirrorState;
 use crate::scrcpy::control_msg::ScrcpyControlMsg;
 use crate::scrcpy::control_socket::ControlSocket;
 use crate::scrcpy::constant::{MotionEventAction, MotionEventButtons, Keycode, KeyEventAction, MetaState};
 use tokio::process::Command as TokioCommand;
-use tokio::io::{BufReader, AsyncBufReadExt};
 use tokio::net::TcpStream;
 use tokio::time::{timeout, Duration};
 use tokio::sync::broadcast;
-use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 use flate2::read::GzDecoder;
 use tar::Archive;
-
-const AUDIO_FALLBACK_CHAIN: &[&str] = &["aac", "flac", "raw"];
 
 static RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -39,22 +36,6 @@ pub fn init_resource_dir(path: PathBuf) {
         }
     };
     let _ = RESOURCE_DIR.set(path);
-}
-
-fn is_audio_codec_error(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    if lower.contains("could not create default audio encoder")
-        || lower.contains("failed to initialize audio")
-    {
-        return true;
-    }
-    let mentions_codec = lower.contains("audio encoder") || lower.contains("audio codec");
-    let mentions_failure = lower.contains("fail")
-        || lower.contains("error")
-        || lower.contains("could not")
-        || lower.contains("not available")
-        || lower.contains("not supported");
-    mentions_codec && mentions_failure
 }
 
 #[tauri::command]
@@ -686,703 +667,6 @@ pub async fn get_render_drivers(custom_path: Option<String>) -> serde_json::Valu
     }
 }
 
-#[derive(Deserialize, Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct ScrcpyConfig {
-    device: String,
-    session_mode: String,
-    // ... other fields matching JS ...
-    bitrate: Option<u32>,
-    fps: Option<u32>,
-    stay_awake: Option<bool>,
-    turn_off: Option<bool>,
-    audio_enabled: Option<bool>,
-    audio_codec: Option<String>,
-    always_on_top: Option<bool>,
-    fullscreen: Option<bool>,
-    borderless: Option<bool>,
-    record: Option<bool>,
-    record_path: Option<String>,
-    scrcpy_path: Option<String>,
-    otg_pure: Option<bool>,
-    camera_facing: Option<String>,
-    camera_id: Option<String>,
-    codec: Option<String>,
-    camera_ar: Option<String>,
-    camera_high_speed: Option<bool>,
-    vd_width: Option<u32>,
-    vd_height: Option<u32>,
-    vd_dpi: Option<u32>,
-    rotation: Option<String>,
-    res: Option<String>,
-    hid_keyboard: Option<bool>,
-    hid_mouse: Option<bool>,
-    render_driver: Option<String>,
-    // v4 features
-    flex_display: Option<bool>,
-    camera_torch: Option<bool>,
-    camera_zoom: Option<f32>,
-    background_color: Option<String>,
-    keep_active: Option<bool>,
-    /// Force SDL renderer VSync on/off (anti-tearing). scrcpy 4.0 (SDL3)
-    /// disables renderer VSync by default; this re-asserts it via the SDL hint.
-    vsync: Option<bool>,
-}
-
-fn resolve_audio_codec_flag<'a>(config: &'a ScrcpyConfig, audio_codec_override: Option<&'a str>) -> Option<&'a str> {
-    if let Some(c) = audio_codec_override {
-        let trimmed = c.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed);
-        }
-    }
-    config.audio_codec.as_deref().and_then(|c| {
-        let trimmed = c.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
-            None
-        } else {
-            Some(trimmed)
-        }
-    })
-}
-
-fn build_scrcpy_args(config: &ScrcpyConfig, video_dir_fallback: Option<String>, audio_codec_override: Option<&str>) -> Vec<String> {
-    let mut args = Vec::new();
-    
-    // Construct arguments based on config
-    if !config.device.is_empty() {
-        args.push("-s".to_string());
-        args.push(config.device.clone());
-    }
-
-    let codec = config.codec.as_deref().unwrap_or("h264");
-    args.push(format!("--video-codec={}", codec));
-
-    let otg_pure = config.otg_pure.unwrap_or(false);
-    let hid_keyboard = config.hid_keyboard.unwrap_or(false);
-    let hid_mouse = config.hid_mouse.unwrap_or(false);
-
-    if config.session_mode == "mirror" && (hid_keyboard || hid_mouse) && otg_pure {
-        if config.device.contains('.') || config.device.contains(':') {
-             args.push("--no-video".to_string());
-             args.push("--no-audio".to_string());
-             args.push("--keyboard=uhid".to_string());
-             args.push("--mouse=uhid".to_string());
-        } else {
-             args.push("--otg".to_string());
-        }
-    } else {
-        if hid_keyboard {
-            args.push("--keyboard=uhid".to_string());
-        }
-        if hid_mouse {
-            args.push("--mouse=uhid".to_string());
-        }
-
-        if let Some(render_driver) = &config.render_driver {
-            let selected_driver = render_driver.trim();
-            if !selected_driver.is_empty() && selected_driver != "auto" {
-                args.push("--render-driver".to_string());
-                args.push(selected_driver.to_string());
-            }
-        }
-
-        if let Some(bitrate) = config.bitrate {
-            args.push("--video-bit-rate".to_string());
-            args.push(format!("{}M", bitrate));
-        }
-        
-        let audio_enabled = config.audio_enabled.unwrap_or(true);
-        if !audio_enabled { args.push("--no-audio".to_string()); }
-        if audio_enabled {
-            if let Some(codec) = resolve_audio_codec_flag(config, audio_codec_override) {
-                args.push(format!("--audio-codec={}", codec));
-            }
-        }
-        if let Some(aot) = config.always_on_top { if aot { args.push("--always-on-top".to_string()); } }
-        if let Some(fs) = config.fullscreen { if fs { args.push("--fullscreen".to_string()); } }
-        if let Some(bl) = config.borderless { if bl { args.push("--window-borderless".to_string()); } }
-        
-        if let Some(rot) = &config.rotation {
-            if rot != "0" {
-                args.push("--orientation".to_string());
-                args.push(rot.clone());
-            }
-        }
-
-        let can_control = config.session_mode != "camera";
-        if can_control {
-             if let Some(sa) = config.stay_awake { if sa { args.push("--stay-awake".to_string()); } }
-             if let Some(ka) = config.keep_active { if ka { args.push("--keep-active".to_string()); } }
-             if let Some(to) = config.turn_off { if to { args.push("--turn-screen-off".to_string()); args.push("--no-power-on".to_string()); } }
-        }
-
-        if config.session_mode == "camera" {
-            args.push("--video-source=camera".to_string());
-            if let Some(cid) = &config.camera_id {
-                if !cid.is_empty() { args.push(format!("--camera-id={}", cid)); }
-                else if let Some(facing) = &config.camera_facing { args.push(format!("--camera-facing={}", facing)); }
-            } else if let Some(facing) = &config.camera_facing { args.push(format!("--camera-facing={}", facing)); }
-            
-            // Resolution logic: Map res (e.g., "1920") to standard camera sizes (e.g., "1920x1080")
-            if let Some(res) = &config.res {
-                if res != "0" {
-                    let camera_size = match res.as_str() {
-                        "3840" => "3840x2160",
-                        "2560" => "2560x1440",
-                        "1920" => "1920x1080",
-                        "1600" => "1600x900",
-                        "1280" => "1280x720",
-                        "1024" => "1024x576",
-                        "800" => "800x480",
-                        _ => "1920x1080",
-                    };
-                    args.push(format!("--camera-size={}", camera_size));
-                } else {
-                    // Safe fallback default to avoid camera configuration error on non-standard sensor photo sizes (e.g. 4080x3060)
-                    args.push("--camera-size=1920x1080".to_string());
-                }
-            } else {
-                args.push("--camera-size=1920x1080".to_string());
-            }
-
-            if let Some(ar) = &config.camera_ar { if ar != "0" { args.push(format!("--camera-ar={}", ar)); } }
-            if let Some(chs) = config.camera_high_speed { if chs { args.push("--camera-high-speed".to_string()); } }
-            // v4: camera torch and zoom
-            if let Some(true) = config.camera_torch { args.push("--camera-torch".to_string()); }
-            if let Some(zoom) = config.camera_zoom {
-                if zoom > 1.005 { // avoid floating point noise at 1.0
-                    args.push(format!("--camera-zoom={:.1}", zoom));
-                }
-            }
-             // fps handled generically below
-        } else if config.session_mode == "desktop" {
-             let w = config.vd_width.unwrap_or(1920);
-             let h = config.vd_height.unwrap_or(1080);
-             let dpi = config.vd_dpi.unwrap_or(420);
-             args.push(format!("--new-display={}x{}/{}", w, h, dpi));
-             args.push("--video-buffer=100".to_string());
-             // v4: flex display (resize virtual display with window)
-             if let Some(true) = config.flex_display { args.push("--flex-display".to_string()); }
-        }
-        
-        if let Some(fps) = config.fps {
-            if fps > 0 {
-                if config.session_mode == "camera" {
-                    args.push("--camera-fps".to_string());
-                } else {
-                    args.push("--max-fps".to_string());
-                }
-                args.push(fps.to_string());
-            }
-        } else if config.session_mode == "camera" && config.camera_high_speed.unwrap_or(false) {
-            args.push("--camera-fps".to_string());
-            args.push("60".to_string());
-        }
-
-        // Shared resolution logic (applies to mirror and desktop)
-        if config.session_mode != "camera" {
-            if let Some(res) = &config.res { 
-                if res != "0" { 
-                    args.push("--max-size".to_string()); 
-                    args.push(res.clone()); 
-                } 
-            }
-        }
-        
-        if let Some(rec) = config.record {
-             if rec {
-                 let mut path = config.record_path.clone().unwrap_or_default();
-                 
-                 // If path is empty, try to get Video dir fallback
-                 if path.trim().is_empty() {
-                    path = video_dir_fallback.unwrap_or_else(|| ".".to_string());
-                 }
-
-                 let filename = format!("scrcpy_{}_{}.mkv", config.device.replace(":", "-"), chrono::Local::now().format("%Y%m%d_%H%M%S"));
-                 let full_path = std::path::Path::new(&path).join(filename);
-                 args.push(format!("--record={}", full_path.to_string_lossy()));
-             }
-        }
-
-        // v4: background color (all modes)
-        if let Some(ref color) = config.background_color {
-            let trimmed = color.trim();
-            if !trimmed.is_empty() {
-                args.push(format!("--background-color={}", trimmed));
-            }
-        }
-    }
-
-    // Always use adb forward so Rust can discover and connect to the control socket.
-    // Without this flag, scrcpy 4.x uses a direct socket connection that bypasses adb forward.
-    args.push("--force-adb-forward".to_string());
-
-    args
-}
-
-async fn spawn_scrcpy_streams(
-    window: &Window,
-    exe_path: &str,
-    adb_exe_path: &str,
-    server_path: Option<&str>,
-    args: &[String],
-    vsync: bool,
-) -> Result<(tokio::process::Child, Arc<AtomicBool>), String> {
-    let command_str = format!("> scrcpy {}", args.join(" "));
-    let _ = window.emit("scrcpy-log", command_str);
-
-    let mut command = create_command(exe_path);
-    command.args(args);
-    command.env("ADB", adb_exe_path);
-    if let Some(sp) = server_path {
-        if Path::new(sp).exists() {
-            command.env("SCRCPY_SERVER_PATH", sp);
-        }
-    }
-    // scrcpy 4.0 migrated from SDL2 to SDL3, which leaves the renderer's VSync
-    // disabled by default and reintroduced screen tearing for users who had
-    // none on scrcpy 3.x (SDL2). Re-assert VSync through SDL's hint env var so
-    // the renderer syncs to the display refresh; "0" lets the user opt out
-    // (slightly lower input latency) via the in-app toggle.
-    command.env("SDL_RENDER_VSYNC", if vsync { "1" } else { "0" });
-    command.stdout(Stdio::piped());
-    command.stderr(Stdio::piped());
-
-    let mut child = command.spawn().map_err(|e| e.to_string())?;
-
-    let stdout = child.stdout.take().expect("Failed to capture stdout");
-    let stderr = child.stderr.take().expect("Failed to capture stderr");
-
-    let audio_error_flag = Arc::new(AtomicBool::new(false));
-
-    let window_stdout = window.clone();
-    tokio::spawn(async move {
-        let reader = BufReader::new(stdout);
-        let mut lines = reader.lines();
-        let mut buffer = Vec::new();
-        let mut interval = tokio::time::interval(Duration::from_millis(100));
-
-        loop {
-            tokio::select! {
-                line_res = lines.next_line() => {
-                    match line_res {
-                        Ok(Some(line)) => buffer.push(line),
-                        Ok(None) => break,
-                        Err(_) => break,
-                    }
-                }
-                _ = interval.tick() => {
-                    if !buffer.is_empty() {
-                        let combined = buffer.join("\n");
-                        let _ = window_stdout.emit("scrcpy-log", combined);
-                        buffer.clear();
-                    }
-                }
-            }
-        }
-        if !buffer.is_empty() {
-            let _ = window_stdout.emit("scrcpy-log", buffer.join("\n"));
-        }
-    });
-
-    let window_stderr = window.clone();
-    let flag_clone = audio_error_flag.clone();
-    tokio::spawn(async move {
-        let reader = BufReader::new(stderr);
-        let mut lines = reader.lines();
-        let mut buffer = Vec::new();
-        let mut interval = tokio::time::interval(Duration::from_millis(100));
-
-        loop {
-            tokio::select! {
-                line_res = lines.next_line() => {
-                    match line_res {
-                        Ok(Some(line)) => {
-                            if is_audio_codec_error(&line) {
-                                flag_clone.store(true, Ordering::SeqCst);
-                            }
-                            buffer.push(line);
-                        }
-                        Ok(None) => break,
-                        Err(_) => break,
-                    }
-                }
-                _ = interval.tick() => {
-                    if !buffer.is_empty() {
-                        let combined = buffer.join("\n");
-                        let _ = window_stderr.emit("scrcpy-log", combined);
-                        buffer.clear();
-                    }
-                }
-            }
-        }
-        if !buffer.is_empty() {
-            let _ = window_stderr.emit("scrcpy-log", buffer.join("\n"));
-        }
-    });
-
-    Ok((child, audio_error_flag))
-}
-
-enum AttemptOutcome {
-    Exited(String),
-    WaitError(String),
-    UserStopped,
-}
-
-#[tauri::command]
-pub async fn run_scrcpy(window: Window, state: State<'_, ScrcpyState>, config: ScrcpyConfig, app_handle: tauri::AppHandle) -> Result<(), String> {
-
-    let video_dir = app_handle.path().video_dir().ok().map(|p| p.to_string_lossy().to_string());
-
-    let exe_path = get_binary_path("scrcpy", config.scrcpy_path.clone());
-
-    // Log the session details for the user
-    let mode_label = match config.session_mode.as_str() {
-        "camera" => "Camera Mode",
-        "desktop" => "Desktop Mode",
-        _ => "Screen Mirroring",
-    };
-
-    let res_label = config.res.as_ref().map(|r| if r == "0" { "Original" } else { r }).unwrap_or("Original");
-    let bitrate_label = format!("{}Mbps", config.bitrate.unwrap_or(8));
-    let fps_label = format!("{}fps", config.fps.unwrap_or(60));
-
-    let _ = window.emit("scrcpy-log", format!("[SYSTEM] Starting {} session...", mode_label));
-    let _ = window.emit("scrcpy-log", format!("[SYSTEM] Target: {} | Config: {} @ {}, {}", config.device, res_label, bitrate_label, fps_label));
-
-    if config.record.unwrap_or(false) {
-        let path = config.record_path.as_ref().map(|p| if p.is_empty() { "Videos" } else { p }).unwrap_or("Videos");
-        let _ = window.emit("scrcpy-log", format!("[SYSTEM] Recording enabled -> output to {}", path));
-    }
-
-    let adb_exe_path = get_binary_path("adb", config.scrcpy_path.clone());
-    let server_path = if !exe_path.is_empty() && exe_path != "scrcpy" {
-        Path::new(&exe_path).parent().map(|p| p.join("scrcpy-server").to_string_lossy().to_string())
-    } else {
-        None
-    };
-
-    let _ = window.emit("scrcpy-log", format!("[SYSTEM] Using scrcpy: {}", exe_path));
-    let _ = window.emit("scrcpy-log", format!("[SYSTEM] Using adb: {}", adb_exe_path));
-
-    // Clear any stale adb forwards for this device BEFORE spawning scrcpy, so the
-    // auto-connect task can reliably identify the fresh forward scrcpy creates.
-    let _ = create_command(&adb_exe_path)
-        .args(["-s", &config.device, "forward", "--remove-all"])
-        .output().await;
-
-    // Decide whether automatic audio codec fallback should kick in on errors.
-    let audio_enabled = config.audio_enabled.unwrap_or(true);
-    let audio_codec_mode = config.audio_codec.as_deref().unwrap_or("auto").trim();
-    let should_auto_fallback = audio_enabled
-        && (audio_codec_mode.is_empty() || audio_codec_mode.eq_ignore_ascii_case("auto"));
-
-    // First attempt: honour the user's audio codec choice. In "auto" mode this
-    // launches without --audio-codec, matching the previous default behaviour.
-    let initial_args = build_scrcpy_args(&config, video_dir.clone(), None);
-
-    let (child, audio_error_flag) = spawn_scrcpy_streams(
-        &window,
-        &exe_path,
-        &adb_exe_path,
-        server_path.as_deref(),
-        &initial_args,
-        config.vsync.unwrap_or(true),
-    ).await?;
-
-    state.processes.lock().unwrap().insert(config.device.clone(), child);
-    // Save config so it can be restored if a script suspends this mirror session
-    if let Ok(cfg_json) = serde_json::to_value(&config) {
-        state.suspended.lock().unwrap().insert(format!("__config__{}", config.device), cfg_json);
-    }
-    let _ = window.emit("scrcpy-status", json!({ "device": config.device, "running": true }));
-
-    // Monitor for exit (and orchestrate the audio codec fallback chain)
-    let device_mon = config.device.clone();
-    let window_mon = window.clone();
-    let app_handle_mon = window.app_handle().clone();
-    let video_dir_mon = video_dir;
-    let exe_path_mon = exe_path;
-    let adb_exe_path_mon = adb_exe_path;
-    let server_path_mon = server_path;
-    let config_mon = config.clone();
-
-    tokio::spawn(async move {
-        let mut current_audio_flag = audio_error_flag;
-        let mut chain_index: usize = 0;
-
-        loop {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-
-            let outcome = {
-                let state_mon = app_handle_mon.state::<ScrcpyState>();
-                let mut processes = state_mon.processes.lock().unwrap();
-                match processes.get_mut(&device_mon) {
-                    Some(child) => match child.try_wait() {
-                        Ok(Some(status)) => {
-                            processes.remove(&device_mon);
-                            Some(AttemptOutcome::Exited(status.to_string()))
-                        }
-                        Ok(None) => None,
-                        Err(e) => {
-                            processes.remove(&device_mon);
-                            Some(AttemptOutcome::WaitError(e.to_string()))
-                        }
-                    },
-                    None => Some(AttemptOutcome::UserStopped),
-                }
-            };
-
-            let outcome = match outcome {
-                Some(o) => o,
-                None => continue,
-            };
-
-            match outcome {
-                AttemptOutcome::WaitError(e) => {
-                    let _ = window_mon.emit("scrcpy-log", format!("[SYSTEM] Error waiting for scrcpy: {}", e));
-                    let _ = window_mon.emit("scrcpy-status", json!({ "device": device_mon, "running": false }));
-                    break;
-                }
-                AttemptOutcome::UserStopped => {
-                    let _ = window_mon.emit("scrcpy-status", json!({ "device": device_mon, "running": false }));
-                    break;
-                }
-                AttemptOutcome::Exited(status) => {
-                    let _ = window_mon.emit("scrcpy-log", format!("[SYSTEM] Scrcpy process exited with status: {}", status));
-
-                    // Give stream reader tasks a moment to flush remaining stderr
-                    // lines (the audio error pattern may still be in flight).
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-
-                    let audio_failed = current_audio_flag.load(Ordering::SeqCst);
-
-                    if should_auto_fallback && audio_failed && chain_index < AUDIO_FALLBACK_CHAIN.len() {
-                        let next_codec = AUDIO_FALLBACK_CHAIN[chain_index];
-                        let _ = window_mon.emit(
-                            "scrcpy-log",
-                            format!("[SYSTEM] Default audio codec failed, retrying with {}...", next_codec.to_uppercase()),
-                        );
-
-                        let new_args = build_scrcpy_args(&config_mon, video_dir_mon.clone(), Some(next_codec));
-
-                        match spawn_scrcpy_streams(
-                            &window_mon,
-                            &exe_path_mon,
-                            &adb_exe_path_mon,
-                            server_path_mon.as_deref(),
-                            &new_args,
-                            config_mon.vsync.unwrap_or(true),
-                        ).await {
-                            Ok((new_child, new_flag)) => {
-                                let state_mon = app_handle_mon.state::<ScrcpyState>();
-                                state_mon.processes.lock().unwrap().insert(device_mon.clone(), new_child);
-                                current_audio_flag = new_flag;
-                                chain_index += 1;
-                                continue;
-                            }
-                            Err(e) => {
-                                let _ = window_mon.emit("scrcpy-log", format!("[SYSTEM] Failed to spawn retry: {}", e));
-                                let _ = window_mon.emit("scrcpy-status", json!({ "device": device_mon, "running": false }));
-                                break;
-                            }
-                        }
-                    } else if should_auto_fallback && audio_failed {
-                        let _ = window_mon.emit(
-                            "scrcpy-log",
-                            "[SYSTEM] No compatible audio codec found. Consider disabling audio forwarding.".to_string(),
-                        );
-                        let _ = window_mon.emit("scrcpy-status", json!({ "device": device_mon, "running": false }));
-                        break;
-                    } else {
-                        let _ = window_mon.emit("scrcpy-status", json!({ "device": device_mon, "running": false }));
-                        break;
-                    }
-                }
-            }
-        }
-    });
-
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn base_config(session_mode: &str) -> ScrcpyConfig {
-        ScrcpyConfig {
-            device: "device1".to_string(),
-            session_mode: session_mode.to_string(),
-            bitrate: None,
-            fps: None,
-            stay_awake: None,
-            turn_off: None,
-            audio_enabled: None,
-            audio_codec: None,
-            always_on_top: None,
-            fullscreen: None,
-            borderless: None,
-            record: None,
-            record_path: None,
-            scrcpy_path: None,
-            otg_pure: None,
-            camera_facing: None,
-            camera_id: None,
-            codec: None,
-            camera_ar: None,
-            camera_high_speed: None,
-            vd_width: None,
-            vd_height: None,
-            vd_dpi: None,
-            rotation: None,
-            res: None,
-            hid_keyboard: None,
-            hid_mouse: None,
-            render_driver: None,
-            flex_display: None,
-            camera_torch: None,
-            camera_zoom: None,
-            background_color: None,
-            keep_active: None,
-            vsync: None,
-        }
-    }
-
-    #[test]
-    fn test_build_scrcpy_args_mirror_defaults() {
-        let config = base_config("mirror");
-        let args = build_scrcpy_args(&config, None, None);
-        assert!(args.contains(&"-s".to_string()));
-        assert!(args.contains(&"device1".to_string()));
-        assert!(args.contains(&"--video-codec=h264".to_string()));
-    }
-
-    #[test]
-    fn test_build_scrcpy_args_camera_mode() {
-        let mut config = base_config("camera");
-        config.fps = Some(30);
-        config.camera_facing = Some("front".to_string());
-
-        let args = build_scrcpy_args(&config, None, None);
-        assert!(args.contains(&"--video-source=camera".to_string()));
-        assert!(args.contains(&"--camera-facing=front".to_string()));
-        assert!(args.contains(&"--camera-fps".to_string()));
-        assert!(args.contains(&"30".to_string()));
-    }
-
-    #[test]
-    fn test_build_scrcpy_args_bitrate_and_fps() {
-        let mut config = base_config("mirror");
-        config.bitrate = Some(8);
-        config.fps = Some(60);
-
-        let args = build_scrcpy_args(&config, None, None);
-        assert!(args.contains(&"--video-bit-rate".to_string()));
-        assert!(args.contains(&"8M".to_string()));
-        assert!(args.contains(&"--max-fps".to_string()));
-        assert!(args.contains(&"60".to_string()));
-    }
-
-    #[test]
-    fn test_audio_codec_auto_adds_no_flag() {
-        let mut config = base_config("mirror");
-        config.audio_codec = Some("auto".to_string());
-
-        let args = build_scrcpy_args(&config, None, None);
-        assert!(!args.iter().any(|a| a.starts_with("--audio-codec")));
-    }
-
-    #[test]
-    fn test_audio_codec_manual_adds_flag() {
-        let mut config = base_config("mirror");
-        config.audio_codec = Some("aac".to_string());
-
-        let args = build_scrcpy_args(&config, None, None);
-        assert!(args.contains(&"--audio-codec=aac".to_string()));
-    }
-
-    #[test]
-    fn test_audio_codec_override_takes_precedence() {
-        let mut config = base_config("mirror");
-        config.audio_codec = Some("auto".to_string());
-
-        let args = build_scrcpy_args(&config, None, Some("flac"));
-        assert!(args.contains(&"--audio-codec=flac".to_string()));
-    }
-
-    #[test]
-    fn test_audio_codec_skipped_when_audio_disabled() {
-        let mut config = base_config("mirror");
-        config.audio_enabled = Some(false);
-        config.audio_codec = Some("aac".to_string());
-
-        let args = build_scrcpy_args(&config, None, None);
-        assert!(args.contains(&"--no-audio".to_string()));
-        assert!(!args.iter().any(|a| a.starts_with("--audio-codec")));
-    }
-
-    #[test]
-    fn test_is_audio_codec_error_matches_known_patterns() {
-        assert!(is_audio_codec_error(
-            "ERROR: Could not create default audio encoder for opus"
-        ));
-        assert!(is_audio_codec_error("Failed to initialize audio/opus"));
-        assert!(is_audio_codec_error("audio codec not supported on device"));
-        assert!(is_audio_codec_error("audio encoder failed to start"));
-    }
-
-    #[test]
-    fn test_is_audio_codec_error_ignores_unrelated() {
-        assert!(!is_audio_codec_error("ADB disconnected"));
-        assert!(!is_audio_codec_error("device offline"));
-        assert!(!is_audio_codec_error("video encoder error"));
-        assert!(!is_audio_codec_error("permission issue"));
-        assert!(!is_audio_codec_error("INFO Audio codec selected: opus"));
-    }
-}
-
-#[tauri::command]
-pub async fn stop_scrcpy(state: State<'_, ScrcpyState>, device: String, app_handle: tauri::AppHandle) -> Result<(), String> {
-    // Clean up the control socket before killing the process
-    {
-        let control_state = app_handle.state::<ControlState>();
-        control_state.sockets.lock().unwrap().remove(&device);
-    }
-    // Remove saved config — user explicitly stopped the mirror, no need to restore
-    state.suspended.lock().unwrap().remove(&format!("__config__{}", device));
-
-    let child = {
-        let mut processes = state.processes.lock().unwrap();
-        processes.remove(&device)
-    };
-
-    if let Some(mut c) = child {
-        if let Some(pid) = c.id() {
-             #[cfg(target_os = "windows")]
-             {
-                let _ = StdCommand::new("taskkill")
-                    .args(&["/PID", &pid.to_string()])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output();
-             }
-
-             #[cfg(not(target_os = "windows"))]
-             {
-                 let _ = StdCommand::new("kill")
-                    .arg(pid.to_string())
-                    .output();
-             }
-
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        } else {
-            let _ = c.kill().await;
-        }
-    }
-    Ok(())
-}
 
 #[tauri::command]
 pub async fn download_scrcpy(window: Window) -> Result<(), String> {
@@ -1808,81 +1092,6 @@ pub async fn screencap_device(device: String, custom_path: Option<String>) -> Re
     Ok(bytes)
 }
 
-/// Launch scrcpy for multiple devices concurrently.
-/// Each config must have its `device` field set.
-#[tauri::command]
-pub async fn batch_run_scrcpy(
-    window: Window,
-    _state: State<'_, ScrcpyState>,
-    configs: Vec<ScrcpyConfig>,
-    app_handle: tauri::AppHandle,
-) -> Result<Vec<BatchResult>, String> {
-    let mut handles = Vec::new();
-
-    for config in configs {
-        let window_clone = window.clone();
-        let app_for_run = app_handle.clone();
-        let app_for_state = app_handle.clone();
-        let device = config.device.clone();
-
-        let handle = tokio::spawn(async move {
-            let state_inner = app_for_state.state::<ScrcpyState>();
-            match run_scrcpy(window_clone, state_inner, config, app_for_run).await {
-                Ok(_) => BatchResult { device, success: true, error: None },
-                Err(e) => BatchResult { device, success: false, error: Some(e) },
-            }
-        });
-        handles.push(handle);
-    }
-
-    let mut results = Vec::new();
-    for handle in handles {
-        match handle.await {
-            Ok(r) => results.push(r),
-            Err(e) => results.push(BatchResult { device: "unknown".to_string(), success: false, error: Some(e.to_string()) }),
-        }
-    }
-    Ok(results)
-}
-
-/// Stop scrcpy for multiple devices.
-#[tauri::command]
-pub async fn batch_stop_scrcpy(
-    state: State<'_, ScrcpyState>,
-    devices: Vec<String>,
-    app_handle: tauri::AppHandle,
-) -> Result<Vec<BatchResult>, String> {
-    let mut results = Vec::new();
-    for device in devices {
-        // Clean up control socket and HID device
-        {
-            let control_state = app_handle.state::<ControlState>();
-            let sock = control_state.sockets.lock().unwrap().remove(&device);
-            if let Some(sock) = sock {
-                let _ = sock.tx.send(ScrcpyControlMsg::UhidDestroy {
-                    id: crate::scrcpy::constant::TOUCH_HID_ID,
-                });
-            }
-        }
-        let child = {
-            let mut processes = state.processes.lock().unwrap();
-            processes.remove(&device)
-        };
-        if let Some(mut c) = child {
-            if let Some(pid) = c.id() {
-                #[cfg(target_os = "windows")]
-                let _ = StdCommand::new("taskkill").args(&["/PID", &pid.to_string()]).creation_flags(CREATE_NO_WINDOW).output();
-                #[cfg(not(target_os = "windows"))]
-                let _ = StdCommand::new("kill").arg(pid.to_string()).output();
-            } else {
-                let _ = c.kill().await;
-            }
-        }
-        results.push(BatchResult { device, success: true, error: None });
-    }
-    Ok(results)
-}
-
 /// Push a file to multiple devices concurrently.
 #[tauri::command]
 pub async fn batch_push_file(
@@ -2203,21 +1412,6 @@ async fn start_server_and_connect(
     Ok(())
 }
 
-/// Establish a scrcpy control socket for `device`.
-/// The control socket is now set up automatically by run_scrcpy via --tunnel-port.
-/// This command is kept for API compatibility but is a no-op when a session is running.
-#[tauri::command]
-pub async fn connect_control(
-    state: State<'_, ControlState>,
-    device: String,
-    _custom_path: Option<String>,
-) -> Result<(), String> {
-    if state.sockets.lock().unwrap().contains_key(&device) {
-        return Ok(());
-    }
-    Err(format!("No active scrcpy session for {}. Start mirroring first.", device))
-}
-
 /// Disconnect and remove the control socket for `device`.
 #[tauri::command]
 pub async fn disconnect_control(
@@ -2243,30 +1437,6 @@ fn get_control_tx(state: &State<'_, ControlState>, device: &str) -> Result<(broa
 
 fn is_control_alive(state: &tauri::State<'_, ControlState>, device: &str) -> bool {
     state.sockets.lock().unwrap().contains_key(device)
-}
-
-/// Ensure a control socket exists for `device`, starting scrcpy-server directly if needed.
-async fn ensure_control(app: &tauri::AppHandle, device: &str) -> Result<(), String> {
-    let control_state = app.state::<ControlState>();
-    if is_control_alive(&control_state, device) {
-        return Ok(());
-    }
-    let scrcpy_state = app.state::<ScrcpyState>();
-    let adb_path = get_binary_path("adb", None);
-
-    // Clean up any stale server process and wait for full exit
-    let server_key = format!("__headless__{}", device);
-    let old = scrcpy_state.processes.lock().unwrap().remove(&server_key);
-    if let Some(mut c) = old {
-        let _ = c.kill().await;
-        let _ = c.wait().await;
-    }
-
-    let _ = create_command(&adb_path)
-        .args(["-s", device, "forward", "--remove-all"])
-        .output().await;
-
-    start_server_and_connect(&control_state, &scrcpy_state, device, &adb_path, true).await
 }
 
 async fn send_hid_tap(
@@ -2730,7 +1900,17 @@ fn build_rhai_engine(
         engine.register_fn("tap", move |x: i64, y: i64| -> Result<(), Box<rhai::EvalAltResult>> {
             let app = app2.clone(); let device = dev2.clone();
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 send_hid_tap(&state, &device, x as i32, y as i32).await
             }).map_err(|e| e.into())
@@ -2747,7 +1927,17 @@ fn build_rhai_engine(
                 .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let app = app2.clone(); let device = dev2.clone();
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 send_hid_tap(&state, &device, x as i32, y as i32).await
             }).map_err(|e| e.into())
@@ -2760,7 +1950,17 @@ fn build_rhai_engine(
         engine.register_fn("human_tap", move |x: i64, y: i64| -> Result<(), Box<rhai::EvalAltResult>> {
             let app = app2.clone(); let device = dev2.clone();
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 let jx = (rand_f64() * 6.0 - 3.0) as i32;
                 let jy = (rand_f64() * 6.0 - 3.0) as i32;
@@ -2779,7 +1979,17 @@ fn build_rhai_engine(
                 .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let app = app2.clone(); let device = dev2.clone();
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 let jx = (rand_f64() * 6.0 - 3.0) as i32;
                 let jy = (rand_f64() * 6.0 - 3.0) as i32;
@@ -2795,7 +2005,17 @@ fn build_rhai_engine(
             let app = app2.clone(); let device = dev2.clone(); let sd = sd2.clone();
             let (x, y) = resolve_coord(&sd, &app, &device, key).map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 send_hid_tap(&state, &device, x as i32, y as i32).await
             }).map_err(|e| e.into())
@@ -2817,7 +2037,17 @@ fn build_rhai_engine(
         engine.register_fn("swipe", move |x1: i64, y1: i64, x2: i64, y2: i64| -> Result<(), Box<rhai::EvalAltResult>> {
             let app = app2.clone(); let device = dev2.clone();
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300).await
             }).map_err(|e| e.into())
@@ -2828,7 +2058,17 @@ fn build_rhai_engine(
         engine.register_fn("swipe", move |x1: i64, y1: i64, x2: i64, y2: i64, ms: i64| -> Result<(), Box<rhai::EvalAltResult>> {
             let app = app2.clone(); let device = dev2.clone();
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, ms as u32).await
             }).map_err(|e| e.into())
@@ -2843,7 +2083,17 @@ fn build_rhai_engine(
             let (x1, y1) = resolve_coord(&sd, &app, &device, from_key).map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let (x2, y2) = resolve_coord(&sd, &app, &device, to_key).map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300).await
             }).map_err(|e| e.into())
@@ -2856,7 +2106,17 @@ fn build_rhai_engine(
             let (x1, y1) = resolve_coord(&sd, &app, &device, from_key).map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let (x2, y2) = resolve_coord(&sd, &app, &device, to_key).map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, ms as u32).await
             }).map_err(|e| e.into())
@@ -2873,7 +2133,17 @@ fn build_rhai_engine(
             let y2 = a2.get(1).and_then(|v| v.as_int().ok()).ok_or("swipe: to must be [x, y]").map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let app = app2.clone(); let device = dev2.clone();
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300).await
             }).map_err(|e| e.into())
@@ -2888,7 +2158,17 @@ fn build_rhai_engine(
             let y2 = a2.get(1).and_then(|v| v.as_int().ok()).ok_or("swipe: to must be [x, y]").map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let app = app2.clone(); let device = dev2.clone();
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, ms as u32).await
             }).map_err(|e| e.into())
@@ -2906,7 +2186,17 @@ fn build_rhai_engine(
                 sockets.get(&device).map(|s| (s.width as i32 / 2, s.height as i32 / 2)).unwrap_or((540, 1200))
             };
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, cx, cy, cx, cy - dist as i32, 400).await
             }).map_err(|e| e.into())
@@ -2922,7 +2212,17 @@ fn build_rhai_engine(
                 sockets.get(&device).map(|s| (s.width as i32 / 2, s.height as i32 / 2)).unwrap_or((540, 1200))
             };
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, cx, cy, cx, cy + dist as i32, 400).await
             }).map_err(|e| e.into())
@@ -2935,7 +2235,17 @@ fn build_rhai_engine(
         engine.register_fn("type_text", move |text: String| -> Result<(), Box<rhai::EvalAltResult>> {
             let app = app2.clone(); let device = dev2.clone();
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let is_ascii = text.is_ascii();
                 let state = app.state::<ControlState>();
                 if is_ascii {
@@ -2970,7 +2280,17 @@ fn build_rhai_engine(
         engine.register_fn("clear_and_type", move |text: String| -> Result<(), Box<rhai::EvalAltResult>> {
             let app = app2.clone(); let device = dev2.clone();
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 // Ctrl+A
                 use crate::scrcpy::constant::HID_ID_KEYBOARD;
@@ -3027,7 +2347,17 @@ fn build_rhai_engine(
         engine.register_fn("press", move |key: &str| -> Result<(), Box<rhai::EvalAltResult>> {
             let app = app2.clone(); let device = dev2.clone(); let key = key.to_string();
             Handle::current().block_on(async move {
-                ensure_control(&app, &device).await?;
+                {
+                    let ctrl = app.state::<ControlState>();
+                    let scrcpy = app.state::<ScrcpyState>();
+                    let adb = get_binary_path("adb", None);
+                    if !is_control_alive(&ctrl, &device) {
+                        let key = format!("__headless__{}", device);
+                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
+                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
+                    }
+                }
                 let state = app.state::<ControlState>();
                 send_key(state, device, key).await
             }).map_err(|e| e.into())
@@ -3388,11 +2718,6 @@ pub async fn run_script(
                         let _ = c.kill().await;
                         let _ = c.wait().await;
                     }
-                    let config_key = format!("__config__{}", dev);
-                    let suspended = scrcpy_state.suspended.lock().unwrap().remove(&config_key);
-                    if let Some(cfg_json) = suspended {
-                        let _ = app_run.emit("restore-mirror", cfg_json);
-                    }
                 }
                 let script_state = app_run.state::<ScriptState>();
                 script_state.runs.lock().unwrap().remove(&run_id_fin);
@@ -3439,6 +2764,565 @@ pub async fn open_in_finder(path: String) -> Result<(), String> {
             .spawn()
             .map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+
+// ─── Group Control ────────────────────────────────────────────────────────────
+
+#[derive(serde::Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStreamConfig {
+    pub custom_path: Option<String>,
+    pub max_size: Option<u32>,
+    pub max_fps: Option<u32>,
+    pub bitrate: Option<u32>,
+    pub rotation: Option<u32>,
+    pub stay_awake: Option<bool>,
+    pub keep_active: Option<bool>,
+    pub turn_off_screen: Option<bool>,
+    pub hid_keyboard: Option<bool>,
+    pub hid_mouse: Option<bool>,
+}
+
+/// Input event sent from the Master canvas to be broadcast to all followers.
+#[derive(serde::Deserialize, Clone)]
+#[serde(tag = "type")]
+pub enum GroupInputEvent {
+    TouchDown { x: i32, y: i32 },
+    TouchMove { x: i32, y: i32 },
+    TouchUp   { x: i32, y: i32 },
+    Text      { text: String },
+    Key       { keycode: String },
+}
+
+/// Start streaming video from scrcpy-server for the given device and push H.264
+/// NAL units to the frontend via "mirror-frame" events.
+#[tauri::command]
+pub async fn start_mirror_stream(
+    app: tauri::AppHandle,
+    state: State<'_, ControlState>,
+    scrcpy_state: State<'_, ScrcpyState>,
+    mirror_state: State<'_, MirrorState>,
+    device: String,
+    config: DeviceStreamConfig,
+) -> Result<(u32, u32), String> {
+    // Stop any existing stream for this device first
+    let old_token = mirror_state.streams.lock().unwrap().remove(&device);
+    if let Some(t) = old_token {
+        t.cancel();
+    }
+
+    let adb_path = get_binary_path("adb", config.custom_path.clone());
+
+    // Clean up stale server process
+    let server_key = format!("__mirror__{}", device);
+    let old = scrcpy_state.processes.lock().unwrap().remove(&server_key);
+    if let Some(mut c) = old {
+        let _ = c.kill().await;
+        let _ = c.wait().await;
+    }
+
+    // Locate scrcpy-server jar
+    let scrcpy_bin = get_binary_path("scrcpy", None);
+    let resolved = if std::path::Path::new(&scrcpy_bin).is_absolute() {
+        std::fs::canonicalize(&scrcpy_bin).unwrap_or_else(|_| scrcpy_bin.clone().into())
+    } else {
+        std::process::Command::new("sh")
+            .args(["-c", &format!("which {}", scrcpy_bin)])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| std::path::PathBuf::from(s.trim()))
+            .and_then(|p| std::fs::canonicalize(&p).ok())
+            .unwrap_or_else(|| scrcpy_bin.clone().into())
+    };
+    let server_jar = resolved
+        .parent()
+        .map(|d| d.join("scrcpy-server"))
+        .filter(|p| p.exists())
+        .or_else(|| {
+            resolved.parent().and_then(|p| p.parent())
+                .map(|p| p.join("share/scrcpy/scrcpy-server"))
+                .filter(|p| p.exists())
+        })
+        .ok_or_else(|| format!("scrcpy-server not found (resolved scrcpy to {})", resolved.display()))?;
+
+    let server_jar_str = server_jar.to_string_lossy().to_string();
+
+    // Push server to device
+    let push = create_command(&adb_path)
+        .args(["-s", &device, "push", &server_jar_str, "/data/local/tmp/scrcpy-server.jar"])
+        .output().await
+        .map_err(|e| format!("adb push failed: {}", e))?;
+    if !push.status.success() {
+        return Err(format!("adb push failed: {}", String::from_utf8_lossy(&push.stderr)));
+    }
+
+    let port = find_free_port()?;
+    let scid: u32 = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos()) & 0x7FFFFFFFu32;
+    let scid_hex = format!("{:08x}", scid);
+    let socket_name = format!("localabstract:scrcpy_{}", scid_hex);
+
+    let fwd = create_command(&adb_path)
+        .args(["-s", &device, "forward", &format!("tcp:{}", port), &socket_name])
+        .output().await
+        .map_err(|e| format!("adb forward failed: {}", e))?;
+    if !fwd.status.success() {
+        return Err(format!("adb forward failed: {}", String::from_utf8_lossy(&fwd.stderr)));
+    }
+
+    // Start scrcpy-server with video=true, control=true
+    // tunnel_forward=true: server does localServerSocket.accept() in order: video, control
+    // We will make two TCP connections: first for video, second for control
+    let scid_param = format!("scid={}", scid_hex);
+    // Build dynamic server args from config
+    let mut server_args: Vec<String> = vec![
+        format!("-s"), device.clone(),
+        "shell".into(),
+        "CLASSPATH=/data/local/tmp/scrcpy-server.jar".into(),
+        "app_process".into(), "/".into(),
+        "com.genymobile.scrcpy.Server".into(), "4.1".into(),
+        scid_param.clone(),
+        "log_level=info".into(),
+        "video=true".into(),
+        "audio=false".into(),
+        "control=true".into(),
+        "tunnel_forward=true".into(),
+        "cleanup=false".into(),
+        "send_device_meta=false".into(),
+        "send_dummy_byte=false".into(),
+    ];
+    if let Some(s) = config.max_size { if s > 0 { server_args.push(format!("max_size={}", s)); } }
+    if let Some(f) = config.max_fps  { if f > 0 { server_args.push(format!("max_fps={}", f)); } }
+    if let Some(b) = config.bitrate  { if b > 0 { server_args.push(format!("video_bit_rate={}000000", b)); } }
+    if let Some(r) = config.rotation {
+        let idx = match r { 90 => Some(1u32), 180 => Some(2), 270 => Some(3), _ => None };
+        if let Some(i) = idx { server_args.push(format!("lock_video_orientation={}", i)); }
+    }
+    let power_on = if config.turn_off_screen.unwrap_or(false) { "false" } else { "true" };
+    server_args.push(format!("power_on={}", power_on));
+    if config.stay_awake.unwrap_or(false)      { server_args.push("stay_awake=true".into()); }
+    if config.keep_active.unwrap_or(false)     { server_args.push("keep_active=true".into()); }
+    if config.turn_off_screen.unwrap_or(false) { server_args.push("screen_off_timeout=0".into()); }
+
+    let server_child = create_command(&adb_path)
+        .args(&server_args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to start scrcpy-server: {}", e))?;
+
+    scrcpy_state.processes.lock().unwrap().insert(server_key, server_child);
+
+    // Connect with retry (JVM takes ~500ms to init).
+    // After TCP connect, peek 1 byte with a short timeout:
+    //   - EOF (0 bytes)  → server not ready yet, retry
+    //   - timeout        → server is ready (send_dummy_byte=false so nothing expected)
+    use tokio::io::AsyncReadExt;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let video_stream = loop {
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("Timed out waiting for scrcpy-server on port {}", port));
+        }
+        let s = match timeout(
+            Duration::from_millis(300),
+            TcpStream::connect(format!("127.0.0.1:{}", port)),
+        ).await {
+            Ok(Ok(s)) => s,
+            _ => { tokio::time::sleep(Duration::from_millis(100)).await; continue; }
+        };
+        let mut probe = [0u8; 1];
+        match timeout(Duration::from_millis(600), s.peek(&mut probe)).await {
+            Ok(Ok(0)) => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => break s,
+        }
+    };
+
+    // Second connection: control socket (server accepts video first, then control)
+    let control_stream = timeout(
+        Duration::from_secs(5),
+        TcpStream::connect(format!("127.0.0.1:{}", port)),
+    ).await
+    .map_err(|_| "Timeout connecting control socket".to_string())?
+    .map_err(|e| format!("Failed to connect control socket: {}", e))?;
+
+    let (mut read_half, write_half) = video_stream.into_split();
+
+    // Protocol (from scrcpy demuxer.c):
+    // 1. Read 4-byte codec id (send_stream_meta=true by default)
+    // 2. Read first 12-byte header which must be a session packet (MSB=1),
+    //    containing width (bytes 4-7) and height (bytes 8-11)
+    // 3. Then loop: 12-byte header + [size] bytes payload per frame
+
+    // Step 1: codec id (4 bytes)
+    let mut codec_id_buf = [0u8; 4];
+    timeout(Duration::from_secs(10), read_half.read_exact(&mut codec_id_buf))
+        .await
+        .map_err(|_| "Timeout reading codec id".to_string())?
+        .map_err(|e| format!("Failed to read codec id: {}", e))?;
+    let codec_id = u32::from_be_bytes(codec_id_buf);
+    eprintln!("[mirror] {} codec id: 0x{:08x}", device, codec_id);
+
+    // Step 2: first session header (12 bytes, MSB must be 1)
+    let mut session_hdr = [0u8; 12];
+    timeout(Duration::from_secs(10), read_half.read_exact(&mut session_hdr))
+        .await
+        .map_err(|_| "Timeout reading session header".to_string())?
+        .map_err(|e| format!("Failed to read session header: {}", e))?;
+
+    if session_hdr[0] & 0x80 == 0 {
+        return Err("Expected session header (MSB=1) as first packet".to_string());
+    }
+    let width  = u32::from_be_bytes([session_hdr[4], session_hdr[5], session_hdr[6], session_hdr[7]]);
+    let height = u32::from_be_bytes([session_hdr[8], session_hdr[9], session_hdr[10], session_hdr[11]]);
+    eprintln!("[mirror] {} video {}x{}", device, width, height);
+
+    // Register control socket from the second connection
+    {
+        let (tx, rx) = broadcast::channel::<ScrcpyControlMsg>(64);
+        let session_id: u64 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+
+        let evict_map = Arc::clone(&state.sockets);
+        let device_log = device.clone();
+
+        let (ctrl_read, ctrl_write) = control_stream.into_split();
+
+        // Keep control read half alive (server may send clipboard events etc.)
+        tokio::spawn(async move {
+            let mut rh = ctrl_read;
+            let mut buf = [0u8; 256];
+            loop {
+                match rh.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        // Writer task: drain broadcast channel → write to control TCP socket
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let mut wh = ctrl_write;
+            let mut rx = rx;
+            loop {
+                match rx.recv().await {
+                    Ok(msg) => {
+                        let data: Vec<u8> = msg.into();
+                        if wh.write_all(&data).await.is_err() { break; }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+            {
+                let mut map = evict_map.lock().unwrap();
+                if map.get(&device_log).map(|s| s.session_id) == Some(session_id) {
+                    map.remove(&device_log);
+                }
+            }
+            let _ = wh.shutdown().await;
+        });
+
+        state.sockets.lock().unwrap().insert(device.clone(), ControlSocket {
+            tx,
+            width,
+            height,
+            headless: false,
+            session_id,
+        });
+
+        // Register virtual HID devices according to config
+        use crate::scrcpy::constant::{HID_ID_KEYBOARD, HID_ID_MOUSE, HID_KEYBOARD_RDESC, HID_MOUSE_RDESC};
+        let tx2 = state.sockets.lock().unwrap().get(&device).map(|s| s.tx.clone());
+        if let Some(tx) = tx2 {
+            if config.hid_keyboard.unwrap_or(false) {
+                let _ = tx.send(ScrcpyControlMsg::UhidCreate {
+                    id: HID_ID_KEYBOARD, vendor_id: 0, product_id: 0,
+                    name: "Metabook Keyboard".into(), rdesc: HID_KEYBOARD_RDESC.to_vec(),
+                });
+            }
+            if config.hid_mouse.unwrap_or(false) {
+                let _ = tx.send(ScrcpyControlMsg::UhidCreate {
+                    id: HID_ID_MOUSE, vendor_id: 0, product_id: 0,
+                    name: "Metabook Mouse".into(), rdesc: HID_MOUSE_RDESC.to_vec(),
+                });
+            }
+        }
+        // Wait for Android to register HID devices (only if any HID device was registered)
+        if config.hid_keyboard.unwrap_or(false) || config.hid_mouse.unwrap_or(false) {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
+    }
+
+
+    // Spawn background task: read H.264 packets and emit to frontend
+    let token = CancellationToken::new();
+    let child_token = token.clone();
+    let device_clone = device.clone();
+
+    tokio::spawn(async move {
+        // Keep write_half alive so the TCP connection stays open (server closes on write EOF)
+        let _write_half = write_half;
+
+        // Each packet: 12-byte header + [size] bytes payload
+        // Header layout (from demuxer.c):
+        //   bytes 0-7: pts_flags (u64 big-endian)
+        //     bit63=1 → session packet (no payload, width in bytes 4-7, height in bytes 8-11)
+        //     bit62=1 → config packet (SPS/PPS for H264, must be merged with next keyframe)
+        //     bit61=1 → key frame
+        //   bytes 8-11: payload size (u32 big-endian) — only for media packets
+        let mut header = [0u8; 12];
+        // For H264: config packets must be prepended to the next keyframe
+        let mut pending_config: Option<Vec<u8>> = None;
+
+        loop {
+            tokio::select! {
+                _ = child_token.cancelled() => break,
+                result = read_half.read_exact(&mut header) => {
+                    if let Err(e) = result {
+                        eprintln!("[mirror] {} read header failed: {}", device_clone, e);
+                        break;
+                    }
+                    let pts_flags = u64::from_be_bytes([
+                        header[0], header[1], header[2], header[3],
+                        header[4], header[5], header[6], header[7],
+                    ]);
+
+                    // Session packet (MSB=1): no payload, just new dimensions
+                    if pts_flags & (1u64 << 63) != 0 {
+                        let w = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+                        let h = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+                        eprintln!("[mirror] {} session update {}x{}", device_clone, w, h);
+                        continue;
+                    }
+
+                    let size = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
+                    if size == 0 { continue; }
+
+                    let mut payload = vec![0u8; size];
+                    if let Err(e) = read_half.read_exact(&mut payload).await {
+                        eprintln!("[mirror] {} read payload failed: {}", device_clone, e);
+                        break;
+                    }
+
+                    let is_config   = pts_flags & (1u64 << 62) != 0;
+                    let is_keyframe = pts_flags & (1u64 << 61) != 0;
+
+                    if is_config {
+                        // Save config (SPS/PPS) to prepend to next keyframe
+                        pending_config = Some(payload);
+                        continue;
+                    }
+
+                    // For keyframes, prepend any pending config packet (SPS/PPS)
+                    let final_payload = if is_keyframe {
+                        if let Some(cfg) = pending_config.take() {
+                            let mut merged = cfg;
+                            merged.extend_from_slice(&payload);
+                            merged
+                        } else {
+                            payload
+                        }
+                    } else {
+                        payload
+                    };
+
+                    let _ = app.emit("mirror-frame", serde_json::json!({
+                        "device": device_clone,
+                        "data": final_payload,
+                        "keyframe": is_keyframe,
+                    }));
+                }
+            }
+        }
+        eprintln!("[mirror] {} stream task ended", device_clone);
+    });
+
+    mirror_state.streams.lock().unwrap().insert(device, token);
+    Ok((width, height))
+}
+
+/// Stop the video stream for a device.
+#[tauri::command]
+pub async fn stop_mirror_stream(
+    mirror_state: State<'_, MirrorState>,
+    device: String,
+) -> Result<(), String> {
+    if let Some(token) = mirror_state.streams.lock().unwrap().remove(&device) {
+        token.cancel();
+    }
+    Ok(())
+}
+
+/// Stop video stream, remove control socket, and kill the mirror server process.
+#[tauri::command]
+pub async fn stop_device_stream(
+    mirror_state: State<'_, MirrorState>,
+    scrcpy_state: State<'_, ScrcpyState>,
+    control_state: State<'_, ControlState>,
+    device: String,
+) -> Result<(), String> {
+    // Cancel video stream task
+    if let Some(token) = mirror_state.streams.lock().unwrap().remove(&device) {
+        token.cancel();
+    }
+    // Remove control socket
+    control_state.sockets.lock().unwrap().remove(&device);
+    // Kill __mirror__ server process
+    let key = format!("__mirror__{}", device);
+    let child = scrcpy_state.processes.lock().unwrap().remove(&key);
+    if let Some(mut c) = child {
+        let _ = c.kill().await;
+        let _ = c.wait().await;
+    }
+    Ok(())
+}
+
+/// Broadcast an input event to multiple follower devices simultaneously.
+#[tauri::command]
+pub async fn broadcast_input(
+    state: State<'_, ControlState>,
+    devices: Vec<String>,
+    event: GroupInputEvent,
+) -> Result<(), String> {
+    let senders: Vec<_> = {
+        let map = state.sockets.lock().unwrap();
+        devices.iter().filter_map(|d| {
+            map.get(d).map(|s| (s.tx.clone(), s.width, s.height))
+        }).collect()
+    };
+
+    let pressure_down = half::f16::from_f32(1.0);
+
+    for (tx, w, h) in senders {
+        let msg = match &event {
+            GroupInputEvent::TouchDown { x, y } => ScrcpyControlMsg::InjectTouchEvent {
+                action: MotionEventAction::Down,
+                pointer_id: u64::MAX,
+                x: *x, y: *y,
+                w: w as u16, h: h as u16,
+                pressure: pressure_down,
+                action_button: MotionEventButtons::PRIMARY,
+                buttons: MotionEventButtons::PRIMARY,
+            },
+            GroupInputEvent::TouchMove { x, y } => ScrcpyControlMsg::InjectTouchEvent {
+                action: MotionEventAction::Move,
+                pointer_id: u64::MAX,
+                x: *x, y: *y,
+                w: w as u16, h: h as u16,
+                pressure: pressure_down,
+                action_button: MotionEventButtons::empty(),
+                buttons: MotionEventButtons::PRIMARY,
+            },
+            GroupInputEvent::TouchUp { x, y } => ScrcpyControlMsg::InjectTouchEvent {
+                action: MotionEventAction::Up,
+                pointer_id: u64::MAX,
+                x: *x, y: *y,
+                w: w as u16, h: h as u16,
+                pressure: half::f16::ZERO,
+                action_button: MotionEventButtons::PRIMARY,
+                buttons: MotionEventButtons::empty(),
+            },
+            GroupInputEvent::Text { text } => ScrcpyControlMsg::InjectText {
+                text: text.clone(),
+            },
+            GroupInputEvent::Key { keycode } => {
+                let kc = match keycode.to_uppercase().as_str() {
+                    "HOME"        => Keycode::Home,
+                    "BACK"        => Keycode::Back,
+                    "RECENT"      => Keycode::AppSwitch,
+                    "POWER"       => Keycode::Power,
+                    "VOLUME_UP"   => Keycode::VolumeUp,
+                    "VOLUME_DOWN" => Keycode::VolumeDown,
+                    "ENTER"       => Keycode::Enter,
+                    other => {
+                        eprintln!("[broadcast_input] unknown keycode: {}", other);
+                        continue;
+                    }
+                };
+                let _ = tx.send(ScrcpyControlMsg::InjectKeycode {
+                    action: KeyEventAction::Down,
+                    keycode: kc.clone(),
+                    repeat: 0,
+                    metastate: MetaState::NONE,
+                });
+                ScrcpyControlMsg::InjectKeycode {
+                    action: KeyEventAction::Up,
+                    keycode: kc,
+                    repeat: 0,
+                    metastate: MetaState::NONE,
+                }
+            }
+        };
+        let _ = tx.send(msg);
+    }
+    Ok(())
+}
+
+/// Return the current stream dimensions for a device (0,0 if no active stream).
+#[tauri::command]
+pub fn get_stream_size(
+    state: State<'_, ControlState>,
+    device: String,
+) -> (u32, u32) {
+    state.sockets.lock().unwrap()
+        .get(&device)
+        .map(|s| (s.width, s.height))
+        .unwrap_or((0, 0))
+}
+
+/// Send ResetVideo to the device's encoder so it emits a fresh keyframe.
+/// Call this after the frontend listener is confirmed ready.
+#[tauri::command]
+pub fn reset_device_video(
+    state: State<'_, ControlState>,
+    device: String,
+) -> Result<(), String> {
+    let map = state.sockets.lock().unwrap();
+    if let Some(s) = map.get(&device) {
+        let _ = s.tx.send(ScrcpyControlMsg::ResetVideo);
+    }
+    Ok(())
+}
+
+/// Open a new Tauri webview window for device control.
+/// `master` is the device whose video stream to display.
+/// `targets` is the list of devices to broadcast input to (includes master).
+#[tauri::command]
+pub async fn open_device_window(
+    app: tauri::AppHandle,
+    master: String,
+    targets: Vec<String>,
+) -> Result<(), String> {
+    let label = format!("device-{}", master.replace([':', '.'], "-"));
+    let targets_param = targets.join(",");
+    let url = format!("/device-window?master={}&targets={}", master, targets_param);
+
+    // If window already exists, focus it
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
+        .title(format!("Control — {}", master))
+        .inner_size(540.0, 960.0)
+        .min_inner_size(270.0, 480.0)
+        .resizable(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+
     Ok(())
 }
 

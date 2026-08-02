@@ -1,7 +1,7 @@
 import React from 'react';
-import { X, Play, Square, Info, Settings } from 'lucide-react';
+import { X, Maximize2, Info, Settings } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
-import type { ScrcpyConfig, RenderDriverSupport } from '../../hooks/useScrcpy';
+import type { ScrcpyConfig } from '../../hooks/useScrcpy';
 import ControlPanel from '../ControlPanel';
 import SessionBehavior from '../SessionBehavior';
 import { useI18n } from '../../i18n';
@@ -11,10 +11,6 @@ interface DeviceDetailDrawerProps {
   onClose: () => void;
   effectiveConfig: ScrcpyConfig;
   onConfigChange: (partial: Partial<ScrcpyConfig>) => void;
-  isRunning: boolean;
-  detectedCameras: { id: string; name: string }[];
-  renderDriverSupport: RenderDriverSupport;
-  onListOptions: (arg: string) => void;
 }
 
 export default function DeviceDetailDrawer({
@@ -22,10 +18,6 @@ export default function DeviceDetailDrawer({
   onClose,
   effectiveConfig,
   onConfigChange,
-  isRunning,
-  detectedCameras,
-  renderDriverSupport,
-  onListOptions,
 }: DeviceDetailDrawerProps) {
   const [activeTab, setActiveTab] = React.useState<'config' | 'info'>('config');
   const [deviceInfo, setDeviceInfo] = React.useState<Record<string, string>>({});
@@ -56,14 +48,6 @@ export default function DeviceDetailDrawer({
     setDeviceInfo({ size, sdk, brand, model });
   };
 
-  const handleStart = () => {
-    invoke('run_scrcpy', { config: effectiveConfig }).catch(console.error);
-  };
-
-  const handleStop = () => {
-    if (serial) invoke('stop_scrcpy', { device: serial }).catch(console.error);
-  };
-
   const setConfig = (c: ScrcpyConfig) => {
     onConfigChange(c);
   };
@@ -80,7 +64,6 @@ export default function DeviceDetailDrawer({
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-800 flex-shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <div className={`w-2 h-2 rounded-full flex-shrink-0 ${isRunning ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.6)]' : 'bg-zinc-600'}`} />
             <span className="text-[11px] font-black uppercase tracking-widest text-zinc-300 truncate">{shortSerial}</span>
           </div>
           <button onClick={onClose} className="text-zinc-500 hover:text-white transition-colors flex-shrink-0">
@@ -113,10 +96,7 @@ export default function DeviceDetailDrawer({
               <ControlPanel
                 config={effectiveConfig}
                 setConfig={setConfig}
-                isRunning={isRunning}
-                detectedCameras={detectedCameras}
-                renderDriverSupport={renderDriverSupport}
-                onListOptions={onListOptions}
+                isRunning={false}
               />
               <SessionBehavior
                 config={effectiveConfig}
@@ -147,26 +127,18 @@ export default function DeviceDetailDrawer({
           )}
         </div>
 
-        {/* Start/Stop footer */}
-        {activeTab === 'config' && (
-          <div className="px-4 py-3 border-t border-zinc-800 flex-shrink-0">
-            {isRunning ? (
-              <button
-                onClick={handleStop}
-                className="w-full py-2.5 bg-red-600/20 hover:bg-red-600/30 border border-red-700 text-red-400 rounded-xl text-[11px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2"
-              >
-                <Square size={12} fill="currentColor" /> {t('multi.deviceDetailDrawer.stopMirroring')}
-              </button>
-            ) : (
-              <button
-                onClick={handleStart}
-                className="w-full py-2.5 bg-primary/20 hover:bg-primary/30 border border-primary/50 text-primary rounded-xl text-[11px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2"
-              >
-                <Play size={12} /> {t('multi.deviceDetailDrawer.startMirroring')}
-              </button>
-            )}
-          </div>
-        )}
+        {/* Open window footer */}
+        <div className="px-4 py-3 border-t border-zinc-800 flex-shrink-0">
+          <button
+            onClick={() => {
+              if (serial) invoke('open_device_window', { master: serial, targets: [serial] }).catch(console.error);
+              onClose();
+            }}
+            className="w-full py-2.5 bg-primary/20 hover:bg-primary/30 border border-primary/50 text-primary rounded-xl text-[11px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2"
+          >
+            <Maximize2 size={12} /> 打开控制窗口
+          </button>
+        </div>
       </div>
     </>
   );

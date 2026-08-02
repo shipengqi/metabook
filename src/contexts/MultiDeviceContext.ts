@@ -1,13 +1,14 @@
 import { createContext, useContext } from 'react';
+import type { ScrcpyConfig } from '../hooks/useScrcpy';
 
 interface MultiDeviceContextValue {
-  screencapInterval: number;
   scrcpyPath: string | undefined;
+  config: ScrcpyConfig | undefined;
 }
 
 export const MultiDeviceContext = createContext<MultiDeviceContextValue>({
-  screencapInterval: 3000,
   scrcpyPath: undefined,
+  config: undefined,
 });
 
 export function useMultiDeviceContext() {

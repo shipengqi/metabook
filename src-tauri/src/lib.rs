@@ -11,9 +11,6 @@ use std::os::unix::process::CommandExt;
 
 pub struct ScrcpyState {
     pub processes: Mutex<HashMap<String, Child>>,
-    /// Configs of mirror sessions that were suspended when a script took over the control socket.
-    /// Key = device serial. Restored when the script calls disconnect_control.
-    pub suspended: Mutex<HashMap<String, serde_json::Value>>,
 }
 
 pub struct ControlState {
@@ -22,6 +19,10 @@ pub struct ControlState {
 
 pub struct ScriptState {
     pub runs: Mutex<HashMap<String, CancellationToken>>,
+}
+
+pub struct MirrorState {
+    pub streams: Mutex<HashMap<String, CancellationToken>>,
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -73,13 +74,15 @@ pub fn run() {
         .setup(|app| {
             app.manage(ScrcpyState {
                 processes: Mutex::new(HashMap::new()),
-                suspended: Mutex::new(HashMap::new()),
             });
             app.manage(ControlState {
                 sockets: Arc::new(Mutex::new(HashMap::new())),
             });
             app.manage(ScriptState {
                 runs: Mutex::new(HashMap::new()),
+            });
+            app.manage(MirrorState {
+                streams: Mutex::new(HashMap::new()),
             });
             // Cache resource dir so get_binary_path() can find bundled binaries
             if let Ok(resource_dir) = app.path().resource_dir() {
@@ -104,8 +107,6 @@ pub fn run() {
             commands::push_file,
             commands::install_apk,
             commands::kill_adb,
-            commands::run_scrcpy,
-            commands::stop_scrcpy,
             commands::download_scrcpy,
             commands::list_scrcpy_options,
             commands::get_render_drivers,
@@ -116,12 +117,9 @@ pub fn run() {
             commands::check_scrcpy_update,
             commands::validate_api_key,
             commands::screencap_device,
-            commands::batch_run_scrcpy,
-            commands::batch_stop_scrcpy,
             commands::batch_push_file,
             commands::batch_install_apk,
             commands::batch_adb_command,
-            commands::connect_control,
             commands::disconnect_control,
             commands::send_touch,
             commands::send_swipe,
@@ -132,6 +130,13 @@ pub fn run() {
             commands::list_scripts,
             commands::check_runtime,
             commands::open_in_finder,
+            commands::start_mirror_stream,
+            commands::stop_mirror_stream,
+            commands::stop_device_stream,
+            commands::broadcast_input,
+            commands::open_device_window,
+            commands::get_stream_size,
+            commands::reset_device_video,
             close_splashscreen,
             get_app_version
         ])
