@@ -2,6 +2,16 @@ import React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import DeviceStream from '../components/group/DeviceStream';
 
+function getEffectiveConfig(device: string) {
+  try {
+    const global = JSON.parse(localStorage.getItem('scrcpy_config') ?? '{}');
+    const perDevice = JSON.parse(localStorage.getItem('scrcpy_device_configs') ?? '{}');
+    return { ...global, ...(perDevice[device] ?? {}) };
+  } catch {
+    return {};
+  }
+}
+
 export default function DeviceControlWindow() {
   const params = new URLSearchParams(window.location.search);
   const master = params.get('master') ?? '';
@@ -18,6 +28,21 @@ export default function DeviceControlWindow() {
 
     console.log('[DCW] starting for master:', master, 'targets:', targets);
 
+    const cfg = getEffectiveConfig(master);
+    const streamConfig = {
+      customPath: cfg.scrcpyPath ?? null,
+      maxSize: cfg.res && cfg.res !== '0' ? parseInt(cfg.res, 10) || null : null,
+      maxFps: cfg.fps ?? null,
+      bitrate: cfg.bitrate ?? null,
+      rotation: cfg.rotation && cfg.rotation !== '0' ? parseInt(cfg.rotation, 10) || null : null,
+      stayAwake: cfg.stayAwake ?? null,
+      keepActive: cfg.keepActive ?? null,
+      turnOffScreen: cfg.turnOff ?? null,
+      hidKeyboard: cfg.hidKeyboard ?? null,
+      hidMouse: cfg.hidMouse ?? null,
+    };
+    console.log('[DCW] effective config for', master, streamConfig);
+
     invoke<[number, number]>('get_stream_size', { device: master })
       .then(([w, h]) => {
         console.log('[DCW] get_stream_size returned:', w, h);
@@ -27,7 +52,7 @@ export default function DeviceControlWindow() {
           setStreamSize({ w, h });
         } else {
           console.log('[DCW] no existing stream, calling start_mirror_stream');
-          invoke<[number, number]>('start_mirror_stream', { device: master })
+          invoke<[number, number]>('start_mirror_stream', { device: master, config: streamConfig })
             .then(([sw, sh]) => {
               console.log('[DCW] start_mirror_stream returned:', sw, sh);
               setStreamSize({ w: sw, h: sh });
@@ -37,7 +62,7 @@ export default function DeviceControlWindow() {
       })
       .catch(e => {
         console.error('[DCW] get_stream_size error', e);
-        invoke<[number, number]>('start_mirror_stream', { device: master })
+        invoke<[number, number]>('start_mirror_stream', { device: master, config: streamConfig })
           .then(([w, h]) => {
             console.log('[DCW] fallback start_mirror_stream returned:', w, h);
             setStreamSize({ w, h });

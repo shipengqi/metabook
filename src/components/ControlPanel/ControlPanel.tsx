@@ -165,7 +165,10 @@ export default function ControlPanel({
 
                     {/* Performance settings */}
                     <div className={`space-y-2.5 pt-0.5 transition-all duration-300 ${isRunning ? 'opacity-40 pointer-events-none' : ''}`}>
-                        <div className="grid grid-cols-3 gap-2">
+                        {/* TODO: rotation config is hidden until stream reconfiguration is supported.
+                            Currently DeviceControlWindow reuses an existing stream started by DeviceCard,
+                            so rotation changes have no effect. Re-enable once reconfigure_stream is implemented. */}
+                        <div className="grid grid-cols-2 gap-2">
                             <CustomSelect
                                 label={t('controlPanel.resolution')}
                                 value={config.res || "0"}
@@ -193,6 +196,7 @@ export default function ControlPanel({
                                     { value: 120, label: "120" },
                                 ]}
                             />
+                            {/* TODO: re-enable rotation select when reconfigure_stream is implemented
                             <CustomSelect
                                 label={t('controlPanel.rotation')}
                                 value={config.rotation || "0"}
@@ -203,7 +207,7 @@ export default function ControlPanel({
                                     { value: "90", label: "+90°" },
                                     { value: "180", label: "180°" },
                                 ]}
-                            />
+                            /> */}
                         </div>
                         <BitrateControl
                             label={t('controlPanel.bitrate')}

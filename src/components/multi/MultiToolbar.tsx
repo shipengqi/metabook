@@ -105,7 +105,7 @@ export default function MultiToolbar({
       <ToolbarButton
         icon={<Zap size={12} />}
         label="群控"
-        disabled={selectedCount < 2}
+        disabled={selectedCount < 1}
         onClick={onEnterGroupControl}
         variant="primary"
       />

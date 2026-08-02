@@ -22,6 +22,17 @@ interface DeviceCardProps {
 
 interface StreamSize { w: number; h: number }
 
+function Tip({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="relative group/tip">
+      {children}
+      <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 px-1.5 py-0.5 bg-zinc-800 border border-zinc-600 text-[9px] text-zinc-200 rounded whitespace-nowrap pointer-events-none opacity-0 group-hover/tip:opacity-100 transition-opacity z-50">
+        {label}
+      </div>
+    </div>
+  );
+}
+
 function ReconnectModal({ serial, onClose, onReconnect }: {
   serial: string;
   onClose: () => void;
@@ -114,14 +125,18 @@ export default function DeviceCard({
     let cancelled = false;
     invoke<[number, number]>('start_mirror_stream', {
         device: serial,
-        customPath: config?.scrcpyPath,
-        maxSize: config?.res ? parseInt(config.res) || undefined : undefined,
-        maxFps: config?.fps ?? undefined,
-        bitrate: config?.bitrate ?? undefined,
-        rotation: config?.rotation ? parseInt(config.rotation) || undefined : undefined,
-        stayAwake: config?.stayAwake ?? false,
-        keepActive: config?.keepActive ?? false,
-        turnOffScreen: config?.turnOff ?? false,
+        config: {
+          customPath: config?.scrcpyPath ?? null,
+          maxSize: config?.res && config.res !== '0' ? parseInt(config.res) || null : null,
+          maxFps: config?.fps ?? null,
+          bitrate: config?.bitrate ?? null,
+          rotation: config?.rotation && config.rotation !== '0' ? parseInt(config.rotation) || null : null,
+          stayAwake: config?.stayAwake ?? null,
+          keepActive: config?.keepActive ?? null,
+          turnOffScreen: config?.turnOff ?? null,
+          hidKeyboard: config?.hidKeyboard ?? null,
+          hidMouse: config?.hidMouse ?? null,
+        },
       })
       .then(([w, h]) => { if (!cancelled) setStreamSize({ w, h }); })
       .catch(() => {});
@@ -183,29 +198,32 @@ export default function DeviceCard({
           <span className="text-[10px] text-zinc-300 truncate font-mono">{shortSerial}</span>
         </div>
         <div className="flex items-center gap-1 flex-shrink-0">
-          <button
-            className="text-zinc-500 hover:text-primary transition-colors p-0.5"
-            title={t('multi.deviceCard.deviceConfig')}
-            onClick={(e) => { e.stopPropagation(); onOpenDetail(serial); }}
-          >
-            <Settings size={11} />
-          </button>
+          <Tip label={t('multi.deviceCard.deviceConfig')}>
+            <button
+              className="text-zinc-500 hover:text-primary transition-colors p-0.5"
+              onClick={(e) => { e.stopPropagation(); onOpenDetail(serial); }}
+            >
+              <Settings size={11} />
+            </button>
+          </Tip>
           {status !== 'offline' && (
             <>
-              <button
-                className="text-zinc-300 hover:text-white transition-colors p-0.5"
-                title="独立窗口控制"
-                onClick={(e) => { e.stopPropagation(); onOpenSolo(serial); }}
-              >
-                <Monitor size={13} />
-              </button>
-              <button
-                className={`transition-colors p-0.5 ${isMaster ? 'text-yellow-400' : 'text-zinc-300 hover:text-yellow-400'}`}
-                title={isMaster ? '取消 Master' : '设为群控 Master'}
-                onClick={(e) => { e.stopPropagation(); onSetMaster(serial); }}
-              >
-                <Star size={13} fill={isMaster ? 'currentColor' : 'none'} />
-              </button>
+              <Tip label="独立窗口控制">
+                <button
+                  className="text-zinc-300 hover:text-white transition-colors p-0.5"
+                  onClick={(e) => { e.stopPropagation(); onOpenSolo(serial); }}
+                >
+                  <Monitor size={13} />
+                </button>
+              </Tip>
+              <Tip label={isMaster ? '取消 Master' : '设为群控 Master'}>
+                <button
+                  className={`transition-colors p-0.5 ${isMaster ? 'text-yellow-400' : 'text-zinc-300 hover:text-yellow-400'}`}
+                  onClick={(e) => { e.stopPropagation(); onSetMaster(serial); }}
+                >
+                  <Star size={13} fill={isMaster ? 'currentColor' : 'none'} />
+                </button>
+              </Tip>
             </>
           )}
           {status === 'offline' && (

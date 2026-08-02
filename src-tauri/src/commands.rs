@@ -17,7 +17,6 @@ use tokio::net::TcpStream;
 use tokio::time::{timeout, Duration};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
-use serde::{Deserialize, Serialize};
 use flate2::read::GzDecoder;
 use tar::Archive;
 
@@ -666,49 +665,6 @@ pub async fn get_render_drivers(custom_path: Option<String>) -> serde_json::Valu
             "message": e.to_string()
         }),
     }
-}
-
-#[derive(Deserialize, Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct ScrcpyConfig {
-    device: String,
-    session_mode: String,
-    // ... other fields matching JS ...
-    bitrate: Option<u32>,
-    fps: Option<u32>,
-    stay_awake: Option<bool>,
-    turn_off: Option<bool>,
-    audio_enabled: Option<bool>,
-    audio_codec: Option<String>,
-    always_on_top: Option<bool>,
-    fullscreen: Option<bool>,
-    borderless: Option<bool>,
-    record: Option<bool>,
-    record_path: Option<String>,
-    scrcpy_path: Option<String>,
-    otg_pure: Option<bool>,
-    camera_facing: Option<String>,
-    camera_id: Option<String>,
-    codec: Option<String>,
-    camera_ar: Option<String>,
-    camera_high_speed: Option<bool>,
-    vd_width: Option<u32>,
-    vd_height: Option<u32>,
-    vd_dpi: Option<u32>,
-    rotation: Option<String>,
-    res: Option<String>,
-    hid_keyboard: Option<bool>,
-    hid_mouse: Option<bool>,
-    render_driver: Option<String>,
-    // v4 features
-    flex_display: Option<bool>,
-    camera_torch: Option<bool>,
-    camera_zoom: Option<f32>,
-    background_color: Option<String>,
-    keep_active: Option<bool>,
-    /// Force SDL renderer VSync on/off (anti-tearing). scrcpy 4.0 (SDL3)
-    /// disables renderer VSync by default; this re-asserts it via the SDL hint.
-    vsync: Option<bool>,
 }
 
 
@@ -2814,6 +2770,21 @@ pub async fn open_in_finder(path: String) -> Result<(), String> {
 
 // ─── Group Control ────────────────────────────────────────────────────────────
 
+#[derive(serde::Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStreamConfig {
+    pub custom_path: Option<String>,
+    pub max_size: Option<u32>,
+    pub max_fps: Option<u32>,
+    pub bitrate: Option<u32>,
+    pub rotation: Option<u32>,
+    pub stay_awake: Option<bool>,
+    pub keep_active: Option<bool>,
+    pub turn_off_screen: Option<bool>,
+    pub hid_keyboard: Option<bool>,
+    pub hid_mouse: Option<bool>,
+}
+
 /// Input event sent from the Master canvas to be broadcast to all followers.
 #[derive(serde::Deserialize, Clone)]
 #[serde(tag = "type")]
@@ -2834,14 +2805,7 @@ pub async fn start_mirror_stream(
     scrcpy_state: State<'_, ScrcpyState>,
     mirror_state: State<'_, MirrorState>,
     device: String,
-    custom_path: Option<String>,
-    max_size: Option<u32>,
-    max_fps: Option<u32>,
-    bitrate: Option<u32>,
-    rotation: Option<u32>,
-    stay_awake: Option<bool>,
-    keep_active: Option<bool>,
-    turn_off_screen: Option<bool>,
+    config: DeviceStreamConfig,
 ) -> Result<(u32, u32), String> {
     // Stop any existing stream for this device first
     let old_token = mirror_state.streams.lock().unwrap().remove(&device);
@@ -2849,7 +2813,7 @@ pub async fn start_mirror_stream(
         t.cancel();
     }
 
-    let adb_path = get_binary_path("adb", custom_path);
+    let adb_path = get_binary_path("adb", config.custom_path.clone());
 
     // Clean up stale server process
     let server_key = format!("__mirror__{}", device);
@@ -2932,15 +2896,18 @@ pub async fn start_mirror_stream(
         "send_device_meta=false".into(),
         "send_dummy_byte=false".into(),
     ];
-    if let Some(s) = max_size { if s > 0 { server_args.push(format!("max_size={}", s)); } }
-    if let Some(f) = max_fps  { if f > 0 { server_args.push(format!("max_fps={}", f)); } }
-    if let Some(b) = bitrate  { if b > 0 { server_args.push(format!("video_bit_rate={}000000", b)); } }
-    if let Some(r) = rotation { if r > 0 { server_args.push(format!("lock_video_orientation={}", r)); } }
-    let power_on = if turn_off_screen.unwrap_or(false) { "false" } else { "false" };
+    if let Some(s) = config.max_size { if s > 0 { server_args.push(format!("max_size={}", s)); } }
+    if let Some(f) = config.max_fps  { if f > 0 { server_args.push(format!("max_fps={}", f)); } }
+    if let Some(b) = config.bitrate  { if b > 0 { server_args.push(format!("video_bit_rate={}000000", b)); } }
+    if let Some(r) = config.rotation {
+        let idx = match r { 90 => Some(1u32), 180 => Some(2), 270 => Some(3), _ => None };
+        if let Some(i) = idx { server_args.push(format!("lock_video_orientation={}", i)); }
+    }
+    let power_on = if config.turn_off_screen.unwrap_or(false) { "false" } else { "false" };
     server_args.push(format!("power_on={}", power_on));
-    if stay_awake.unwrap_or(false)   { server_args.push("stay_awake=true".into()); }
-    if keep_active.unwrap_or(false)  { server_args.push("keep_active=true".into()); }
-    if turn_off_screen.unwrap_or(false) { server_args.push("screen_off_timeout=0".into()); }
+    if config.stay_awake.unwrap_or(false)      { server_args.push("stay_awake=true".into()); }
+    if config.keep_active.unwrap_or(false)     { server_args.push("keep_active=true".into()); }
+    if config.turn_off_screen.unwrap_or(false) { server_args.push("screen_off_timeout=0".into()); }
 
     let server_child = create_command(&adb_path)
         .args(&server_args)
@@ -3075,21 +3042,27 @@ pub async fn start_mirror_stream(
             session_id,
         });
 
-        // Register virtual HID devices
+        // Register virtual HID devices according to config
         use crate::scrcpy::constant::{HID_ID_KEYBOARD, HID_ID_MOUSE, HID_KEYBOARD_RDESC, HID_MOUSE_RDESC};
         let tx2 = state.sockets.lock().unwrap().get(&device).map(|s| s.tx.clone());
         if let Some(tx) = tx2 {
-            let _ = tx.send(ScrcpyControlMsg::UhidCreate {
-                id: HID_ID_KEYBOARD, vendor_id: 0, product_id: 0,
-                name: "Metabook Keyboard".into(), rdesc: HID_KEYBOARD_RDESC.to_vec(),
-            });
-            let _ = tx.send(ScrcpyControlMsg::UhidCreate {
-                id: HID_ID_MOUSE, vendor_id: 0, product_id: 0,
-                name: "Metabook Mouse".into(), rdesc: HID_MOUSE_RDESC.to_vec(),
-            });
+            if config.hid_keyboard.unwrap_or(false) {
+                let _ = tx.send(ScrcpyControlMsg::UhidCreate {
+                    id: HID_ID_KEYBOARD, vendor_id: 0, product_id: 0,
+                    name: "Metabook Keyboard".into(), rdesc: HID_KEYBOARD_RDESC.to_vec(),
+                });
+            }
+            if config.hid_mouse.unwrap_or(false) {
+                let _ = tx.send(ScrcpyControlMsg::UhidCreate {
+                    id: HID_ID_MOUSE, vendor_id: 0, product_id: 0,
+                    name: "Metabook Mouse".into(), rdesc: HID_MOUSE_RDESC.to_vec(),
+                });
+            }
         }
-        // Wait for Android to register HID devices
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        // Wait for Android to register HID devices (only if any HID device was registered)
+        if config.hid_keyboard.unwrap_or(false) || config.hid_mouse.unwrap_or(false) {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
     }
 
 
