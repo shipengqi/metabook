@@ -2903,7 +2903,7 @@ pub async fn start_mirror_stream(
         let idx = match r { 90 => Some(1u32), 180 => Some(2), 270 => Some(3), _ => None };
         if let Some(i) = idx { server_args.push(format!("lock_video_orientation={}", i)); }
     }
-    let power_on = if config.turn_off_screen.unwrap_or(false) { "false" } else { "false" };
+    let power_on = if config.turn_off_screen.unwrap_or(false) { "false" } else { "true" };
     server_args.push(format!("power_on={}", power_on));
     if config.stay_awake.unwrap_or(false)      { server_args.push("stay_awake=true".into()); }
     if config.keep_active.unwrap_or(false)     { server_args.push("keep_active=true".into()); }
