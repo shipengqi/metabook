@@ -331,6 +331,7 @@ export const en = {
             all: 'All',
             deleteGroup: 'Delete group',
             groupNamePlaceholder: 'Group name',
+            groupNameDuplicate: 'A group with this name already exists',
             newGroup: 'New group',
             noDevices: 'No devices',
             removeFromGroup: 'Remove from group',

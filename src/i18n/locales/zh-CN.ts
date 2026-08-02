@@ -333,6 +333,7 @@ export const zhCN: Translations = {
             all: '全部',
             deleteGroup: '删除分组',
             groupNamePlaceholder: '分组名称',
+            groupNameDuplicate: '已存在同名分组',
             newGroup: '新建分组',
             noDevices: '暂无设备',
             removeFromGroup: '从分组移除',

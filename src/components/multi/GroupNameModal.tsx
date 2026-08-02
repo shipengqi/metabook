@@ -6,11 +6,12 @@ interface GroupNameModalProps {
   isOpen: boolean;
   mode: 'create' | 'rename';
   initialName: string;
+  existingNames: string[];
   onSave: (name: string) => void;
   onClose: () => void;
 }
 
-export default function GroupNameModal({ isOpen, mode, initialName, onSave, onClose }: GroupNameModalProps) {
+export default function GroupNameModal({ isOpen, mode, initialName, existingNames, onSave, onClose }: GroupNameModalProps) {
   const [name, setName] = React.useState('');
   const { t } = useI18n();
 
@@ -20,9 +21,13 @@ export default function GroupNameModal({ isOpen, mode, initialName, onSave, onCl
 
   if (!isOpen) return null;
 
+  const trimmed = name.trim();
+  const isDuplicate = trimmed.length > 0 && trimmed !== initialName && existingNames.includes(trimmed);
+  const canSave = trimmed.length > 0 && !isDuplicate;
+
   const handleSave = () => {
-    if (!name.trim()) return;
-    onSave(name.trim());
+    if (!canSave) return;
+    onSave(trimmed);
     onClose();
   };
 
@@ -58,7 +63,7 @@ export default function GroupNameModal({ isOpen, mode, initialName, onSave, onCl
 
           <input
             autoFocus
-            className="w-full text-sm bg-zinc-800 text-white px-3 py-2 rounded-xl border border-zinc-600 outline-none focus:border-primary transition-colors placeholder:text-zinc-600"
+            className={`w-full text-sm bg-zinc-800 text-white px-3 py-2 rounded-xl border outline-none transition-colors placeholder:text-zinc-600 ${isDuplicate ? 'border-red-500 focus:border-red-500' : 'border-zinc-600 focus:border-primary'}`}
             placeholder={t('multi.deviceGroupPanel.groupNamePlaceholder')}
             value={name}
             onChange={e => setName(e.target.value)}
@@ -67,6 +72,11 @@ export default function GroupNameModal({ isOpen, mode, initialName, onSave, onCl
               if (e.key === 'Escape') onClose();
             }}
           />
+          {isDuplicate && (
+            <p className="text-[11px] text-red-400 mt-1.5 px-1">
+              {t('multi.deviceGroupPanel.groupNameDuplicate')}
+            </p>
+          )}
 
           <div className="flex gap-2 mt-4">
             <button
@@ -77,7 +87,7 @@ export default function GroupNameModal({ isOpen, mode, initialName, onSave, onCl
             </button>
             <button
               onClick={handleSave}
-              disabled={!name.trim()}
+              disabled={!canSave}
               className="flex-1 py-2 bg-primary text-on-primary rounded-xl text-xs font-semibold transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed shadow-[0_6px_20px_-4px_rgba(139,92,246,0.3)]"
             >
               {t('common.confirm')}
