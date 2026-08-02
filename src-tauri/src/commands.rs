@@ -1724,7 +1724,7 @@ fn load_oss_config(scripts_dir: &str) -> Result<OssConfig, String> {
 /// Upload raw bytes to Aliyun OSS using HMAC-SHA1 auth.
 /// key = object key, e.g. "task/device/step_20240101_120000.jpg"
 fn oss_put(cfg: &OssConfig, key: &str, data: Vec<u8>, content_type: &str) -> Result<(), String> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, Mac, KeyInit};
     use sha1::Sha1;
     use base64::{Engine, engine::general_purpose::STANDARD};
 
