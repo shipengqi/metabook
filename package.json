@@ -23,7 +23,7 @@
     "browserslist": "4.28.7",
     "caniuse-lite": "1.0.30001806",
     "lucide-react": "1.27.0",
-    "react": "19.2.7",
+    "react": "19.2.8",
     "react-dom": "19.2.7"
   },
   "devDependencies": {
