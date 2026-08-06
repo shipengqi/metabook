@@ -1,7 +1,5 @@
 use tauri::{State, Window, Emitter, Manager};
 use std::process::Stdio;
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use serde_json::json;

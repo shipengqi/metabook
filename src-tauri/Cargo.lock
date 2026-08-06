@@ -2192,7 +2192,7 @@ dependencies = [
 
 [[package]]
 name = "metabook"
-version = "5.3.0"
+version = "5.4.0"
 dependencies = [
  "base64 0.23.0",
  "bitflags 2.13.1",
