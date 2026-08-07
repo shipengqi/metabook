@@ -93,6 +93,9 @@ pub fn run() {
                 splash_window.show().unwrap();
             }
 
+            // Kill all child processes on app exit so scrcpy-server instances
+            // don't become orphans on the device.
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -140,6 +143,18 @@ pub fn run() {
             close_splashscreen,
             get_app_version
         ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let app = window.app_handle();
+                if app.webview_windows().is_empty() {
+                    let state = app.state::<ScrcpyState>();
+                    let mut procs = state.processes.lock().unwrap();
+                    for (_, mut child) in procs.drain() {
+                        let _ = child.start_kill();
+                    }
+                }
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

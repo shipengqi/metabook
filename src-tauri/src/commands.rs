@@ -1416,6 +1416,7 @@ async fn start_server_and_connect(
 #[tauri::command]
 pub async fn disconnect_control(
     state: State<'_, ControlState>,
+    scrcpy_state: State<'_, ScrcpyState>,
     device: String,
     custom_path: Option<String>,
 ) -> Result<(), String> {
@@ -1429,6 +1430,12 @@ pub async fn disconnect_control(
         let _ = create_command(&adb)
             .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
             .output().await;
+    }
+    let key = format!("__headless__{}", device);
+    let child = scrcpy_state.processes.lock().unwrap().remove(&key);
+    if let Some(mut c) = child {
+        let _ = c.kill().await;
+        let _ = c.wait().await;
     }
     Ok(())
 }
