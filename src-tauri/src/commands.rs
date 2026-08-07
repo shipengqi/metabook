@@ -1335,17 +1335,22 @@ async fn start_server_and_connect(
         .as_nanos() as u64;
 
     // Keep reading so server stays alive
+    let read_token = CancellationToken::new();
+    let read_token_child = read_token.clone();
     let read_device_log = device_log.clone();
     tokio::spawn(async move {
         let mut rh = read_half;
         let mut buf = [0u8; 256];
         loop {
-            match rh.read(&mut buf).await {
-                Ok(0) | Err(_) => {
-                    eprintln!("[control-reader] {} server closed connection", read_device_log);
-                    break;
+            tokio::select! {
+                _ = read_token_child.cancelled() => break,
+                result = rh.read(&mut buf) => match result {
+                    Ok(0) | Err(_) => {
+                        eprintln!("[control-reader] {} server closed connection", read_device_log);
+                        break;
+                    }
+                    Ok(_) => {}
                 }
-                Ok(_) => {}
             }
         }
     });
@@ -1390,6 +1395,7 @@ async fn start_server_and_connect(
         session_id,
         forward_port: port,
         adb_path: adb_path.to_string(),
+        read_token,
     });
 
     // Register virtual HID keyboard and mouse devices so scripts can send
@@ -2723,7 +2729,19 @@ pub async fn run_script(
                 let scrcpy_state = app_run.state::<ScrcpyState>();
                 let control_state = app_run.state::<ControlState>();
                 for dev in &devices_fin {
-                    control_state.sockets.lock().unwrap().remove(dev);
+                    // Only remove the socket if it belongs to this headless session.
+                    // A mirror stream for the same device uses the same map key but
+                    // has headless=false — removing it would kill the visible video stream.
+                    let is_headless = control_state.sockets.lock().unwrap()
+                        .get(dev).map(|s| s.headless).unwrap_or(false);
+                    if is_headless {
+                        let socket = control_state.sockets.lock().unwrap().remove(dev);
+                        if let Some(s) = socket {
+                            let _ = create_command(&s.adb_path)
+                                .args(["-s", dev, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
+                                .output().await;
+                        }
+                    }
                     let key = format!("__headless__{}", dev);
                     let child = scrcpy_state.processes.lock().unwrap().remove(&key);
                     if let Some(mut c) = child {
@@ -3011,13 +3029,18 @@ pub async fn start_mirror_stream(
         let (ctrl_read, ctrl_write) = control_stream.into_split();
 
         // Keep control read half alive (server may send clipboard events etc.)
+        let read_token = CancellationToken::new();
+        let read_token_child = read_token.clone();
         tokio::spawn(async move {
             let mut rh = ctrl_read;
             let mut buf = [0u8; 256];
             loop {
-                match rh.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                tokio::select! {
+                    _ = read_token_child.cancelled() => break,
+                    result = rh.read(&mut buf) => match result {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
                 }
             }
         });
@@ -3054,6 +3077,7 @@ pub async fn start_mirror_stream(
             session_id,
             forward_port: port,
             adb_path: adb_path.clone(),
+            read_token,
         });
 
         // Register virtual HID devices according to config

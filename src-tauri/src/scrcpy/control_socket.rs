@@ -7,20 +7,18 @@ use tokio::sync::broadcast;
 
 use crate::scrcpy::control_msg::ScrcpyControlMsg;
 
+use tokio_util::sync::CancellationToken;
+
 pub struct ControlSocket {
     pub tx: broadcast::Sender<ScrcpyControlMsg>,
     pub width: u32,
     pub height: u32,
-    /// True when this socket was created by a headless scrcpy started for script use.
-    /// On disconnect_control, a headless process should be killed; a mirror session should not.
     pub headless: bool,
-    /// Unique id for this session; writer tasks check this before evicting so a stale
-    /// task from a previous session cannot evict a newer session's socket.
     pub session_id: u64,
-    /// Local TCP port used for adb forward; needed to remove the rule on cleanup.
     pub forward_port: u16,
-    /// Path to adb binary used when creating this socket; needed to remove the forward rule.
     pub adb_path: String,
+    /// Token to cancel the control-socket reader task on cleanup.
+    pub read_token: CancellationToken,
 }
 
 pub struct ControlSockets {
