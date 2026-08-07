@@ -190,6 +190,8 @@ export default function ControlPanel({
                                 onChange={(val) => handleChange('fps', parseInt(val) === 0 ? undefined : parseInt(val))}
                                 options={[
                                     { value: 0, label: t('controlPanel.rendererAuto') || "Auto" },
+                                    { value: 10, label: "10" },
+                                    { value: 15, label: "15" },
                                     { value: 30, label: "30" },
                                     { value: 60, label: "60" },
                                     { value: 90, label: "90" },

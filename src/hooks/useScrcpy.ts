@@ -63,11 +63,11 @@ export function useScrcpy() {
     const [config, setConfig] = useState<ScrcpyConfig>({
         device: "",
         sessionMode: "mirror",
-        bitrate: 8,
+        bitrate: 4,
         fps: 15,
         stayAwake: false,
         turnOff: false,
-        res: "0",
+        res: "800",
         hidKeyboard: false,
         hidMouse: false,
         keepActive: false,

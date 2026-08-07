@@ -105,7 +105,7 @@ export default function MultiToolbar({
       <ToolbarButton
         icon={<Zap size={12} />}
         label="群控"
-        disabled={selectedCount < 1}
+        disabled={selectedCount < 1 || !apiKeyValid}
         onClick={onEnterGroupControl}
         variant="primary"
       />
@@ -214,7 +214,7 @@ function ToolbarButton({
   const colors =
     variant === 'green' ? 'border-green-700 text-green-400 hover:bg-green-900/40 disabled:border-zinc-700 disabled:text-zinc-600' :
     variant === 'red' ? 'border-red-800 text-red-400 hover:bg-red-900/40 disabled:border-zinc-700 disabled:text-zinc-600' :
-    variant === 'primary' ? 'border-primary/60 text-primary hover:bg-primary/20' :
+    variant === 'primary' ? 'border-primary/60 text-primary hover:bg-primary/20 disabled:border-zinc-700 disabled:text-zinc-600' :
     active ? 'border-primary text-primary bg-primary/20' :
     'border-zinc-700 text-zinc-400 hover:bg-zinc-700/50 hover:text-zinc-200 disabled:text-zinc-600 disabled:cursor-not-allowed';
 

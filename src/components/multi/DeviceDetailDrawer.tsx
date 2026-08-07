@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Maximize2, Info, Settings } from 'lucide-react';
+import { X, Maximize2, Info, Settings, RefreshCw } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import type { ScrcpyConfig } from '../../hooks/useScrcpy';
 import ControlPanel from '../ControlPanel';
@@ -21,6 +21,7 @@ export default function DeviceDetailDrawer({
 }: DeviceDetailDrawerProps) {
   const [activeTab, setActiveTab] = React.useState<'config' | 'info'>('config');
   const [deviceInfo, setDeviceInfo] = React.useState<Record<string, string>>({});
+  const [applyState, setApplyState] = React.useState<'idle' | 'loading' | 'ok' | 'error'>('idle');
   const { t } = useI18n();
 
   const isOpen = serial !== null;
@@ -127,8 +128,46 @@ export default function DeviceDetailDrawer({
           )}
         </div>
 
-        {/* Open window footer */}
-        <div className="px-4 py-3 border-t border-zinc-800 flex-shrink-0">
+        {/* Footer */}
+        <div className="px-4 py-3 border-t border-zinc-800 flex-shrink-0 space-y-2">
+          <button
+            disabled={applyState === 'loading'}
+            onClick={async () => {
+              if (!serial) return;
+              setApplyState('loading');
+              try {
+                await invoke('stop_device_stream', { device: serial });
+                await invoke('start_mirror_stream', {
+                  device: serial,
+                  config: {
+                    customPath: effectiveConfig.scrcpyPath ?? null,
+                    maxSize: effectiveConfig.res && effectiveConfig.res !== '0' ? parseInt(effectiveConfig.res) || null : null,
+                    maxFps: effectiveConfig.fps ?? null,
+                    bitrate: effectiveConfig.bitrate ?? null,
+                    rotation: effectiveConfig.rotation && effectiveConfig.rotation !== '0' ? parseInt(effectiveConfig.rotation) || null : null,
+                    stayAwake: effectiveConfig.stayAwake ?? null,
+                    keepActive: effectiveConfig.keepActive ?? null,
+                    turnOffScreen: effectiveConfig.turnOff ?? null,
+                    hidKeyboard: effectiveConfig.hidKeyboard ?? null,
+                    hidMouse: effectiveConfig.hidMouse ?? null,
+                  },
+                });
+                setApplyState('ok');
+              } catch {
+                setApplyState('error');
+              }
+              setTimeout(() => setApplyState('idle'), 2000);
+            }}
+            className="w-full py-2 bg-zinc-800/60 hover:bg-zinc-700/60 border border-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed text-zinc-300 rounded-xl text-[11px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2"
+          >
+            {applyState === 'loading' && <RefreshCw size={11} className="animate-spin" />}
+            {applyState === 'ok' && <span className="text-green-400">✓ 已应用</span>}
+            {applyState === 'error' && <span className="text-red-400">✗ 应用失败</span>}
+            {applyState === 'idle' && <><RefreshCw size={11} /> 应用配置</>}
+          </button>
+          <p className="text-[9px] text-zinc-600 text-center leading-relaxed">
+            重新连接设备后自动生效，无需手动应用
+          </p>
           <button
             onClick={() => {
               if (serial) invoke('open_device_window', { master: serial, targets: [serial] }).catch(console.error);

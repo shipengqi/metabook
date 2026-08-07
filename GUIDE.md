@@ -135,7 +135,15 @@ MetaBook 支持高级硬件模拟（HID），带来低延迟体验。
 
 ### 🖥 ADB Shell
 
+MetaBook 提供两种 ADB Shell 入口，用途不同，需要注意区分：
+
+#### 工具栏 ADB Shell（批量设备命令）
+
 工具栏的 **ADB Shell** 按钮可向选中设备批量执行 shell 命令。输入框只需填写 `shell` 命令本身，无需加 `adb -s <设备> shell` 前缀。
+
+实际执行：`adb -s <设备> shell <你输入的命令>`
+
+**适用场景**：在设备 Android 系统内部执行命令，例如模拟点击、查看包名、启动 Activity 等。
 
 **常用命令示例：**
 
@@ -153,6 +161,25 @@ MetaBook 支持高级硬件模拟（HID），带来低延迟体验。
 | `am force-stop com.example` | 强制停止应用 |
 | `pm list packages` | 列出所有已安装包名 |
 | `getprop ro.product.model` | 查看设备型号 |
+
+#### 系统日志面板 ADB Shell（宿主机终端）
+
+底部面板"系统日志"标签页内的命令输入框，在**宿主机（电脑）**上执行 adb 命令，相当于直接在电脑终端输入命令。
+
+实际执行：`adb <你输入的完整命令>`
+
+**适用场景**：执行需要在电脑端运行的 adb 命令，例如查看端口转发规则、连接/断开设备、查看已连接设备列表等。
+
+**常用命令示例：**
+
+| 命令 | 说明 |
+|------|------|
+| `adb devices` | 查看已连接设备列表 |
+| `adb -s <设备> forward --list` | 查看指定设备的端口转发规则 |
+| `adb connect <ip:port>` | 通过网络连接设备 |
+| `adb -s <设备> tcpip 5555` | 切换设备到无线调试模式 |
+
+> **注意**：两者不可混用。在系统日志 Shell 中输入 `input tap 100 200` 不会生效（因为 `input` 是设备内部命令）；在工具栏 ADB Shell 中输入 `adb forward --list` 会报错（因为设备内部没有 `adb` 程序）。
 
 ---
 

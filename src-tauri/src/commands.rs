@@ -1905,9 +1905,21 @@ fn build_rhai_engine(
     }
 
     // ── sleep(seconds: float) ─────────────────────────────────────────────────
-    engine.register_fn("sleep", |secs: f64| {
-        std::thread::sleep(std::time::Duration::from_secs_f64(secs.max(0.0)));
-    });
+    {
+        let cancel_sleep = cancel.clone();
+        engine.register_fn("sleep", move |secs: f64| -> Result<(), Box<rhai::EvalAltResult>> {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs.max(0.0));
+            let interval = std::time::Duration::from_millis(100);
+            while std::time::Instant::now() < end {
+                if cancel_sleep.is_cancelled() {
+                    return Err("脚本已停止".into());
+                }
+                let remaining = end.saturating_duration_since(std::time::Instant::now());
+                std::thread::sleep(interval.min(remaining));
+            }
+            Ok(())
+        });
+    }
 
     // ── rand_float() -> float  [0.0, 1.0) ────────────────────────────────────
     engine.register_fn("rand_float", rand_f64);
