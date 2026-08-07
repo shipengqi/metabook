@@ -17,6 +17,10 @@ pub struct ControlSocket {
     /// Unique id for this session; writer tasks check this before evicting so a stale
     /// task from a previous session cannot evict a newer session's socket.
     pub session_id: u64,
+    /// Local TCP port used for adb forward; needed to remove the rule on cleanup.
+    pub forward_port: u16,
+    /// Path to adb binary used when creating this socket; needed to remove the forward rule.
+    pub adb_path: String,
 }
 
 pub struct ControlSockets {

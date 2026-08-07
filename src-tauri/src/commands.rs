@@ -1388,6 +1388,8 @@ async fn start_server_and_connect(
         height,
         headless,
         session_id,
+        forward_port: port,
+        adb_path: adb_path.to_string(),
     });
 
     // Register virtual HID keyboard and mouse devices so scripts can send
@@ -1417,12 +1419,17 @@ pub async fn disconnect_control(
     device: String,
     custom_path: Option<String>,
 ) -> Result<(), String> {
-    state.sockets.lock().unwrap().remove(&device);
-    // Remove adb forward
-    let adb_path = get_binary_path("adb", custom_path);
-    let _ = create_command(&adb_path)
-        .args(["-s", &device, "forward", "--remove", "tcp:0"])
-        .output().await;
+    let socket = state.sockets.lock().unwrap().remove(&device);
+    if let Some(s) = socket {
+        let adb = if s.adb_path.is_empty() {
+            get_binary_path("adb", custom_path)
+        } else {
+            s.adb_path.clone()
+        };
+        let _ = create_command(&adb)
+            .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
+            .output().await;
+    }
     Ok(())
 }
 
@@ -3038,6 +3045,8 @@ pub async fn start_mirror_stream(
             height,
             headless: false,
             session_id,
+            forward_port: port,
+            adb_path: adb_path.clone(),
         });
 
         // Register virtual HID devices according to config
@@ -3163,7 +3172,12 @@ pub async fn stop_mirror_stream(
     if let Some(token) = mirror_state.streams.lock().unwrap().remove(&device) {
         token.cancel();
     }
-    control_state.sockets.lock().unwrap().remove(&device);
+    let socket = control_state.sockets.lock().unwrap().remove(&device);
+    if let Some(s) = socket {
+        let _ = create_command(&s.adb_path)
+            .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
+            .output().await;
+    }
     let key = format!("__mirror__{}", device);
     let child = scrcpy_state.processes.lock().unwrap().remove(&key);
     if let Some(mut c) = child {
@@ -3181,13 +3195,15 @@ pub async fn stop_device_stream(
     control_state: State<'_, ControlState>,
     device: String,
 ) -> Result<(), String> {
-    // Cancel video stream task
     if let Some(token) = mirror_state.streams.lock().unwrap().remove(&device) {
         token.cancel();
     }
-    // Remove control socket
-    control_state.sockets.lock().unwrap().remove(&device);
-    // Kill __mirror__ server process
+    let socket = control_state.sockets.lock().unwrap().remove(&device);
+    if let Some(s) = socket {
+        let _ = create_command(&s.adb_path)
+            .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
+            .output().await;
+    }
     let key = format!("__mirror__{}", device);
     let child = scrcpy_state.processes.lock().unwrap().remove(&key);
     if let Some(mut c) = child {
