@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { DeviceGroup, BatchOperationResult } from '../types/multiDevice';
 
@@ -115,19 +115,20 @@ export function useMultiDevice({ devices, offlineDevices, runningDevices, scrcpy
   }, [scrcpyPath]);
 
   // ── Derived: filtered device list for current group/filter ───────────────
-  const allDevicesWithOffline = [
-    ...devices,
-    ...offlineDevices.filter(d => !devices.includes(d)),
-  ];
+  // Memoized + Set-based membership tests — previously recomputed on every render
+  // with O(n²) `.includes` in a `.filter` (see plan §1.9).
+  const allDevicesWithOffline = useMemo(() => {
+    const online = new Set(devices);
+    return [...devices, ...offlineDevices.filter(d => !online.has(d))];
+  }, [devices, offlineDevices]);
 
-  const visibleDevices = (() => {
-    let list = allDevicesWithOffline;
-    if (activeGroupId !== 'all') {
-      const group = deviceGroups.find(g => g.id === activeGroupId);
-      if (group) list = list.filter(d => group.deviceSerials.includes(d));
-    }
-    return list;
-  })();
+  const visibleDevices = useMemo(() => {
+    if (activeGroupId === 'all') return allDevicesWithOffline;
+    const group = deviceGroups.find(g => g.id === activeGroupId);
+    if (!group) return allDevicesWithOffline;
+    const allowed = new Set(group.deviceSerials);
+    return allDevicesWithOffline.filter(d => allowed.has(d));
+  }, [allDevicesWithOffline, activeGroupId, deviceGroups]);
 
   return {
     multiMode, setMultiMode,

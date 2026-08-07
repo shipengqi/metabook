@@ -1,7 +1,8 @@
 mod commands;
 mod scrcpy;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use parking_lot::Mutex;
 use tauri::Manager;
 use tokio::process::Child;
 use tokio_util::sync::CancellationToken;
@@ -148,7 +149,7 @@ pub fn run() {
                 let app = window.app_handle();
                 if app.webview_windows().is_empty() {
                     let state = app.state::<ScrcpyState>();
-                    let mut procs = state.processes.lock().unwrap();
+                    let mut procs = state.processes.lock();
                     for (_, mut child) in procs.drain() {
                         let _ = child.start_kill();
                     }

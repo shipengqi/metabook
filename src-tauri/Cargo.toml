@@ -20,7 +20,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "nat
 zip = "8.1.0"
 flate2 = "1.0"
 tar = "0.4"
-tokio = { version = "1.49.0", features = ["full"] }
+tokio = { version = "1.49.0", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "process"] }
 tauri-plugin-shell = "2.3.5"
 tauri-plugin-dialog = "2.7.0"
 chrono = "0.4.43"
@@ -32,4 +32,13 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 hmac = "0.13"
 sha1 = "0.11"
 base64 = "0.23"
+parking_lot = "0.12"
+fastrand = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+opt-level = 3
 

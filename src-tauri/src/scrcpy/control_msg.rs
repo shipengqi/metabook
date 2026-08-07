@@ -1,5 +1,4 @@
 #![allow(dead_code)]
-use tokio::{io::AsyncReadExt, net::tcp::OwnedReadHalf};
 
 use crate::scrcpy::constant;
 
@@ -268,74 +267,8 @@ impl From<ScrcpyControlMsg> for Vec<u8> {
     }
 }
 
-#[derive(Debug, Clone)]
-pub enum ScrcpyDeviceMsg {
-    Clipboard {
-        length: u32,
-        text: String,
-    }, // 剪贴板内容
-    AckClipboard {
-        sequence: u64,
-    }, // 设置剪切板响应
-    UhidOutput {
-        id: u16,
-        size: u16,
-        data: Vec<u8>,
-    }, // 输入设备输出
-    Rotation {
-        rotation: u16,
-        width: u32,
-        height: u32,
-        scid: String,
-    }, // 屏幕旋转
-    Unknown, // 未知消息
-}
-
-impl ScrcpyDeviceMsg {
-    fn map_read_error(e: std::io::Error) -> String {
-        format!("Failed to read control connection: {}", e)
-    }
-
-    pub async fn read_msg(read_half: &mut OwnedReadHalf, scid: String) -> Result<Self, String> {
-        let message_type = read_half.read_u8().await.map_err(Self::map_read_error)?;
-
-        match message_type {
-            0 => {
-                let length = read_half.read_u32().await.map_err(Self::map_read_error)?;
-                let mut buf: Vec<u8> = vec![0; length as usize];
-                read_half
-                    .read_exact(&mut buf)
-                    .await
-                    .map_err(Self::map_read_error)?;
-                let text = String::from_utf8(buf).map_err(|e| e.to_string())?;
-                Ok(Self::Clipboard { length, text })
-            }
-            1 => {
-                let sequence = read_half.read_u64().await.map_err(Self::map_read_error)?;
-                Ok(Self::AckClipboard { sequence })
-            }
-            2 => {
-                let id = read_half.read_u16().await.map_err(Self::map_read_error)?;
-                let size = read_half.read_u16().await.map_err(Self::map_read_error)?;
-                let mut data: Vec<u8> = vec![0; size as usize];
-                read_half
-                    .read_exact(&mut data)
-                    .await
-                    .map_err(Self::map_read_error)?;
-                Ok(Self::UhidOutput { id, size, data })
-            }
-            3 => {
-                let rotation = read_half.read_u16().await.map_err(Self::map_read_error)?;
-                let width = read_half.read_u32().await.map_err(Self::map_read_error)?;
-                let height = read_half.read_u32().await.map_err(Self::map_read_error)?;
-                Ok(Self::Rotation {
-                    rotation,
-                    width,
-                    height,
-                    scid: scid.clone(),
-                })
-            }
-            _ => Ok(Self::Unknown),
-        }
-    }
-}
+// NOTE: `ScrcpyDeviceMsg` enum and its `read_msg` reader were removed as dead code.
+// The actual scrcpy device-message reader loops in commands.rs (~lines 1341, 3046)
+// currently just read into a fixed [u8; 256] buffer and discard, so the parser
+// was never invoked. Restore from git history when a real device-msg handler is
+// wired up (clipboard sync, rotation event, UHID output).

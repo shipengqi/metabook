@@ -20,6 +20,14 @@ use tar::Archive;
 
 static RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
 
+// Cache resolved binary paths keyed by binary name. Only populated when
+// custom_folder is None/empty (custom folders may change at runtime).
+static BINARY_PATH_CACHE: OnceLock<parking_lot::Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
+
+fn binary_cache() -> &'static parking_lot::Mutex<std::collections::HashMap<String, String>> {
+    BINARY_PATH_CACHE.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+}
+
 pub fn init_resource_dir(path: PathBuf) {
     // Tauri on Windows returns a \\?\ extended-length prefix via Rust's path
     // canonicalization. POSIX-style C programs (scrcpy) call stat() via MSVC
@@ -42,6 +50,16 @@ pub fn greet(name: &str) -> String {
 }
 
 fn get_binary_path(binary_name: &str, custom_folder: Option<String>) -> String {
+    let has_custom = matches!(&custom_folder, Some(f) if !f.trim().is_empty());
+
+    // Fast path: cached resolution (only when no custom_folder — that path
+    // may change per call, so we don't cache it).
+    if !has_custom {
+        if let Some(cached) = binary_cache().lock().get(binary_name) {
+            return cached.clone();
+        }
+    }
+
     let exe_ext = std::env::consts::EXE_EXTENSION;
     let binary_filename = if exe_ext.is_empty() {
         binary_name.to_string()
@@ -63,7 +81,9 @@ fn get_binary_path(binary_name: &str, custom_folder: Option<String>) -> String {
     if let Some(resource_dir) = RESOURCE_DIR.get() {
         let bundled = resource_dir.join("scrcpy-bin").join(&binary_filename);
         if bundled.exists() && bundled.is_file() {
-            return bundled.to_string_lossy().to_string();
+            let s = bundled.to_string_lossy().to_string();
+            if !has_custom { binary_cache().lock().insert(binary_name.to_string(), s.clone()); }
+            return s;
         }
     }
 
@@ -72,7 +92,9 @@ fn get_binary_path(binary_name: &str, custom_folder: Option<String>) -> String {
         if let Some(exe_dir) = exe_path.parent() {
              let local_bin = exe_dir.join("scrcpy-bin").join(&binary_filename);
              if local_bin.exists() && local_bin.is_file() {
-                 return local_bin.to_string_lossy().to_string();
+                 let s = local_bin.to_string_lossy().to_string();
+                 if !has_custom { binary_cache().lock().insert(binary_name.to_string(), s.clone()); }
+                 return s;
              }
         }
     }
@@ -81,11 +103,14 @@ fn get_binary_path(binary_name: &str, custom_folder: Option<String>) -> String {
     if let Ok(current_dir) = std::env::current_dir() {
         let local_bin = current_dir.join("scrcpy-bin").join(&binary_filename);
         if local_bin.exists() && local_bin.is_file() {
-            return local_bin.to_string_lossy().to_string();
+            let s = local_bin.to_string_lossy().to_string();
+            if !has_custom { binary_cache().lock().insert(binary_name.to_string(), s.clone()); }
+            return s;
         }
     }
 
-    // 5. Return simple name to rely on system PATH
+    // 5. Return simple name to rely on system PATH.
+    // NOTE: intentionally NOT cached — user may install the binary later in this session.
     binary_name.to_string()
 }
 
@@ -1276,7 +1301,7 @@ async fn start_server_and_connect(
 
     // Store the server process so it gets cleaned up later
     let server_key = format!("__headless__{}", device);
-    scrcpy_state.processes.lock().unwrap().insert(server_key, server_child);
+    scrcpy_state.processes.lock().insert(server_key, server_child);
 
     // Connect and read handshake, retrying if server closes connection early.
     // scrcpy-server is a Java app started via app_process; JVM initialization
@@ -1376,7 +1401,7 @@ async fn start_server_and_connect(
             }
         }
         {
-            let mut map = evict_map.lock().unwrap();
+            let mut map = evict_map.lock();
             if map.get(&device_log).map(|s| s.session_id) == Some(session_id) {
                 eprintln!("[control-writer] {} writer task exiting, evicting socket", device_log);
                 map.remove(&device_log);
@@ -1387,7 +1412,7 @@ async fn start_server_and_connect(
         let _ = wh.shutdown().await;
     });
 
-    state.sockets.lock().unwrap().insert(device.to_string(), ControlSocket {
+    state.sockets.lock().insert(device.to_string(), ControlSocket {
         tx: tx.clone(),
         width,
         height,
@@ -1426,7 +1451,7 @@ pub async fn disconnect_control(
     device: String,
     custom_path: Option<String>,
 ) -> Result<(), String> {
-    let socket = state.sockets.lock().unwrap().remove(&device);
+    let socket = state.sockets.lock().remove(&device);
     if let Some(s) = socket {
         let adb = if s.adb_path.is_empty() {
             get_binary_path("adb", custom_path)
@@ -1438,7 +1463,7 @@ pub async fn disconnect_control(
             .output().await;
     }
     let key = format!("__headless__{}", device);
-    let child = scrcpy_state.processes.lock().unwrap().remove(&key);
+    let child = scrcpy_state.processes.lock().remove(&key);
     if let Some(mut c) = child {
         let _ = c.kill().await;
         let _ = c.wait().await;
@@ -1447,14 +1472,14 @@ pub async fn disconnect_control(
 }
 
 fn get_control_tx(state: &State<'_, ControlState>, device: &str) -> Result<(broadcast::Sender<ScrcpyControlMsg>, u32, u32), String> {
-    let map = state.sockets.lock().unwrap();
+    let map = state.sockets.lock();
     map.get(device)
         .map(|s| (s.tx.clone(), s.width, s.height))
         .ok_or_else(|| format!("Device {} not connected. Call connect_control first.", device))
 }
 
 fn is_control_alive(state: &tauri::State<'_, ControlState>, device: &str) -> bool {
-    state.sockets.lock().unwrap().contains_key(device)
+    state.sockets.lock().contains_key(device)
 }
 
 async fn send_hid_tap(
@@ -1816,7 +1841,7 @@ fn resolve_coord(scripts_dir: &str, app: &tauri::AppHandle, device: &str, key: &
     // Get screen size
     let control_state = app.state::<ControlState>();
     let (w, h) = {
-        let sockets = control_state.sockets.lock().unwrap();
+        let sockets = control_state.sockets.lock();
         if let Some(sock) = sockets.get(device) {
             (sock.width as f64, sock.height as f64)
         } else {
@@ -1936,7 +1961,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -1963,7 +1988,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -1986,7 +2011,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2015,7 +2040,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2041,7 +2066,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2073,7 +2098,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2094,7 +2119,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2119,7 +2144,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2142,7 +2167,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2169,7 +2194,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2194,7 +2219,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2212,7 +2237,7 @@ fn build_rhai_engine(
             let app = app2.clone(); let device = dev2.clone();
             let (cx, cy) = {
                 let state = app.state::<ControlState>();
-                let sockets = state.sockets.lock().unwrap();
+                let sockets = state.sockets.lock();
                 sockets.get(&device).map(|s| (s.width as i32 / 2, s.height as i32 / 2)).unwrap_or((540, 1200))
             };
             Handle::current().block_on(async move {
@@ -2222,7 +2247,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2238,7 +2263,7 @@ fn build_rhai_engine(
             let app = app2.clone(); let device = dev2.clone();
             let (cx, cy) = {
                 let state = app.state::<ControlState>();
-                let sockets = state.sockets.lock().unwrap();
+                let sockets = state.sockets.lock();
                 sockets.get(&device).map(|s| (s.width as i32 / 2, s.height as i32 / 2)).unwrap_or((540, 1200))
             };
             Handle::current().block_on(async move {
@@ -2248,7 +2273,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2271,7 +2296,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2316,7 +2341,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2383,7 +2408,7 @@ fn build_rhai_engine(
                     let adb = get_binary_path("adb", None);
                     if !is_control_alive(&ctrl, &device) {
                         let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().unwrap().remove(&key);
+                        let old = scrcpy.processes.lock().remove(&key);
                         if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                         start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
                     }
@@ -2427,7 +2452,7 @@ fn build_rhai_engine(
         let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("screen_size", move || -> rhai::Array {
             let state = app2.state::<ControlState>();
-            let sockets = state.sockets.lock().unwrap();
+            let sockets = state.sockets.lock();
             let (w, h) = sockets.get(&dev2).map(|s| (s.width as i64, s.height as i64)).unwrap_or((1080, 2400));
             vec![Dynamic::from(w), Dynamic::from(h)]
         });
@@ -2628,15 +2653,10 @@ fn json_to_rhai(v: &serde_json::Value) -> rhai::Dynamic {
     }
 }
 
-/// Simple non-crypto random float [0.0, 1.0) using thread_rng seed.
+/// Fast non-crypto random float [0.0, 1.0) — user-space PRNG, no syscall.
+/// Uses fastrand (Wyrand); per-thread state.
 fn rand_f64() -> f64 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    use std::time::SystemTime;
-    let mut h = DefaultHasher::new();
-    SystemTime::now().hash(&mut h);
-    std::thread::current().id().hash(&mut h);
-    (h.finish() as f64) / (u64::MAX as f64)
+    fastrand::f64()
 }
 
 /// Launch a Rhai script, running one instance per selected device concurrently.
@@ -2655,7 +2675,7 @@ pub async fn run_script(
     let run_id = format!("{}", chrono::Local::now().format("%Y%m%d%H%M%S%3f"));
     let cancel = tokio_util::sync::CancellationToken::new();
 
-    script_state.runs.lock().unwrap().insert(run_id.clone(), cancel.clone());
+    script_state.runs.lock().insert(run_id.clone(), cancel.clone());
 
     for device in devices.iter() {
         let device = device.clone();
@@ -2671,14 +2691,14 @@ pub async fn run_script(
             let scrcpy_state = app.state::<ScrcpyState>();
             let adb_path = get_binary_path("adb", None);
             if !is_control_alive(&control_state, &device) {
-                let mirror_running = scrcpy_state.processes.lock().unwrap().contains_key(&device);
+                let mirror_running = scrcpy_state.processes.lock().contains_key(&device);
                 if mirror_running {
-                    let child = scrcpy_state.processes.lock().unwrap().remove(&device);
+                    let child = scrcpy_state.processes.lock().remove(&device);
                     if let Some(mut c) = child { let _ = c.kill().await; let _ = c.wait().await; }
-                    control_state.sockets.lock().unwrap().remove(&device);
+                    control_state.sockets.lock().remove(&device);
                 }
                 let server_key = format!("__headless__{}", device);
-                let old = scrcpy_state.processes.lock().unwrap().remove(&server_key);
+                let old = scrcpy_state.processes.lock().remove(&server_key);
                 if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
                 let _ = create_command(&adb_path)
                     .args(["-s", &device, "forward", "--remove-all"])
@@ -2744,10 +2764,10 @@ pub async fn run_script(
                     // Only remove the socket if it belongs to this headless session.
                     // A mirror stream for the same device uses the same map key but
                     // has headless=false — removing it would kill the visible video stream.
-                    let is_headless = control_state.sockets.lock().unwrap()
+                    let is_headless = control_state.sockets.lock()
                         .get(dev).map(|s| s.headless).unwrap_or(false);
                     if is_headless {
-                        let socket = control_state.sockets.lock().unwrap().remove(dev);
+                        let socket = control_state.sockets.lock().remove(dev);
                         if let Some(s) = socket {
                             let _ = create_command(&s.adb_path)
                                 .args(["-s", dev, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
@@ -2755,14 +2775,14 @@ pub async fn run_script(
                         }
                     }
                     let key = format!("__headless__{}", dev);
-                    let child = scrcpy_state.processes.lock().unwrap().remove(&key);
+                    let child = scrcpy_state.processes.lock().remove(&key);
                     if let Some(mut c) = child {
                         let _ = c.kill().await;
                         let _ = c.wait().await;
                     }
                 }
                 let script_state = app_run.state::<ScriptState>();
-                script_state.runs.lock().unwrap().remove(&run_id_fin);
+                script_state.runs.lock().remove(&run_id_fin);
             });
         });
     }
@@ -2776,7 +2796,7 @@ pub async fn stop_script(
     script_state: State<'_, ScriptState>,
     script_id: String,
 ) -> Result<(), String> {
-    if let Some(token) = script_state.runs.lock().unwrap().get(&script_id) {
+    if let Some(token) = script_state.runs.lock().get(&script_id) {
         token.cancel();
     }
     Ok(())
@@ -2850,7 +2870,7 @@ pub async fn start_mirror_stream(
     config: DeviceStreamConfig,
 ) -> Result<(u32, u32), String> {
     // Stop any existing stream for this device first
-    let old_token = mirror_state.streams.lock().unwrap().remove(&device);
+    let old_token = mirror_state.streams.lock().remove(&device);
     if let Some(t) = old_token {
         t.cancel();
     }
@@ -2859,7 +2879,7 @@ pub async fn start_mirror_stream(
 
     // Clean up stale server process
     let server_key = format!("__mirror__{}", device);
-    let old = scrcpy_state.processes.lock().unwrap().remove(&server_key);
+    let old = scrcpy_state.processes.lock().remove(&server_key);
     if let Some(mut c) = old {
         let _ = c.kill().await;
         let _ = c.wait().await;
@@ -2959,7 +2979,7 @@ pub async fn start_mirror_stream(
         .spawn()
         .map_err(|e| format!("Failed to start scrcpy-server: {}", e))?;
 
-    scrcpy_state.processes.lock().unwrap().insert(server_key, server_child);
+    scrcpy_state.processes.lock().insert(server_key, server_child);
 
     // Connect with retry (JVM takes ~500ms to init).
     // After TCP connect, peek 1 byte with a short timeout:
@@ -3073,7 +3093,7 @@ pub async fn start_mirror_stream(
                 }
             }
             {
-                let mut map = evict_map.lock().unwrap();
+                let mut map = evict_map.lock();
                 if map.get(&device_log).map(|s| s.session_id) == Some(session_id) {
                     map.remove(&device_log);
                 }
@@ -3081,7 +3101,7 @@ pub async fn start_mirror_stream(
             let _ = wh.shutdown().await;
         });
 
-        state.sockets.lock().unwrap().insert(device.clone(), ControlSocket {
+        state.sockets.lock().insert(device.clone(), ControlSocket {
             tx,
             width,
             height,
@@ -3094,7 +3114,7 @@ pub async fn start_mirror_stream(
 
         // Register virtual HID devices according to config
         use crate::scrcpy::constant::{HID_ID_KEYBOARD, HID_ID_MOUSE, HID_KEYBOARD_RDESC, HID_MOUSE_RDESC};
-        let tx2 = state.sockets.lock().unwrap().get(&device).map(|s| s.tx.clone());
+        let tx2 = state.sockets.lock().get(&device).map(|s| s.tx.clone());
         if let Some(tx) = tx2 {
             if config.hid_keyboard.unwrap_or(false) {
                 let _ = tx.send(ScrcpyControlMsg::UhidCreate {
@@ -3200,7 +3220,7 @@ pub async fn start_mirror_stream(
         eprintln!("[mirror] {} stream task ended", device_clone);
     });
 
-    mirror_state.streams.lock().unwrap().insert(device, token);
+    mirror_state.streams.lock().insert(device, token);
     Ok((width, height))
 }
 
@@ -3212,17 +3232,17 @@ pub async fn stop_mirror_stream(
     control_state: State<'_, ControlState>,
     device: String,
 ) -> Result<(), String> {
-    if let Some(token) = mirror_state.streams.lock().unwrap().remove(&device) {
+    if let Some(token) = mirror_state.streams.lock().remove(&device) {
         token.cancel();
     }
-    let socket = control_state.sockets.lock().unwrap().remove(&device);
+    let socket = control_state.sockets.lock().remove(&device);
     if let Some(s) = socket {
         let _ = create_command(&s.adb_path)
             .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
             .output().await;
     }
     let key = format!("__mirror__{}", device);
-    let child = scrcpy_state.processes.lock().unwrap().remove(&key);
+    let child = scrcpy_state.processes.lock().remove(&key);
     if let Some(mut c) = child {
         let _ = c.kill().await;
         let _ = c.wait().await;
@@ -3238,17 +3258,17 @@ pub async fn stop_device_stream(
     control_state: State<'_, ControlState>,
     device: String,
 ) -> Result<(), String> {
-    if let Some(token) = mirror_state.streams.lock().unwrap().remove(&device) {
+    if let Some(token) = mirror_state.streams.lock().remove(&device) {
         token.cancel();
     }
-    let socket = control_state.sockets.lock().unwrap().remove(&device);
+    let socket = control_state.sockets.lock().remove(&device);
     if let Some(s) = socket {
         let _ = create_command(&s.adb_path)
             .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
             .output().await;
     }
     let key = format!("__mirror__{}", device);
-    let child = scrcpy_state.processes.lock().unwrap().remove(&key);
+    let child = scrcpy_state.processes.lock().remove(&key);
     if let Some(mut c) = child {
         let _ = c.kill().await;
         let _ = c.wait().await;
@@ -3264,7 +3284,7 @@ pub async fn broadcast_input(
     event: GroupInputEvent,
 ) -> Result<(), String> {
     let senders: Vec<_> = {
-        let map = state.sockets.lock().unwrap();
+        let map = state.sockets.lock();
         devices.iter().filter_map(|d| {
             map.get(d).map(|s| (s.tx.clone(), s.width, s.height))
         }).collect()
@@ -3343,7 +3363,7 @@ pub fn get_stream_size(
     state: State<'_, ControlState>,
     device: String,
 ) -> (u32, u32) {
-    state.sockets.lock().unwrap()
+    state.sockets.lock()
         .get(&device)
         .map(|s| (s.width, s.height))
         .unwrap_or((0, 0))
@@ -3356,7 +3376,7 @@ pub fn reset_device_video(
     state: State<'_, ControlState>,
     device: String,
 ) -> Result<(), String> {
-    let map = state.sockets.lock().unwrap();
+    let map = state.sockets.lock();
     if let Some(s) = map.get(&device) {
         let _ = s.tx.send(ScrcpyControlMsg::ResetVideo);
     }

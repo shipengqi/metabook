@@ -119,10 +119,13 @@ export function useScrcpy() {
         initStart();
     }, []);
 
-    // Persist changes
+    // Persist changes (debounced — sliders/inputs otherwise thrash localStorage on every keystroke)
     useEffect(() => {
         if (!isInitialized) return;
-        localStorage.setItem('scrcpy_config', JSON.stringify(config));
+        const id = setTimeout(() => {
+            localStorage.setItem('scrcpy_config', JSON.stringify(config));
+        }, 400);
+        return () => clearTimeout(id);
     }, [config, isInitialized]);
 
     useEffect(() => {
@@ -166,7 +169,11 @@ export function useScrcpy() {
     useEffect(() => {
         const unlistenLog = listen<string>('scrcpy-log', (event) => {
             const newLines = event.payload.split('\n');
-            setLogs(prev => [...prev.slice(-(100 - newLines.length)), ...newLines]);
+            // Cheaper than [...prev.slice(...), ...newLines] — one concat + slice, not two spreads.
+            setLogs(prev => {
+                const merged = prev.concat(newLines);
+                return merged.length > 100 ? merged.slice(merged.length - 100) : merged;
+            });
         });
 
         const unlistenStatus = listen<any>('scrcpy-status', (event) => {
@@ -499,9 +506,11 @@ export function useScrcpy() {
 
     const clearLogs = () => setLogs([]);
 
-    // Auto-poll device list every 5 s so USB plug/unplug is reflected without manual refresh
+    // Auto-poll device list every 15 s so USB plug/unplug is reflected without manual refresh.
+    // (Was 5 s — reduced to lower `adb devices` subprocess overhead. Phase 3 will replace this
+    // with event-driven `adb track-devices`.)
     useEffect(() => {
-        const id = setInterval(() => refreshDevices(undefined, true), 5000);
+        const id = setInterval(() => refreshDevices(undefined, true), 15000);
         return () => clearInterval(id);
     }, [config.scrcpyPath]);
 
