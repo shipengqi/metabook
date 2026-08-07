@@ -3156,10 +3156,19 @@ pub async fn start_mirror_stream(
 #[tauri::command]
 pub async fn stop_mirror_stream(
     mirror_state: State<'_, MirrorState>,
+    scrcpy_state: State<'_, ScrcpyState>,
+    control_state: State<'_, ControlState>,
     device: String,
 ) -> Result<(), String> {
     if let Some(token) = mirror_state.streams.lock().unwrap().remove(&device) {
         token.cancel();
+    }
+    control_state.sockets.lock().unwrap().remove(&device);
+    let key = format!("__mirror__{}", device);
+    let child = scrcpy_state.processes.lock().unwrap().remove(&key);
+    if let Some(mut c) = child {
+        let _ = c.kill().await;
+        let _ = c.wait().await;
     }
     Ok(())
 }
