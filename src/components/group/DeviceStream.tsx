@@ -14,7 +14,7 @@ interface Props {
 
 interface MirrorFramePayload {
   device: string;
-  data: number[];
+  data: string;
   keyframe: boolean;
 }
 
@@ -30,6 +30,8 @@ export default function DeviceStream({
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const decoderRef = React.useRef<VideoDecoder | null>(null);
   const isPointerDown = React.useRef(false);
+  const pendingFrameRef = React.useRef<VideoFrame | null>(null);
+  const rafRef = React.useRef<number>(0);
 
   React.useEffect(() => {
     if (!canvasRef.current) return;
@@ -41,8 +43,19 @@ export default function DeviceStream({
 
     const decoder = new VideoDecoder({
       output: (frame) => {
-        ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
-        frame.close();
+        pendingFrameRef.current?.close();
+        pendingFrameRef.current = frame;
+        if (rafRef.current === 0) {
+          rafRef.current = requestAnimationFrame(() => {
+            rafRef.current = 0;
+            const f = pendingFrameRef.current;
+            if (f) {
+              ctx.drawImage(f, 0, 0, canvas.width, canvas.height);
+              f.close();
+              pendingFrameRef.current = null;
+            }
+          });
+        }
       },
       error: (e) => console.error('[DeviceStream] decoder error', e),
     });
@@ -60,7 +73,9 @@ export default function DeviceStream({
       if (frameCount <= 5 || frameCount % 60 === 0) {
         console.log(`[DeviceStream] frame #${frameCount} keyframe=${event.payload.keyframe} size=${event.payload.data.length} decoder=${decoder.state}`);
       }
-      const data = new Uint8Array(event.payload.data);
+      const raw = atob(event.payload.data);
+      const data = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
       try {
         decoder.decode(new EncodedVideoChunk({
           type: event.payload.keyframe ? 'key' : 'delta',
@@ -81,6 +96,10 @@ export default function DeviceStream({
       unlisten?.();
       if (decoder.state !== 'closed') decoder.close();
       decoderRef.current = null;
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+      pendingFrameRef.current?.close();
+      pendingFrameRef.current = null;
     };
   }, [device]);
 

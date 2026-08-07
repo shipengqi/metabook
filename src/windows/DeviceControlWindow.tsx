@@ -19,8 +19,6 @@ export default function DeviceControlWindow() {
 
   const [streamSize, setStreamSize] = React.useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const startedRef = React.useRef(false);
-  // Whether we are reusing an existing stream (vs starting fresh)
-  const reusingStreamRef = React.useRef(false);
 
   React.useEffect(() => {
     if (!master || startedRef.current) return;
@@ -47,7 +45,6 @@ export default function DeviceControlWindow() {
       .then(([w, h]) => {
         console.log('[DCW] get_stream_size returned:', w, h);
         if (w > 0 && h > 0) {
-          reusingStreamRef.current = true;
           console.log('[DCW] reusing existing stream, setting size');
           setStreamSize({ w, h });
         } else {
@@ -72,9 +69,7 @@ export default function DeviceControlWindow() {
   }, [master]);
 
   const handleListenerReady = React.useCallback(() => {
-    console.log('[DCW] onListenerReady fired, reusingStream:', reusingStreamRef.current);
-    if (!reusingStreamRef.current) return;
-    console.log('[DCW] calling reset_device_video');
+    console.log('[DCW] onListenerReady fired, calling reset_device_video');
     invoke('reset_device_video', { device: master }).catch(console.error);
   }, [master]);
 

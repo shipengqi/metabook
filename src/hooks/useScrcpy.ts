@@ -64,7 +64,7 @@ export function useScrcpy() {
         device: "",
         sessionMode: "mirror",
         bitrate: 8,
-        fps: undefined,
+        fps: 15,
         stayAwake: false,
         turnOff: false,
         res: "0",

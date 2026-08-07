@@ -3136,9 +3136,10 @@ pub async fn start_mirror_stream(
                         payload
                     };
 
+                    use base64::{engine::general_purpose::STANDARD, Engine as _};
                     let _ = app.emit("mirror-frame", serde_json::json!({
                         "device": device_clone,
-                        "data": final_payload,
+                        "data": STANDARD.encode(&final_payload),
                         "keyframe": is_keyframe,
                     }));
                 }
