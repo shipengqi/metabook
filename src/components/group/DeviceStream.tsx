@@ -1,37 +1,64 @@
 import React from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, Channel } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+
+/**
+ * Shape of `DeviceStreamConfig` on the Rust side (see commands.rs).
+ * All fields optional — omitted values fall back to scrcpy defaults.
+ */
+export interface StreamConfig {
+  customPath?: string | null;
+  maxSize?: number | null;
+  maxFps?: number | null;
+  bitrate?: number | null;      // Mbps (backend multiplies by 1_000_000)
+  rotation?: number | null;
+  stayAwake?: boolean | null;
+  keepActive?: boolean | null;
+  turnOffScreen?: boolean | null;
+  hidKeyboard?: boolean | null;
+  hidMouse?: boolean | null;
+}
+
+/** Rust → frontend frame payload, delivered over the ipc::Channel. */
+type FramePayload =
+  | { kind: 'meta'; width: number; height: number }
+  | { kind: 'frame'; data: number[] | Uint8Array; keyframe: boolean }
+  | { kind: 'ended' };
 
 interface Props {
   device: string;
   broadcastTargets: string[];
-  width: number;
-  height: number;
+  /** Stream configuration — cards should pass low-res preview settings,
+   *  the standalone control window should pass the device's effective config.
+   *  Any change triggers a stop-and-restart so the new config takes effect. */
+  config: StreamConfig;
   className?: string;
   interactive?: boolean;
+  onSizeReady?: (w: number, h: number) => void;
   onListenerReady?: () => void;
-}
-
-interface MirrorFramePayload {
-  device: string;
-  data: string;
-  keyframe: boolean;
 }
 
 export default function DeviceStream({
   device,
   broadcastTargets,
-  width,
-  height,
+  config,
   className = '',
   interactive = true,
+  onSizeReady,
   onListenerReady,
 }: Props) {
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
-  const decoderRef = React.useRef<VideoDecoder | null>(null);
-  const isPointerDown = React.useRef(false);
   const pendingFrameRef = React.useRef<VideoFrame | null>(null);
   const rafRef = React.useRef<number>(0);
+  const [size, setSize] = React.useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [preempted, setPreempted] = React.useState(false);
+  // Bumped whenever we want to force a fresh start attempt (e.g. after a
+  // stream-released event indicates the higher-priority consumer is gone).
+  const [restartTick, setRestartTick] = React.useState(0);
+
+  // Serialize config so any change (deep or shallow) triggers a fresh
+  // start/stop cycle. Kept out of the render body for clarity.
+  const configKey = JSON.stringify(config);
 
   React.useEffect(() => {
     if (!canvasRef.current) return;
@@ -39,9 +66,30 @@ export default function DeviceStream({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    console.log('[DeviceStream] init decoder for device:', device);
+    let cancelled = false;
+    let decoder: VideoDecoder | null = null;
+    // Local flag — once we know we were preempted, ignore any late frames
+    // that might still arrive on the (already-obsolete) Channel.
+    let preemptedLocal = false;
 
-    const decoder = new VideoDecoder({
+    setPreempted(false);
+
+    const teardown = () => {
+      // Rust side detects Channel drop and exits the read loop on its own,
+      // but we still need to invoke stop_device_stream to reap the
+      // scrcpy-server process and remove the adb forward.
+      invoke('stop_device_stream', { device }).catch(() => { /* device may already be gone */ });
+      if (decoder && decoder.state !== 'closed') {
+        try { decoder.close(); } catch { /* already closed */ }
+      }
+      decoder = null;
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+      pendingFrameRef.current?.close();
+      pendingFrameRef.current = null;
+    };
+
+    decoder = new VideoDecoder({
       output: (frame) => {
         pendingFrameRef.current?.close();
         pendingFrameRef.current = frame;
@@ -59,60 +107,105 @@ export default function DeviceStream({
       },
       error: (e) => console.error('[DeviceStream] decoder error', e),
     });
-
     decoder.configure({ codec: 'avc1.42001f', optimizeForLatency: true });
-    console.log('[DeviceStream] decoder configured, state:', decoder.state);
-    decoderRef.current = decoder;
 
-    let frameCount = 0;
-    let unlisten: UnlistenFn | null = null;
-    listen<MirrorFramePayload>('mirror-frame', (event) => {
-      if (event.payload.device !== device) return;
-      if (decoder.state === 'closed') return;
-      frameCount++;
-      if (frameCount <= 5 || frameCount % 60 === 0) {
-        console.log(`[DeviceStream] frame #${frameCount} keyframe=${event.payload.keyframe} size=${event.payload.data.length} decoder=${decoder.state}`);
+    const channel = new Channel<FramePayload>();
+    channel.onmessage = (msg) => {
+      if (cancelled || preemptedLocal) return;
+      if (msg.kind === 'meta') {
+        setSize({ w: msg.width, h: msg.height });
+        onSizeReady?.(msg.width, msg.height);
+        return;
       }
-      const raw = atob(event.payload.data);
-      const data = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
+      if (msg.kind === 'ended') {
+        // Another consumer (typically the standalone control window) took
+        // over this device. Stop decoding and show a placeholder — a
+        // `stream-released` event will trigger a restart when they're done.
+        preemptedLocal = true;
+        setPreempted(true);
+        if (decoder && decoder.state !== 'closed') {
+          try { decoder.close(); } catch { /* already closed */ }
+        }
+        decoder = null;
+        // Do NOT invoke stop_device_stream here — we didn't stop it; someone
+        // else took over. The `MirrorState` map no longer references us.
+        return;
+      }
+      if (!decoder || decoder.state === 'closed') return;
+      // msg.kind === 'frame'. Tauri may deliver `data` as a plain number[]
+      // (JSON path) or as a Uint8Array (binary path). Normalize.
+      const bytes = msg.data instanceof Uint8Array ? msg.data : new Uint8Array(msg.data);
       try {
         decoder.decode(new EncodedVideoChunk({
-          type: event.payload.keyframe ? 'key' : 'delta',
+          type: msg.keyframe ? 'key' : 'delta',
           timestamp: performance.now() * 1000,
-          data,
+          data: bytes,
         }));
       } catch (e) {
         console.warn('[DeviceStream] decode error', e);
       }
-    }).then(fn => {
-      unlisten = fn;
-      console.log('[DeviceStream] listener registered, calling onListenerReady');
-      onListenerReady?.();
-    });
+    };
+
+    invoke<[number, number]>('start_mirror_stream', {
+      device,
+      config,
+      onFrame: channel,
+    })
+      .then(([w, h]) => {
+        if (cancelled) return;
+        if (w > 0 && h > 0) {
+          setSize({ w, h });
+          onSizeReady?.(w, h);
+        }
+        onListenerReady?.();
+      })
+      .catch(e => {
+        if (!cancelled) console.error('[DeviceStream] start_mirror_stream failed:', e);
+      });
 
     return () => {
-      console.log('[DeviceStream] cleanup device:', device, 'frames received:', frameCount);
+      cancelled = true;
+      teardown();
+    };
+    // configKey drives restart on config change. restartTick drives restart
+    // on stream-released (auto-recover after preemption). Explicit deps.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [device, configKey, restartTick]);
+
+  // Listen for stream-released globally. When our device is released by
+  // whoever preempted us, bump restartTick to re-run the start effect.
+  React.useEffect(() => {
+    let unlisten: UnlistenFn | null = null;
+    let mounted = true;
+    listen<string>('stream-released', (event) => {
+      if (!mounted) return;
+      if (event.payload === device) {
+        // Only rearm if we were actually preempted. Otherwise this event is
+        // just noise (someone else's stop_device_stream on the same device).
+        setPreempted(prev => {
+          if (prev) setRestartTick(t => t + 1);
+          return prev;
+        });
+      }
+    }).then(fn => { unlisten = fn; if (!mounted) fn(); });
+    return () => {
+      mounted = false;
       unlisten?.();
-      if (decoder.state !== 'closed') decoder.close();
-      decoderRef.current = null;
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = 0;
-      pendingFrameRef.current?.close();
-      pendingFrameRef.current = null;
     };
   }, [device]);
 
   const toDeviceCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current!.getBoundingClientRect();
-    const x = Math.round(((e.clientX - rect.left) / rect.width) * width);
-    const y = Math.round(((e.clientY - rect.top) / rect.height) * height);
+    const x = Math.round(((e.clientX - rect.left) / rect.width) * size.w);
+    const y = Math.round(((e.clientY - rect.top) / rect.height) * size.h);
     return { x, y };
   };
 
   const broadcast = (event: object) => {
     invoke('broadcast_input', { devices: broadcastTargets, event }).catch(console.error);
   };
+
+  const isPointerDown = React.useRef(false);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
@@ -154,18 +247,28 @@ export default function DeviceStream({
     <div className={`relative w-full h-full flex items-center justify-center bg-black ${className}`}>
       <canvas
         ref={canvasRef}
-        width={width || 1080}
-        height={height || 1920}
+        width={size.w || 1080}
+        height={size.h || 1920}
         tabIndex={interactive ? 0 : -1}
         className={`max-w-full max-h-full object-contain outline-none ${interactive ? 'cursor-crosshair' : ''}`}
-        style={{ aspectRatio: width && height ? `${width}/${height}` : '9/16' }}
+        style={{ aspectRatio: size.w && size.h ? `${size.w}/${size.h}` : '9/16' }}
         onMouseDown={interactive ? handleMouseDown : undefined}
         onMouseMove={interactive ? handleMouseMove : undefined}
         onMouseUp={interactive ? handleMouseUp : undefined}
         onMouseLeave={interactive ? handleMouseLeave : undefined}
         onKeyDown={interactive ? handleKeyDown : undefined}
       />
-      {width === 0 && (
+      {preempted && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/40 backdrop-blur-sm text-center px-3 pointer-events-none">
+          <div className="text-white text-xs font-bold tracking-wider" style={{ textShadow: '0 1px 3px rgba(0,0,0,0.9), 0 0 8px rgba(0,0,0,0.7)' }}>
+            控制窗口使用中
+          </div>
+          <div className="text-white/90 text-[10px] mt-1" style={{ textShadow: '0 1px 2px rgba(172, 33, 33, 0.9)' }}>
+            关闭后自动恢复
+          </div>
+        </div>
+      )}
+      {!preempted && size.w === 0 && (
         <div className="absolute inset-0 flex items-center justify-center text-zinc-500 text-xs">
           正在连接...
         </div>
@@ -173,3 +276,10 @@ export default function DeviceStream({
     </div>
   );
 }
+
+/** Hardcoded low-res preview settings — used by DeviceCard for grid thumbnails. */
+export const PREVIEW_CONFIG: StreamConfig = {
+  maxSize: 480,
+  maxFps: 15,
+  bitrate: 1, // 1 Mbps (backend expects Mbps, multiplies by 1_000_000)
+};

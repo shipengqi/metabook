@@ -2847,6 +2847,34 @@ pub struct DeviceStreamConfig {
     pub hid_mouse: Option<bool>,
 }
 
+/// Frames streamed from Rust to the frontend over a per-device tauri::ipc::Channel.
+///
+/// Uses `serde_bytes` on `Vec<u8>` so Tauri v2 routes it through the binary
+/// IPC path (raw bytes, no base64 / no JSON string encoding).
+///
+/// Format expectations on the payload:
+///  * H.264 Annex-B start codes are preserved (matches what scrcpy-server sends).
+///  * For keyframes, any preceding config packet (SPS/PPS) is already prepended
+///    inside the Rust reader loop — frontend does NOT need to reassemble.
+///  * Session/resize events come via `Meta` — width/height only, no payload.
+#[derive(serde::Serialize, Clone)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FramePayload {
+    /// New / updated stream dimensions. Emitted on first frame and on any
+    /// runtime session-header change (rotation, etc.).
+    Meta { width: u32, height: u32 },
+    /// One encoded video access unit.
+    Frame {
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+        keyframe: bool,
+    },
+    /// Our stream was preempted by another consumer (e.g. the standalone
+    /// control window took over). Frontend should stop decoding and show
+    /// a placeholder — it can attempt to resume after `stream-released`.
+    Ended,
+}
+
 /// Input event sent from the Master canvas to be broadcast to all followers.
 #[derive(serde::Deserialize, Clone)]
 #[serde(tag = "type")]
@@ -2858,21 +2886,31 @@ pub enum GroupInputEvent {
     Key       { keycode: String },
 }
 
-/// Start streaming video from scrcpy-server for the given device and push H.264
-/// NAL units to the frontend via "mirror-frame" events.
+/// Start streaming video from scrcpy-server for the given device.
+///
+/// Video frames are pushed to the frontend over the caller-provided
+/// `on_frame` Channel as `FramePayload` values — binary IPC, no base64 or
+/// JSON serialization on the hot path (Phase 2 §2.1 in the perf plan).
 #[tauri::command]
 pub async fn start_mirror_stream(
-    app: tauri::AppHandle,
     state: State<'_, ControlState>,
     scrcpy_state: State<'_, ScrcpyState>,
     mirror_state: State<'_, MirrorState>,
     device: String,
     config: DeviceStreamConfig,
+    // Binary channel over which frames are pushed to the frontend.
+    // The consumer (the DeviceStream component) creates the channel and
+    // passes it here; Rust never emits video frames globally anymore.
+    on_frame: tauri::ipc::Channel<FramePayload>,
 ) -> Result<(u32, u32), String> {
-    // Stop any existing stream for this device first
-    let old_token = mirror_state.streams.lock().remove(&device);
-    if let Some(t) = old_token {
-        t.cancel();
+    // Preempt any existing stream for this device: notify the old consumer
+    // (so a card preview can show a placeholder), then cancel its read loop.
+    let old_entry = mirror_state.streams.lock().remove(&device);
+    if let Some(mut entry) = old_entry {
+        if let Some(notify) = entry.notify_preempted.take() {
+            notify();
+        }
+        entry.token.cancel();
     }
 
     let adb_path = get_binary_path("adb", config.custom_path.clone());
@@ -3136,10 +3174,14 @@ pub async fn start_mirror_stream(
     }
 
 
-    // Spawn background task: read H.264 packets and emit to frontend
+    // Spawn background task: read H.264 packets and push to frontend Channel.
     let token = CancellationToken::new();
     let child_token = token.clone();
     let device_clone = device.clone();
+    // Clone one Channel handle for the future preempt-notification (fired if
+    // another consumer takes over this device). The original moves into the
+    // spawned task for the frame push loop.
+    let preempt_channel = on_frame.clone();
 
     tokio::spawn(async move {
         // Keep write_half alive so the TCP connection stays open (server closes on write EOF)
@@ -3169,11 +3211,16 @@ pub async fn start_mirror_stream(
                         header[4], header[5], header[6], header[7],
                     ]);
 
-                    // Session packet (MSB=1): no payload, just new dimensions
+                    // Session packet (MSB=1): no payload, just new dimensions.
+                    // Push Meta so the frontend can resize its canvas.
                     if pts_flags & (1u64 << 63) != 0 {
                         let w = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
                         let h = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
                         eprintln!("[mirror] {} session update {}x{}", device_clone, w, h);
+                        if on_frame.send(FramePayload::Meta { width: w, height: h }).is_err() {
+                            // Frontend disconnected — nothing to push to anymore.
+                            break;
+                        }
                         continue;
                     }
 
@@ -3190,12 +3237,14 @@ pub async fn start_mirror_stream(
                     let is_keyframe = pts_flags & (1u64 << 61) != 0;
 
                     if is_config {
-                        // Save config (SPS/PPS) to prepend to next keyframe
+                        // Save config (SPS/PPS) to prepend to next keyframe (Annex-B).
                         pending_config = Some(payload);
                         continue;
                     }
 
-                    // For keyframes, prepend any pending config packet (SPS/PPS)
+                    // For keyframes, prepend any pending config packet (SPS/PPS).
+                    // Keeps the Annex-B stream self-describing so the frontend can
+                    // decode without a separate `description` extradata blob.
                     let final_payload = if is_keyframe {
                         if let Some(cfg) = pending_config.take() {
                             let mut merged = cfg;
@@ -3208,19 +3257,25 @@ pub async fn start_mirror_stream(
                         payload
                     };
 
-                    use base64::{engine::general_purpose::STANDARD, Engine as _};
-                    let _ = app.emit("mirror-frame", serde_json::json!({
-                        "device": device_clone,
-                        "data": STANDARD.encode(&final_payload),
-                        "keyframe": is_keyframe,
-                    }));
+                    if on_frame.send(FramePayload::Frame { data: final_payload, keyframe: is_keyframe }).is_err() {
+                        // Frontend disconnected — stop reading.
+                        break;
+                    }
                 }
             }
         }
         eprintln!("[mirror] {} stream task ended", device_clone);
     });
 
-    mirror_state.streams.lock().insert(device, token);
+    mirror_state.streams.lock().insert(
+        device,
+        crate::MirrorStreamEntry {
+            token,
+            notify_preempted: Some(Box::new(move || {
+                let _ = preempt_channel.send(FramePayload::Ended);
+            })),
+        },
+    );
     Ok((width, height))
 }
 
@@ -3232,8 +3287,8 @@ pub async fn stop_mirror_stream(
     control_state: State<'_, ControlState>,
     device: String,
 ) -> Result<(), String> {
-    if let Some(token) = mirror_state.streams.lock().remove(&device) {
-        token.cancel();
+    if let Some(entry) = mirror_state.streams.lock().remove(&device) {
+        entry.token.cancel();
     }
     let socket = control_state.sockets.lock().remove(&device);
     if let Some(s) = socket {
@@ -3251,28 +3306,20 @@ pub async fn stop_mirror_stream(
 }
 
 /// Stop video stream, remove control socket, and kill the mirror server process.
+///
+/// Emits a `stream-released` event when done so any device-preview UI that
+/// was showing a "in use elsewhere" placeholder can attempt to reconnect.
 #[tauri::command]
 pub async fn stop_device_stream(
-    mirror_state: State<'_, MirrorState>,
-    scrcpy_state: State<'_, ScrcpyState>,
-    control_state: State<'_, ControlState>,
+    app: tauri::AppHandle,
+    // Unused — kept in signature for backwards compatibility; the shared
+    // cleanup helper resolves them from AppHandle.
+    _mirror_state: State<'_, MirrorState>,
+    _scrcpy_state: State<'_, ScrcpyState>,
+    _control_state: State<'_, ControlState>,
     device: String,
 ) -> Result<(), String> {
-    if let Some(token) = mirror_state.streams.lock().remove(&device) {
-        token.cancel();
-    }
-    let socket = control_state.sockets.lock().remove(&device);
-    if let Some(s) = socket {
-        let _ = create_command(&s.adb_path)
-            .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
-            .output().await;
-    }
-    let key = format!("__mirror__{}", device);
-    let child = scrcpy_state.processes.lock().remove(&key);
-    if let Some(mut c) = child {
-        let _ = c.kill().await;
-        let _ = c.wait().await;
-    }
+    cleanup_device_stream(&app, &device).await;
     Ok(())
 }
 
@@ -3402,7 +3449,7 @@ pub async fn open_device_window(
         return Ok(());
     }
 
-    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
+    let window = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
         .title(format!("Control — {}", master))
         .inner_size(540.0, 960.0)
         .min_inner_size(270.0, 480.0)
@@ -3410,6 +3457,51 @@ pub async fn open_device_window(
         .build()
         .map_err(|e| e.to_string())?;
 
+    // Clean up the mirror stream when the standalone window is closed —
+    // the webview JS environment is torn down before React can run its
+    // useEffect cleanup, so we must do this from the Rust side.
+    // Capture the raw device serial (label mangles it).
+    let cleanup_device = master.clone();
+    let cleanup_app = app.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::Destroyed = event {
+            let device = cleanup_device.clone();
+            let app = cleanup_app.clone();
+            tauri::async_runtime::spawn(async move {
+                cleanup_device_stream(&app, &device).await;
+            });
+        }
+    });
+
     Ok(())
+}
+
+/// Shared cleanup logic used both by the `stop_device_stream` command and by
+/// the standalone control-window close handler in `open_device_window`.
+///
+/// Cancels the mirror read loop, removes the control socket + adb forward,
+/// kills the scrcpy-server child, and emits `stream-released` so any
+/// preempted card preview can attempt to resume.
+async fn cleanup_device_stream(app: &tauri::AppHandle, device: &str) {
+    let mirror = app.state::<MirrorState>();
+    let scrcpy = app.state::<ScrcpyState>();
+    let control = app.state::<ControlState>();
+
+    if let Some(entry) = mirror.streams.lock().remove(device) {
+        entry.token.cancel();
+    }
+    let socket = control.sockets.lock().remove(device);
+    if let Some(s) = socket {
+        let _ = create_command(&s.adb_path)
+            .args(["-s", device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
+            .output().await;
+    }
+    let key = format!("__mirror__{}", device);
+    let child = scrcpy.processes.lock().remove(&key);
+    if let Some(mut c) = child {
+        let _ = c.kill().await;
+        let _ = c.wait().await;
+    }
+    let _ = app.emit("stream-released", device);
 }
 

@@ -1,33 +1,19 @@
 import React from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import DeviceStream from '../components/group/DeviceStream';
+import DeviceStream, { type StreamConfig } from '../components/group/DeviceStream';
 
-function getEffectiveConfig(device: string) {
+/**
+ * Build the effective `StreamConfig` for a given device by merging the global
+ * scrcpy config with any per-device overrides from localStorage. This is the
+ * "high-quality" path — the standalone control window mirrors the device at
+ * its full user-configured resolution/bitrate/fps.
+ */
+function getEffectiveConfig(device: string): StreamConfig {
   try {
     const global = JSON.parse(localStorage.getItem('scrcpy_config') ?? '{}');
     const perDevice = JSON.parse(localStorage.getItem('scrcpy_device_configs') ?? '{}');
-    return { ...global, ...(perDevice[device] ?? {}) };
-  } catch {
-    return {};
-  }
-}
-
-export default function DeviceControlWindow() {
-  const params = new URLSearchParams(window.location.search);
-  const master = params.get('master') ?? '';
-  const targets = params.get('targets')?.split(',').filter(Boolean) ?? [master];
-
-  const [streamSize, setStreamSize] = React.useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  const startedRef = React.useRef(false);
-
-  React.useEffect(() => {
-    if (!master || startedRef.current) return;
-    startedRef.current = true;
-
-    console.log('[DCW] starting for master:', master, 'targets:', targets);
-
-    const cfg = getEffectiveConfig(master);
-    const streamConfig = {
+    const cfg = { ...global, ...(perDevice[device] ?? {}) };
+    return {
       customPath: cfg.scrcpyPath ?? null,
       maxSize: cfg.res && cfg.res !== '0' ? parseInt(cfg.res, 10) || null : null,
       maxFps: cfg.fps ?? null,
@@ -39,39 +25,34 @@ export default function DeviceControlWindow() {
       hidKeyboard: cfg.hidKeyboard ?? null,
       hidMouse: cfg.hidMouse ?? null,
     };
-    console.log('[DCW] effective config for', master, streamConfig);
+  } catch {
+    return {};
+  }
+}
 
-    invoke<[number, number]>('get_stream_size', { device: master })
-      .then(([w, h]) => {
-        console.log('[DCW] get_stream_size returned:', w, h);
-        if (w > 0 && h > 0) {
-          console.log('[DCW] reusing existing stream, setting size');
-          setStreamSize({ w, h });
-        } else {
-          console.log('[DCW] no existing stream, calling start_mirror_stream');
-          invoke<[number, number]>('start_mirror_stream', { device: master, config: streamConfig })
-            .then(([sw, sh]) => {
-              console.log('[DCW] start_mirror_stream returned:', sw, sh);
-              setStreamSize({ w: sw, h: sh });
-            })
-            .catch(e => console.error('[DCW] start_mirror_stream error', e));
-        }
-      })
-      .catch(e => {
-        console.error('[DCW] get_stream_size error', e);
-        invoke<[number, number]>('start_mirror_stream', { device: master, config: streamConfig })
-          .then(([w, h]) => {
-            console.log('[DCW] fallback start_mirror_stream returned:', w, h);
-            setStreamSize({ w, h });
-          })
-          .catch(e2 => console.error('[DCW] fallback start_mirror_stream error', e2));
-      });
-  }, [master]);
+export default function DeviceControlWindow() {
+  const params = new URLSearchParams(window.location.search);
+  const master = params.get('master') ?? '';
+  const targets = params.get('targets')?.split(',').filter(Boolean) ?? [master];
+
+  const [streamSize, setStreamSize] = React.useState<{ w: number; h: number }>({ w: 0, h: 0 });
+
+  // Config is captured once when the window mounts — the standalone window
+  // isn't expected to change device configuration on the fly. Reopening the
+  // window is how users apply a new config here.
+  const streamConfig = React.useMemo(
+    () => (master ? getEffectiveConfig(master) : ({} as StreamConfig)),
+    [master],
+  );
 
   const handleListenerReady = React.useCallback(() => {
-    console.log('[DCW] onListenerReady fired, calling reset_device_video');
+    // Ask the encoder for a fresh keyframe now that the frontend is decoding.
     invoke('reset_device_video', { device: master }).catch(console.error);
   }, [master]);
+
+  const handleSizeReady = React.useCallback((w: number, h: number) => {
+    setStreamSize({ w, h });
+  }, []);
 
   if (!master) {
     return (
@@ -101,9 +82,9 @@ export default function DeviceControlWindow() {
         <DeviceStream
           device={master}
           broadcastTargets={targets}
-          width={streamSize.w}
-          height={streamSize.h}
+          config={streamConfig}
           interactive={true}
+          onSizeReady={handleSizeReady}
           onListenerReady={handleListenerReady}
         />
       </div>

@@ -1,10 +1,8 @@
 import React from 'react';
 import { Settings, RefreshCw, Wifi, Trash2, Monitor, Star } from 'lucide-react';
 import type { DeviceStatus } from '../../types/multiDevice';
-import { invoke } from '@tauri-apps/api/core';
 import { useI18n } from '../../i18n';
-import DeviceStream from '../group/DeviceStream';
-import { useMultiDeviceContext } from '../../contexts/MultiDeviceContext';
+import DeviceStream, { PREVIEW_CONFIG } from '../group/DeviceStream';
 
 interface DeviceCardProps {
   serial: string;
@@ -19,8 +17,6 @@ interface DeviceCardProps {
   onReconnect?: (serial: string) => void;
   onDisconnect?: (serial: string) => void;
 }
-
-interface StreamSize { w: number; h: number }
 
 function Tip({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -101,14 +97,13 @@ export default function DeviceCard({
   onReconnect,
   onDisconnect,
 }: DeviceCardProps) {
-  const { config } = useMultiDeviceContext();
   const { t } = useI18n();
   const cardRef = React.useRef<HTMLDivElement>(null);
   const [isVisible, setIsVisible] = React.useState(false);
-  const [streamSize, setStreamSize] = React.useState<StreamSize>({ w: 0, h: 0 });
   const [reconnectOpen, setReconnectOpen] = React.useState(false);
 
-  // Start/stop stream based on visibility and online status
+  // DeviceStream now owns the stream lifecycle (start/stop) internally;
+  // the card only needs to gate rendering on visibility + online status.
   React.useEffect(() => {
     const el = cardRef.current;
     if (!el) return;
@@ -119,33 +114,6 @@ export default function DeviceCard({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-
-  React.useEffect(() => {
-    if (!isVisible || status === 'offline') return;
-    let cancelled = false;
-    invoke<[number, number]>('start_mirror_stream', {
-        device: serial,
-        config: {
-          customPath: config?.scrcpyPath ?? null,
-          maxSize: config?.res && config.res !== '0' ? parseInt(config.res) || null : null,
-          maxFps: config?.fps ?? null,
-          bitrate: config?.bitrate ?? null,
-          rotation: config?.rotation && config.rotation !== '0' ? parseInt(config.rotation) || null : null,
-          stayAwake: config?.stayAwake ?? null,
-          keepActive: config?.keepActive ?? null,
-          turnOffScreen: config?.turnOff ?? null,
-          hidKeyboard: config?.hidKeyboard ?? null,
-          hidMouse: config?.hidMouse ?? null,
-        },
-      })
-      .then(([w, h]) => { if (!cancelled) setStreamSize({ w, h }); })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      invoke('stop_device_stream', { device: serial }).catch(() => {});
-      setStreamSize({ w: 0, h: 0 });
-    };
-  }, [isVisible, serial, status]);
 
   const targets = broadcastTargets ?? [serial];
 
@@ -174,8 +142,7 @@ export default function DeviceCard({
           <DeviceStream
             device={serial}
             broadcastTargets={targets}
-            width={streamSize.w}
-            height={streamSize.h}
+            config={PREVIEW_CONFIG}
             interactive={false}
           />
         ) : (

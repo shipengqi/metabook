@@ -22,8 +22,20 @@ pub struct ScriptState {
     pub runs: Mutex<HashMap<String, CancellationToken>>,
 }
 
+/// Per-device stream registration.
+///
+/// - `token` cancels the read/decode loop.
+/// - `notify_preempted` is a one-shot callback the new stream fires just
+///   before it takes over, so the old consumer (e.g. a card preview) knows
+///   it lost the stream and can render a "in use elsewhere" placeholder.
+///   Type-erased so this crate root doesn't need to know about `FramePayload`.
+pub struct MirrorStreamEntry {
+    pub token: CancellationToken,
+    pub notify_preempted: Option<Box<dyn FnOnce() + Send + 'static>>,
+}
+
 pub struct MirrorState {
-    pub streams: Mutex<HashMap<String, CancellationToken>>,
+    pub streams: Mutex<HashMap<String, MirrorStreamEntry>>,
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
