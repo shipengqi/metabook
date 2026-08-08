@@ -506,12 +506,17 @@ export function useScrcpy() {
 
     const clearLogs = () => setLogs([]);
 
-    // Auto-poll device list every 15 s so USB plug/unplug is reflected without manual refresh.
-    // (Was 5 s — reduced to lower `adb devices` subprocess overhead. Phase 3 will replace this
-    // with event-driven `adb track-devices`.)
+    // Push-driven device list refresh (§3.2). Rust runs a background task
+    // that subscribes to `adb host:track-devices` and emits an event on
+    // every change (plug / unplug / auth / offline). We just react to it
+    // by re-invoking get_devices — no more 15s polling.
     useEffect(() => {
-        const id = setInterval(() => refreshDevices(undefined, true), 15000);
-        return () => clearInterval(id);
+        let mounted = true;
+        let unlisten: (() => void) | null = null;
+        listen('device-list-changed', () => {
+            if (mounted) refreshDevices(undefined, true);
+        }).then(fn => { unlisten = fn; if (!mounted) fn(); });
+        return () => { mounted = false; unlisten?.(); };
     }, [config.scrcpyPath]);
 
     return {

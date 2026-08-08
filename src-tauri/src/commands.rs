@@ -264,6 +264,86 @@ pub async fn check_scrcpy(custom_path: Option<String>) -> serde_json::Value {
     }
 }
 
+/// Spawn a long-running task that subscribes to `adb host:track-devices`.
+///
+/// Whenever adb reports a device list change (plug / unplug / auth / offline),
+/// emits a `device-list-changed` event. The frontend re-invokes `get_devices`
+/// on each event, so this task doesn't need to parse the ADB payload itself
+/// — it only reads the framed messages to know that "something happened".
+///
+/// Runs in the background for the app's lifetime. Reconnects with a 2s
+/// backoff if the ADB server is down or the socket drops.
+///
+/// Respects `ANDROID_ADB_SERVER_PORT` (matches `adb` CLI behaviour).
+pub fn spawn_adb_device_tracker(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let port: u16 = std::env::var("ANDROID_ADB_SERVER_PORT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(5037);
+
+        loop {
+            // Connect to adb server
+            let stream = TcpStream::connect(("127.0.0.1", port)).await;
+            let mut stream = match stream {
+                Ok(s) => s,
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+            };
+
+            // Send: [4-hex-length]"host:track-devices"
+            const REQ: &str = "host:track-devices";
+            let hdr = format!("{:04x}{}", REQ.len(), REQ);
+            if stream.write_all(hdr.as_bytes()).await.is_err() {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+
+            // Read 4-byte status (OKAY / FAIL)
+            let mut status = [0u8; 4];
+            if stream.read_exact(&mut status).await.is_err() {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+            if &status != b"OKAY" {
+                // Server rejected the request; wait and retry.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+
+            // Now read framed payloads: [4-hex-length][payload].
+            // We don't care about the payload — just its arrival tells us
+            // the device list may have changed.
+            loop {
+                let mut len_buf = [0u8; 4];
+                if stream.read_exact(&mut len_buf).await.is_err() {
+                    break; // connection dropped → reconnect
+                }
+                let len = match std::str::from_utf8(&len_buf)
+                    .ok()
+                    .and_then(|s| u32::from_str_radix(s, 16).ok())
+                {
+                    Some(n) => n as usize,
+                    None => break, // malformed length → reconnect
+                };
+                // Drain and discard the payload
+                let mut payload = vec![0u8; len];
+                if len > 0 && stream.read_exact(&mut payload).await.is_err() {
+                    break;
+                }
+                let _ = app.emit("device-list-changed", ());
+            }
+
+            // Fell out of read loop → reconnect after brief backoff
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+}
+
 #[tauri::command]
 pub async fn get_devices(custom_path: Option<String>) -> serde_json::Value {
     let adb_path = get_binary_path("adb", custom_path);

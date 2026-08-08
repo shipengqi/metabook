@@ -112,6 +112,9 @@ pub fn run() {
             if let Ok(resource_dir) = app.path().resource_dir() {
                 commands::init_resource_dir(resource_dir);
             }
+            // Subscribe to adb device change events (§3.2) — replaces
+            // the frontend's 15s polling loop with push notifications.
+            commands::spawn_adb_device_tracker(app.handle().clone());
             // Show splashscreen instantly
             if let Some(splash_window) = app.get_webview_window("splashscreen") {
                 splash_window.show().unwrap();
