@@ -51,12 +51,14 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
   }, []);
 
   const handleEnterGroupControl = React.useCallback(() => {
-    const selected = [...selectedDevices];
-    if (selected.length === 0 && !masterDevice) return;
-    const master = masterDevice ?? (selected.find(d => onlineDevices.includes(d)) ?? selected[0]);
-    const targets = selected.length > 0 ? selected : [master];
-    invoke('open_device_window', { master, targets }).catch(console.error);
-  }, [selectedDevices, masterDevice, onlineDevices]);
+    // Guards mirror the toolbar's disabled logic — should be unreachable when
+    // the button is properly disabled, but we keep them as a hard backstop.
+    if (!masterDevice) return;
+    const targets = [...selectedDevices];
+    if (targets.length === 0) return;
+    if (!targets.includes(masterDevice)) return;
+    invoke('open_device_window', { master: masterDevice, targets }).catch(console.error);
+  }, [selectedDevices, masterDevice]);
 
   const handleKillAdb = async () => {
     await invoke('kill_adb', { customPath: scrcpy.config.scrcpyPath }).catch(console.error);
@@ -82,6 +84,7 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
       <MultiToolbar
         selectedCount={selectedDevices.size}
         selectedDevices={selectedDevices}
+        masterDevice={masterDevice}
         runningDevices={runningDevices}
         onBatchPushFile={batchPushFile}
         onBatchInstallApk={batchInstallApk}

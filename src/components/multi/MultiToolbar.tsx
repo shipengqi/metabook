@@ -8,6 +8,7 @@ interface MultiToolbarProps {
   selectedCount: number;
   selectedDevices: Set<string>;
   runningDevices: string[];
+  masterDevice: string | null;
   onBatchPushFile: (devices: string[], filePath: string) => Promise<any>;
   onBatchInstallApk: (devices: string[], filePath: string) => Promise<any>;
   onBatchAdbCommand: (devices: string[], cmd: string) => Promise<any>;
@@ -23,6 +24,7 @@ type OpStatus = { state: 'idle' } | { state: 'loading'; label: string } | { stat
 export default function MultiToolbar({
   selectedCount,
   selectedDevices,
+  masterDevice,
   onBatchPushFile,
   onBatchInstallApk,
   onBatchAdbCommand,
@@ -102,13 +104,24 @@ export default function MultiToolbar({
         onAction={onKillAdb}
       />
 
-      <ToolbarButton
-        icon={<Zap size={12} />}
-        label="群控"
-        disabled={selectedCount < 1 || !apiKeyValid}
-        onClick={onEnterGroupControl}
-        variant="primary"
-      />
+      {(() => {
+        const groupDisabledReason =
+          !apiKeyValid ? 'API Key 未配置或无效'
+          : selectedCount < 1 ? '请先选择至少一台设备'
+          : !masterDevice ? '请先点击设备卡片上的 ⭐ 指定一台 Master 设备'
+          : !selectedDevices.has(masterDevice) ? 'Master 设备必须在已选中的设备中'
+          : '';
+        return (
+          <ToolbarButton
+            icon={<Zap size={12} />}
+            label="群控"
+            disabled={!!groupDisabledReason}
+            title={groupDisabledReason || '进入群控模式'}
+            onClick={onEnterGroupControl}
+            variant="primary"
+          />
+        );
+      })()}
 
       <div className="w-px h-5 bg-zinc-700 mx-1" />
 
@@ -202,6 +215,7 @@ function ToolbarButton({
   onClick,
   variant = 'default',
   active,
+  title,
 }: {
   icon: React.ReactNode;
   label: string;
@@ -209,6 +223,7 @@ function ToolbarButton({
   onClick: () => void;
   variant?: 'default' | 'green' | 'red' | 'primary';
   active?: boolean;
+  title?: string;
 }) {
   const base = 'flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-all border cursor-pointer disabled:cursor-not-allowed';
   const colors =
@@ -218,10 +233,16 @@ function ToolbarButton({
     active ? 'border-primary text-primary bg-primary/20' :
     'border-zinc-700 text-zinc-400 hover:bg-zinc-700/50 hover:text-zinc-200 disabled:text-zinc-600 disabled:cursor-not-allowed';
 
-  return (
-    <button className={`${base} ${colors}`} disabled={disabled} onClick={onClick}>
+  // When disabled, browsers suppress `title` tooltips on the <button>. Wrap in
+  // a <span> that carries the title so the reason shows on hover either way.
+  const btn = (
+    <button className={`${base} ${colors}`} disabled={disabled} onClick={onClick} title={disabled ? undefined : title}>
       {icon}
       {label}
     </button>
   );
+  if (disabled && title) {
+    return <span title={title} className="inline-flex">{btn}</span>;
+  }
+  return btn;
 }
