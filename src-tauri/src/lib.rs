@@ -37,6 +37,12 @@ pub struct MirrorStreamEntry {
 pub struct MirrorState {
     pub streams: Mutex<HashMap<String, MirrorStreamEntry>>,
 }
+
+/// Shared Rhai engine — built once at startup, reused for every script run.
+/// See commands::build_rhai_engine + commands::RunContext (§2.3).
+pub struct RhaiEngineState {
+    pub engine: Arc<rhai::Engine>,
+}
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Fix for white screen on Linux (Wayland/NVIDIA)
@@ -96,6 +102,11 @@ pub fn run() {
             });
             app.manage(MirrorState {
                 streams: Mutex::new(HashMap::new()),
+            });
+            // Build the Rhai engine ONCE at startup (§2.3) — every script
+            // run reuses this Arc<Engine>, no re-registration per run.
+            app.manage(RhaiEngineState {
+                engine: Arc::new(commands::build_rhai_engine()),
             });
             // Cache resource dir so get_binary_path() can find bundled binaries
             if let Ok(resource_dir) = app.path().resource_dir() {

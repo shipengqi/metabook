@@ -28,6 +28,65 @@ fn binary_cache() -> &'static parking_lot::Mutex<std::collections::HashMap<Strin
     BINARY_PATH_CACHE.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
 }
 
+// ─── Rhai per-run context (§2.3) ──────────────────────────────────────────────
+//
+// The Rhai engine is now built once at startup and shared as Arc<Engine>.
+// Every register_fn closure and every engine hook needs to access the
+// current script run's device/scripts_dir/cancel/etc., but they can't
+// capture these values (the engine is shared across all runs).
+//
+// Solution: a thread-local pointer to the current RunContext. Before
+// entering `engine.eval(...)` we set the thread-local; on exit we clear it.
+// Any Rhai binding invoked during that eval reads via `with_run_ctx(...)`.
+//
+// This works because `spawn_blocking` gives us a dedicated thread for the
+// duration of one script run — the thread-local is never observed by
+// concurrent runs.
+
+pub struct RunContext {
+    pub app: tauri::AppHandle,
+    pub device: String,
+    pub scripts_dir: String,
+    pub run_id: String,
+    pub cancel: tokio_util::sync::CancellationToken,
+}
+
+thread_local! {
+    static RUN_CTX: std::cell::RefCell<Option<Arc<RunContext>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Guard that sets the thread-local RunContext on construction and clears
+/// it on drop. Handles panics correctly — even if the Rhai eval panics or
+/// unwinds, the drop clears the pointer so the next task on this pooled
+/// blocking thread sees a clean slate.
+pub struct RunCtxGuard;
+
+impl RunCtxGuard {
+    pub fn enter(ctx: Arc<RunContext>) -> Self {
+        RUN_CTX.with(|c| *c.borrow_mut() = Some(ctx));
+        Self
+    }
+}
+
+impl Drop for RunCtxGuard {
+    fn drop(&mut self) {
+        RUN_CTX.with(|c| *c.borrow_mut() = None);
+    }
+}
+
+/// Access the current run's context. Panics if called outside of a Rhai
+/// script eval — that would be a programmer error (nothing else calls
+/// these bindings).
+fn with_run_ctx<R>(f: impl FnOnce(&RunContext) -> R) -> R {
+    RUN_CTX.with(|c| {
+        let borrowed = c.borrow();
+        let ctx = borrowed.as_ref().expect(
+            "RunContext accessed outside of a Rhai script run — this is a bug"
+        );
+        f(ctx.as_ref())
+    })
+}
+
 pub fn init_resource_dir(path: PathBuf) {
     // Tauri on Windows returns a \\?\ extended-length prefix via Rust's path
     // canonicalization. POSIX-style C programs (scrcpy) call stat() via MSVC
@@ -1482,6 +1541,32 @@ fn is_control_alive(state: &tauri::State<'_, ControlState>, device: &str) -> boo
     state.sockets.lock().contains_key(device)
 }
 
+/// Ensure the control socket for `device` is alive, starting a headless
+/// scrcpy-server if not. Called from every Rhai binding that sends HID
+/// events (tap/swipe/press/type_text/…) — extracted from what used to be
+/// a 10-line preamble copied into 16 different closures (§2.4).
+///
+/// Idempotent: if a control socket already exists, this is a cheap
+/// `HashMap::contains_key` check with no side effects.
+async fn ensure_control_alive_with_app(
+    app: &tauri::AppHandle,
+    device: &str,
+) -> Result<(), String> {
+    let ctrl = app.state::<ControlState>();
+    let scrcpy = app.state::<ScrcpyState>();
+    if is_control_alive(&ctrl, device) {
+        return Ok(());
+    }
+    let adb = get_binary_path("adb", None);
+    let key = format!("__headless__{}", device);
+    let old = scrcpy.processes.lock().remove(&key);
+    if let Some(mut c) = old {
+        let _ = c.kill().await;
+        let _ = c.wait().await;
+    }
+    start_server_and_connect(&ctrl, &scrcpy, device, &adb, true).await
+}
+
 async fn send_hid_tap(
     state: &tauri::State<'_, ControlState>,
     device: &str,
@@ -1873,99 +1958,83 @@ fn resolve_coord(scripts_dir: &str, app: &tauri::AppHandle, device: &str, key: &
     Ok(((w * rx) as i64, (h * ry) as i64))
 }
 
-fn build_rhai_engine(
-    app: tauri::AppHandle,
-    device: String,
-    scripts_dir: String,
-    run_id: String,
-    cancel: tokio_util::sync::CancellationToken,
-) -> rhai::Engine {
+/// Build the Rhai engine. Called ONCE at app startup — the resulting
+/// engine is registered as a shared `Arc<Engine>` via `RhaiEngineState`
+/// and reused for every script run.
+///
+/// All bindings and hooks read per-run state (device, cancel, run_id, …)
+/// from the thread-local RunContext, so the engine itself carries none.
+pub fn build_rhai_engine() -> rhai::Engine {
     use rhai::{Engine, Dynamic};
     use tokio::runtime::Handle;
 
     let mut engine = Engine::new();
 
-    // Cancellation check on every Rhai op (≈every instruction)
-    {
-        let cancel_chk = cancel.clone();
-        engine.on_progress(move |_ops| {
-            if cancel_chk.is_cancelled() {
+    // Cancellation + logging hooks read per-run state from the thread-local
+    // RunContext (see §2.3). They no longer capture app/run_id/cancel,
+    // which lets us share this Engine across all script runs.
+
+    // Cancellation check on every Rhai op (≈every instruction).
+    engine.on_progress(|_ops| {
+        with_run_ctx(|ctx| {
+            if ctx.cancel.is_cancelled() {
                 Some(Dynamic::from("脚本已停止"))
             } else {
                 None
             }
-        });
-    }
+        })
+    });
 
     // print / debug → script-log event
-    {
-        let app_log = app.clone();
-        let id_log = run_id.clone();
-        engine.on_print(move |msg| {
-            let _ = app_log.emit("script-log", serde_json::json!({
-                "id": id_log, "line": msg, "stream": "stdout"
+    engine.on_print(|msg| {
+        with_run_ctx(|ctx| {
+            let _ = ctx.app.emit("script-log", serde_json::json!({
+                "id": ctx.run_id, "line": msg, "stream": "stdout"
             }));
         });
-    }
-    {
-        let app_log = app.clone();
-        let id_log = run_id.clone();
-        engine.on_debug(move |msg, _, _| {
-            let _ = app_log.emit("script-log", serde_json::json!({
-                "id": id_log, "line": msg, "stream": "stdout"
+    });
+    engine.on_debug(|msg, _, _| {
+        with_run_ctx(|ctx| {
+            let _ = ctx.app.emit("script-log", serde_json::json!({
+                "id": ctx.run_id, "line": msg, "stream": "stdout"
             }));
         });
-    }
+    });
 
     // ── device_serial() ──────────────────────────────────────────────────────
-    {
-        let d = device.clone();
-        engine.register_fn("device_serial", move || -> String { d.clone() });
-    }
+    engine.register_fn("device_serial", || -> String {
+        with_run_ctx(|ctx| ctx.device.clone())
+    });
 
     // ── scripts_dir() ─────────────────────────────────────────────────────────
-    {
-        let sd = scripts_dir.clone();
-        engine.register_fn("scripts_dir", move || -> String { sd.clone() });
-    }
+    engine.register_fn("scripts_dir", || -> String {
+        with_run_ctx(|ctx| ctx.scripts_dir.clone())
+    });
 
     // ── sleep(seconds: float) ─────────────────────────────────────────────────
-    {
-        let cancel_sleep = cancel.clone();
-        engine.register_fn("sleep", move |secs: f64| -> Result<(), Box<rhai::EvalAltResult>> {
-            let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs.max(0.0));
-            let interval = std::time::Duration::from_millis(100);
-            while std::time::Instant::now() < end {
-                if cancel_sleep.is_cancelled() {
-                    return Err("脚本已停止".into());
-                }
-                let remaining = end.saturating_duration_since(std::time::Instant::now());
-                std::thread::sleep(interval.min(remaining));
+    engine.register_fn("sleep", |secs: f64| -> Result<(), Box<rhai::EvalAltResult>> {
+        let cancel = with_run_ctx(|ctx| ctx.cancel.clone());
+        let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs.max(0.0));
+        let interval = std::time::Duration::from_millis(100);
+        while std::time::Instant::now() < end {
+            if cancel.is_cancelled() {
+                return Err("脚本已停止".into());
             }
-            Ok(())
-        });
-    }
+            let remaining = end.saturating_duration_since(std::time::Instant::now());
+            std::thread::sleep(interval.min(remaining));
+        }
+        Ok(())
+    });
 
     // ── rand_float() -> float  [0.0, 1.0) ────────────────────────────────────
     engine.register_fn("rand_float", rand_f64);
 
     // ── tap(x, y) ─────────────────────────────────────────────────────────────
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("tap", move |x: i64, y: i64| -> Result<(), Box<rhai::EvalAltResult>> {
-            let app = app2.clone(); let device = dev2.clone();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 send_hid_tap(&state, &device, x as i32, y as i32).await
             }).map_err(|e| e.into())
@@ -1974,25 +2043,14 @@ fn build_rhai_engine(
 
     // ── tap([x, y]) — accepts coord() array ───────────────────────────────────
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("tap", move |arr: rhai::Array| -> Result<(), Box<rhai::EvalAltResult>> {
             let x = arr.get(0).and_then(|v| v.as_int().ok()).ok_or("tap: array must be [x, y]")
                 .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let y = arr.get(1).and_then(|v| v.as_int().ok()).ok_or("tap: array must be [x, y]")
                 .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-            let app = app2.clone(); let device = dev2.clone();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 send_hid_tap(&state, &device, x as i32, y as i32).await
             }).map_err(|e| e.into())
@@ -2001,21 +2059,10 @@ fn build_rhai_engine(
 
     // ── human_tap(x, y) ───────────────────────────────────────────────────────
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("human_tap", move |x: i64, y: i64| -> Result<(), Box<rhai::EvalAltResult>> {
-            let app = app2.clone(); let device = dev2.clone();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 let jx = (rand_f64() * 6.0 - 3.0) as i32;
                 let jy = (rand_f64() * 6.0 - 3.0) as i32;
@@ -2026,25 +2073,14 @@ fn build_rhai_engine(
 
     // ── human_tap([x, y]) ─────────────────────────────────────────────────────
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("human_tap", move |arr: rhai::Array| -> Result<(), Box<rhai::EvalAltResult>> {
             let x = arr.get(0).and_then(|v| v.as_int().ok()).ok_or("human_tap: array must be [x, y]")
                 .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let y = arr.get(1).and_then(|v| v.as_int().ok()).ok_or("human_tap: array must be [x, y]")
                 .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-            let app = app2.clone(); let device = dev2.clone();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 let jx = (rand_f64() * 6.0 - 3.0) as i32;
                 let jy = (rand_f64() * 6.0 - 3.0) as i32;
@@ -2055,22 +2091,11 @@ fn build_rhai_engine(
 
     // ── tap(coord_key: string) ────────────────────────────────────────────────
     {
-        let app2 = app.clone(); let dev2 = device.clone(); let sd2 = scripts_dir.clone();
         engine.register_fn("tap", move |key: &str| -> Result<(), Box<rhai::EvalAltResult>> {
-            let app = app2.clone(); let device = dev2.clone(); let sd = sd2.clone();
+            let (app, device, sd) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone(), ctx.scripts_dir.clone()));
             let (x, y) = resolve_coord(&sd, &app, &device, key).map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 send_hid_tap(&state, &device, x as i32, y as i32).await
             }).map_err(|e| e.into())
@@ -2078,52 +2103,28 @@ fn build_rhai_engine(
     }
 
     // ── coord(key) -> array [x, y] ────────────────────────────────────────────
-    {
-        let app2 = app.clone(); let dev2 = device.clone(); let sd2 = scripts_dir.clone();
-        engine.register_fn("coord", move |key: &str| -> Result<rhai::Array, Box<rhai::EvalAltResult>> {
-            let (x, y) = resolve_coord(&sd2, &app2, &dev2, key).map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-            Ok(vec![Dynamic::from(x), Dynamic::from(y)])
-        });
-    }
+    engine.register_fn("coord", |key: &str| -> Result<rhai::Array, Box<rhai::EvalAltResult>> {
+        let (x, y) = with_run_ctx(|ctx| resolve_coord(&ctx.scripts_dir, &ctx.app, &ctx.device, key))
+            .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
+        Ok(vec![Dynamic::from(x), Dynamic::from(y)])
+    });
 
     // ── swipe(x1, y1, x2, y2) / swipe(x1, y1, x2, y2, ms) ───────────────────
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("swipe", move |x1: i64, y1: i64, x2: i64, y2: i64| -> Result<(), Box<rhai::EvalAltResult>> {
-            let app = app2.clone(); let device = dev2.clone();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300).await
             }).map_err(|e| e.into())
         });
     }
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("swipe", move |x1: i64, y1: i64, x2: i64, y2: i64, ms: i64| -> Result<(), Box<rhai::EvalAltResult>> {
-            let app = app2.clone(); let device = dev2.clone();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, ms as u32).await
             }).map_err(|e| e.into())
@@ -2132,46 +2133,24 @@ fn build_rhai_engine(
 
     // ── swipe(from_key, to_key) / swipe(from_key, to_key, ms) ────────────────
     {
-        let app2 = app.clone(); let dev2 = device.clone(); let sd2 = scripts_dir.clone();
         engine.register_fn("swipe", move |from_key: &str, to_key: &str| -> Result<(), Box<rhai::EvalAltResult>> {
-            let app = app2.clone(); let device = dev2.clone(); let sd = sd2.clone();
+            let (app, device, sd) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone(), ctx.scripts_dir.clone()));
             let (x1, y1) = resolve_coord(&sd, &app, &device, from_key).map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let (x2, y2) = resolve_coord(&sd, &app, &device, to_key).map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300).await
             }).map_err(|e| e.into())
         });
     }
     {
-        let app2 = app.clone(); let dev2 = device.clone(); let sd2 = scripts_dir.clone();
         engine.register_fn("swipe", move |from_key: &str, to_key: &str, ms: i64| -> Result<(), Box<rhai::EvalAltResult>> {
-            let app = app2.clone(); let device = dev2.clone(); let sd = sd2.clone();
+            let (app, device, sd) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone(), ctx.scripts_dir.clone()));
             let (x1, y1) = resolve_coord(&sd, &app, &device, from_key).map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let (x2, y2) = resolve_coord(&sd, &app, &device, to_key).map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, ms as u32).await
             }).map_err(|e| e.into())
@@ -2180,50 +2159,28 @@ fn build_rhai_engine(
 
     // ── swipe([x1,y1], [x2,y2]) / swipe([x1,y1], [x2,y2], ms) — coord() arrays ─
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("swipe", move |a1: rhai::Array, a2: rhai::Array| -> Result<(), Box<rhai::EvalAltResult>> {
             let x1 = a1.get(0).and_then(|v| v.as_int().ok()).ok_or("swipe: from must be [x, y]").map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let y1 = a1.get(1).and_then(|v| v.as_int().ok()).ok_or("swipe: from must be [x, y]").map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let x2 = a2.get(0).and_then(|v| v.as_int().ok()).ok_or("swipe: to must be [x, y]").map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let y2 = a2.get(1).and_then(|v| v.as_int().ok()).ok_or("swipe: to must be [x, y]").map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-            let app = app2.clone(); let device = dev2.clone();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300).await
             }).map_err(|e| e.into())
         });
     }
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("swipe", move |a1: rhai::Array, a2: rhai::Array, ms: i64| -> Result<(), Box<rhai::EvalAltResult>> {
             let x1 = a1.get(0).and_then(|v| v.as_int().ok()).ok_or("swipe: from must be [x, y]").map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let y1 = a1.get(1).and_then(|v| v.as_int().ok()).ok_or("swipe: from must be [x, y]").map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let x2 = a2.get(0).and_then(|v| v.as_int().ok()).ok_or("swipe: to must be [x, y]").map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let y2 = a2.get(1).and_then(|v| v.as_int().ok()).ok_or("swipe: to must be [x, y]").map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-            let app = app2.clone(); let device = dev2.clone();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, ms as u32).await
             }).map_err(|e| e.into())
@@ -2232,52 +2189,30 @@ fn build_rhai_engine(
 
     // ── scroll helpers ────────────────────────────────────────────────────────
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("scroll_down", move |dist: i64| -> Result<(), Box<rhai::EvalAltResult>> {
-            let app = app2.clone(); let device = dev2.clone();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
             let (cx, cy) = {
                 let state = app.state::<ControlState>();
                 let sockets = state.sockets.lock();
                 sockets.get(&device).map(|s| (s.width as i32 / 2, s.height as i32 / 2)).unwrap_or((540, 1200))
             };
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, cx, cy, cx, cy - dist as i32, 400).await
             }).map_err(|e| e.into())
         });
     }
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("scroll_up", move |dist: i64| -> Result<(), Box<rhai::EvalAltResult>> {
-            let app = app2.clone(); let device = dev2.clone();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
             let (cx, cy) = {
                 let state = app.state::<ControlState>();
                 let sockets = state.sockets.lock();
                 sockets.get(&device).map(|s| (s.width as i32 / 2, s.height as i32 / 2)).unwrap_or((540, 1200))
             };
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 send_hid_swipe(&state, &device, cx, cy, cx, cy + dist as i32, 400).await
             }).map_err(|e| e.into())
@@ -2286,21 +2221,10 @@ fn build_rhai_engine(
 
     // ── type_text(s) ──────────────────────────────────────────────────────────
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("type_text", move |text: String| -> Result<(), Box<rhai::EvalAltResult>> {
-            let app = app2.clone(); let device = dev2.clone();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let is_ascii = text.is_ascii();
                 let state = app.state::<ControlState>();
                 if is_ascii {
@@ -2331,21 +2255,10 @@ fn build_rhai_engine(
 
     // ── clear_and_type(s) ─────────────────────────────────────────────────────
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("clear_and_type", move |text: String| -> Result<(), Box<rhai::EvalAltResult>> {
-            let app = app2.clone(); let device = dev2.clone();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 // Ctrl+A
                 use crate::scrcpy::constant::HID_ID_KEYBOARD;
@@ -2398,21 +2311,10 @@ fn build_rhai_engine(
 
     // ── press(key) ────────────────────────────────────────────────────────────
     {
-        let app2 = app.clone(); let dev2 = device.clone();
         engine.register_fn("press", move |key: &str| -> Result<(), Box<rhai::EvalAltResult>> {
-            let app = app2.clone(); let device = dev2.clone(); let key = key.to_string();
+            let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone())); let key = key.to_string();
             Handle::current().block_on(async move {
-                {
-                    let ctrl = app.state::<ControlState>();
-                    let scrcpy = app.state::<ScrcpyState>();
-                    let adb = get_binary_path("adb", None);
-                    if !is_control_alive(&ctrl, &device) {
-                        let key = format!("__headless__{}", device);
-                        let old = scrcpy.processes.lock().remove(&key);
-                        if let Some(mut c) = old { let _ = c.kill().await; let _ = c.wait().await; }
-                        start_server_and_connect(&ctrl, &scrcpy, &device, &adb, true).await?;
-                    }
-                }
+                ensure_control_alive_with_app(&app, &device).await?;
                 let state = app.state::<ControlState>();
                 send_key(state, device, key).await
             }).map_err(|e| e.into())
@@ -2420,43 +2322,37 @@ fn build_rhai_engine(
     }
 
     // ── start_app(package) ────────────────────────────────────────────────────
-    {
-        let app2 = app.clone(); let dev2 = device.clone();
-        engine.register_fn("start_app", move |package: &str| -> Result<(), Box<rhai::EvalAltResult>> {
-            let adb_path = get_binary_path("adb", None);
-            let cmd = format!("monkey -p {} -c android.intent.category.LAUNCHER 1", package);
-            std::process::Command::new(&adb_path)
-                .args(["-s", &dev2, "shell", &cmd])
-                .output()
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
-            let _ = app2; // keep alive
-            Ok(())
-        });
-    }
+    engine.register_fn("start_app", |package: &str| -> Result<(), Box<rhai::EvalAltResult>> {
+        let device = with_run_ctx(|ctx| ctx.device.clone());
+        let adb_path = get_binary_path("adb", None);
+        let cmd = format!("monkey -p {} -c android.intent.category.LAUNCHER 1", package);
+        std::process::Command::new(&adb_path)
+            .args(["-s", &device, "shell", &cmd])
+            .output()
+            .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+        Ok(())
+    });
 
     // ── shell(cmd) -> string ──────────────────────────────────────────────────
-    {
-        let dev2 = device.clone();
-        engine.register_fn("shell", move |cmd: &str| -> Result<String, Box<rhai::EvalAltResult>> {
-            let adb_path = get_binary_path("adb", None);
-            let out = std::process::Command::new(&adb_path)
-                .args(["-s", &dev2, "shell", cmd])
-                .output()
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-        });
-    }
+    engine.register_fn("shell", |cmd: &str| -> Result<String, Box<rhai::EvalAltResult>> {
+        let device = with_run_ctx(|ctx| ctx.device.clone());
+        let adb_path = get_binary_path("adb", None);
+        let out = std::process::Command::new(&adb_path)
+            .args(["-s", &device, "shell", cmd])
+            .output()
+            .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    });
 
     // ── screen_size() -> array [w, h] ─────────────────────────────────────────
-    {
-        let app2 = app.clone(); let dev2 = device.clone();
-        engine.register_fn("screen_size", move || -> rhai::Array {
-            let state = app2.state::<ControlState>();
+    engine.register_fn("screen_size", || -> rhai::Array {
+        with_run_ctx(|ctx| {
+            let state = ctx.app.state::<ControlState>();
             let sockets = state.sockets.lock();
-            let (w, h) = sockets.get(&dev2).map(|s| (s.width as i64, s.height as i64)).unwrap_or((1080, 2400));
+            let (w, h) = sockets.get(&ctx.device).map(|s| (s.width as i64, s.height as i64)).unwrap_or((1080, 2400));
             vec![Dynamic::from(w), Dynamic::from(h)]
-        });
-    }
+        })
+    });
 
     // ── load_json(path) -> Map ────────────────────────────────────────────────
     engine.register_fn("load_json", |path: &str| -> Result<rhai::Dynamic, Box<rhai::EvalAltResult>> {
@@ -2468,100 +2364,95 @@ fn build_rhai_engine(
     });
 
     // ── screenshot_save(label) ────────────────────────────────────────────────
-    {
-        let app2 = app.clone(); let dev2 = device.clone(); let sd2 = scripts_dir.clone();
-        engine.register_fn("screenshot_save", move |label: &str| -> Result<String, Box<rhai::EvalAltResult>> {
-            let bytes = Handle::current().block_on(screencap_device(dev2.clone(), None))
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-            let dir = std::path::Path::new(&sd2).join("screenshots");
-            std::fs::create_dir_all(&dir).map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
-            let filename = format!("{}_{}.png", label, chrono::Local::now().format("%Y%m%d_%H%M%S%3f"));
-            let path = dir.join(&filename);
-            std::fs::write(&path, &bytes).map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
-            let _ = app2;
-            Ok(path.to_string_lossy().to_string())
-        });
-    }
+    engine.register_fn("screenshot_save", |label: &str| -> Result<String, Box<rhai::EvalAltResult>> {
+        let (device, sd) = with_run_ctx(|ctx| (ctx.device.clone(), ctx.scripts_dir.clone()));
+        let bytes = Handle::current().block_on(screencap_device(device, None))
+            .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
+        let dir = std::path::Path::new(&sd).join("screenshots");
+        std::fs::create_dir_all(&dir).map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+        let filename = format!("{}_{}.png", label, chrono::Local::now().format("%Y%m%d_%H%M%S%3f"));
+        let path = dir.join(&filename);
+        std::fs::write(&path, &bytes).map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+        Ok(path.to_string_lossy().to_string())
+    });
 
     // ── capture_burst(label, task_name) ──────────────────────────────────────
     // Takes `count` screenshots (default 3) with random 100-250ms intervals,
     // saves as JPEG locally, and asynchronously uploads each frame to OSS.
     // Signature: capture_burst(label, task_name)
     // Matches Python: dev.capture_burst(label=label, oss=oss, task_name=task_name)
-    {
-        let app2 = app.clone(); let dev2 = device.clone(); let sd2 = scripts_dir.clone();
-        engine.register_fn("capture_burst", move |label: &str, task_name: &str| -> Result<rhai::Array, Box<rhai::EvalAltResult>> {
-            const COUNT: usize = 3;
-            const JPEG_QUALITY: u8 = 50;
-            const MAX_WIDTH: u32 = 480;
+    engine.register_fn("capture_burst", |label: &str, task_name: &str| -> Result<rhai::Array, Box<rhai::EvalAltResult>> {
+        const COUNT: usize = 3;
+        const JPEG_QUALITY: u8 = 50;
+        const MAX_WIDTH: u32 = 480;
 
-            let dir = std::path::Path::new(&sd2).join("screenshots");
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+        let (app, device, sd) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone(), ctx.scripts_dir.clone()));
 
-            let safe_serial = dev2.replace(':', "_").replace('.', "_");
-            let ts = chrono::Local::now().format("%Y%m%d_%H%M%S%3f").to_string();
-            let safe_label = if label.is_empty() {
-                String::new()
-            } else {
-                format!("_{}", &label[..label.len().min(20)].replace('/', "_").replace(' ', "_"))
-            };
+        let dir = std::path::Path::new(&sd).join("screenshots");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
 
-            let oss_cfg = load_oss_config(&sd2).ok();
-            let task_name = task_name.to_string();
-            let label = label.to_string();
+        let safe_serial = device.replace(':', "_").replace('.', "_");
+        let ts = chrono::Local::now().format("%Y%m%d_%H%M%S%3f").to_string();
+        let safe_label = if label.is_empty() {
+            String::new()
+        } else {
+            format!("_{}", &label[..label.len().min(20)].replace('/', "_").replace(' ', "_"))
+        };
 
-            let mut paths: rhai::Array = Vec::new();
+        let oss_cfg = load_oss_config(&sd).ok();
+        let task_name = task_name.to_string();
+        let label = label.to_string();
 
-            for j in 0..COUNT {
-                if j > 0 {
-                    let ms = 100 + (rand_f64() * 150.0) as u64;
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
-                }
+        let mut paths: rhai::Array = Vec::new();
 
-                let png = Handle::current()
-                    .block_on(screencap_device(dev2.clone(), None))
-                    .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-
-                // Save JPEG locally
-                let jpeg = png_to_jpeg(&png, JPEG_QUALITY, 0)
-                    .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-                let filename = format!("{}{}_{}_{}.jpg", safe_serial, safe_label, ts, j + 1);
-                let path = dir.join(&filename);
-                std::fs::write(&path, &jpeg)
-                    .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
-                paths.push(rhai::Dynamic::from(path.to_string_lossy().to_string()));
-
-                // Upload to OSS asynchronously (best-effort)
-                if let Some(ref cfg) = oss_cfg {
-                    let step = if label.is_empty() { format!("{}", j + 1) } else { format!("{}_{}", label, j + 1) };
-                    let oss_key = format!("{}/{}/{}_{}.jpg", task_name, safe_serial, step, ts);
-                    let upload_jpeg = png_to_jpeg(&png, JPEG_QUALITY, MAX_WIDTH)
-                        .unwrap_or(jpeg.clone());
-                    let access_key_id = cfg.access_key_id.clone();
-                    let access_key_secret = cfg.access_key_secret.clone();
-                    let bucket_name = cfg.bucket_name.clone();
-                    let endpoint = cfg.endpoint.clone();
-                    let app3 = app2.clone();
-                    let run_id_log = format!("{}{}", safe_serial, safe_label);
-                    let local_path = path.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let cfg = OssConfig { access_key_id, access_key_secret, bucket_name, endpoint };
-                        if let Err(e) = oss_put(&cfg, &oss_key, upload_jpeg, "image/jpeg") {
-                            let _ = app3.emit("script-log", serde_json::json!({
-                                "id": run_id_log, "line": format!("[oss] 上传失败: {}", e), "stream": "stderr"
-                            }));
-                        } else {
-                            let _ = std::fs::remove_file(&local_path);
-                        }
-                    });
-                }
+        for j in 0..COUNT {
+            if j > 0 {
+                let ms = 100 + (rand_f64() * 150.0) as u64;
+                std::thread::sleep(std::time::Duration::from_millis(ms));
             }
 
-            let _ = app2.clone();
-            Ok(paths)
-        });
-    }
+            let png = Handle::current()
+                .block_on(screencap_device(device.clone(), None))
+                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
+
+            // Save JPEG locally
+            let jpeg = png_to_jpeg(&png, JPEG_QUALITY, 0)
+                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
+            let filename = format!("{}{}_{}_{}.jpg", safe_serial, safe_label, ts, j + 1);
+            let path = dir.join(&filename);
+            std::fs::write(&path, &jpeg)
+                .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+            paths.push(rhai::Dynamic::from(path.to_string_lossy().to_string()));
+
+            // Upload to OSS asynchronously (best-effort)
+            if let Some(ref cfg) = oss_cfg {
+                let step = if label.is_empty() { format!("{}", j + 1) } else { format!("{}_{}", label, j + 1) };
+                let oss_key = format!("{}/{}/{}_{}.jpg", task_name, safe_serial, step, ts);
+                let upload_jpeg = png_to_jpeg(&png, JPEG_QUALITY, MAX_WIDTH)
+                    .unwrap_or(jpeg.clone());
+                let access_key_id = cfg.access_key_id.clone();
+                let access_key_secret = cfg.access_key_secret.clone();
+                let bucket_name = cfg.bucket_name.clone();
+                let endpoint = cfg.endpoint.clone();
+                let app3 = app.clone();
+                let run_id_log = format!("{}{}", safe_serial, safe_label);
+                let local_path = path.clone();
+                tokio::task::spawn_blocking(move || {
+                    let cfg = OssConfig { access_key_id, access_key_secret, bucket_name, endpoint };
+                    if let Err(e) = oss_put(&cfg, &oss_key, upload_jpeg, "image/jpeg") {
+                        let _ = app3.emit("script-log", serde_json::json!({
+                            "id": run_id_log, "line": format!("[oss] 上传失败: {}", e), "stream": "stderr"
+                        }));
+                    } else {
+                        let _ = std::fs::remove_file(&local_path);
+                    }
+                });
+            }
+        }
+
+        Ok(paths)
+    });
 
     // ── http(method, url, body, headers) -> Map ───────────────────────────────
     engine.register_fn("http", |method: &str, url: &str, body: rhai::Map, headers: rhai::Map|
@@ -2677,6 +2568,9 @@ pub async fn run_script(
 
     script_state.runs.lock().insert(run_id.clone(), cancel.clone());
 
+    // Pull the shared Rhai engine once. Arc clones are cheap.
+    let engine = app_handle.state::<crate::RhaiEngineState>().engine.clone();
+
     for device in devices.iter() {
         let device = device.clone();
         let source = source.clone();
@@ -2684,6 +2578,7 @@ pub async fn run_script(
         let run_id_dev = run_id.clone();
         let cancel_dev = cancel.clone();
         let app = app_handle.clone();
+        let engine = engine.clone();
 
         // Connect control socket before running the script
         let connect_result = {
@@ -2719,24 +2614,29 @@ pub async fn run_script(
         let run_id_fin = run_id_dev.clone();
         let devices_fin = vec![device.clone()];
 
-        // Run Rhai on a dedicated OS thread backed by a multi_thread tokio runtime.
+        // Run the Rhai script on the app's shared tokio runtime via
+        // spawn_blocking. `spawn_blocking` gives us a dedicated blocking
+        // thread (not a worker), on which:
+        //   * `Handle::current()` returns the shared runtime's handle,
+        //     so Rhai bindings' `Handle::current().block_on(...)` work.
+        //   * `reqwest::blocking` is safe (not on a worker thread).
+        //   * The thread is pooled — no per-run 2-worker Runtime::new().
         //
-        // Why multi_thread: Rhai bindings are synchronous functions that call
-        // Handle::current().block_on(future).  block_on parks the calling OS thread
-        // until the future completes, relying on OTHER threads in the pool to drive
-        // the reactor.  A current_thread runtime has no other threads, so the future
-        // never makes progress and the script hangs forever.  With multi_thread the
-        // worker threads keep the reactor spinning while the script thread is parked.
-        std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("failed to build tokio rt for script thread");
-
+        // Before: N devices × new 2-worker multi_thread runtime + fresh Engine.
+        // After:  N devices × spawn_blocking on the shared pool + shared Arc<Engine>.
+        tauri::async_runtime::spawn_blocking(move || {
             let eval_result = {
-                let _guard = rt.enter();
-                let engine = build_rhai_engine(app_run.clone(), device_run.clone(), scripts_dir, run_id_dev, cancel_dev);
+                // Set per-run context so Rhai hooks (on_progress / on_print /
+                // on_debug) and all bindings can read app/device/etc.
+                // Guard drops at end of scope → thread-local cleared.
+                let _ctx_guard = RunCtxGuard::enter(Arc::new(RunContext {
+                    app: app_run.clone(),
+                    device: device_run.clone(),
+                    scripts_dir,
+                    run_id: run_id_dev,
+                    cancel: cancel_dev,
+                }));
+                // Uses the shared startup-built Rhai engine (§2.3 step 3).
                 engine.eval::<rhai::Dynamic>(&source)
             };
 
@@ -2756,8 +2656,9 @@ pub async fn run_script(
                 }
             }
 
-            // Async cleanup: kill headless scrcpy and restore any suspended mirror session.
-            rt.block_on(async {
+            // Async cleanup on the shared runtime — Handle::current() works
+            // because we're on a tokio blocking thread that holds the handle.
+            tokio::runtime::Handle::current().block_on(async {
                 let scrcpy_state = app_run.state::<ScrcpyState>();
                 let control_state = app_run.state::<ControlState>();
                 for dev in &devices_fin {
