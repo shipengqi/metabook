@@ -1223,29 +1223,42 @@ pub async fn screencap_device(device: String, custom_path: Option<String>) -> Re
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
 
+    // Detect and undo legacy `adb shell` CRLF corruption if present.
+    //
+    // Older adb on Windows opened stdout in text mode, converting every
+    // \n (0x0A) into \r\n (0x0D 0x0A). This mangles PNG binary data — and
+    // critically, applying an unconditional `\r\n → \n` strip is wrong,
+    // because the PNG magic itself contains 0D 0A:
+    //   valid PNG magic:  89 50 4E 47 0D 0A 1A 0A
+    //   post-CRLF magic:  89 50 4E 47 0D 0D 0A 1A 0D 0A
+    //
+    // We use the magic bytes 4-6 as a probe:
+    //   * modern `adb exec-out` (Platform Tools ≥ r23):
+    //       bytes[4..8] == 0D 0A 1A 0A  → pass through, no strip.
+    //   * legacy CRLF-corrupted stream:
+    //       bytes[4..7] == 0D 0D 0A     → apply `\r\n → \n` reversal.
     let bytes = output.stdout;
 
-    // On Windows, ADB opens the pipe in text mode which turns every \n (0x0A)
-    // into \r\n (0x0D 0x0A), corrupting PNG binary data. Replace \r\n pairs
-    // with \n only — do NOT strip lone \r bytes, as 0x0D is valid in PNG data.
-    #[cfg(target_os = "windows")]
-    let bytes: Vec<u8> = {
+    let bytes: Vec<u8> = if bytes.len() >= 8
+        && &bytes[0..4] == b"\x89PNG"
+        && bytes[4] == 0x0D && bytes[5] == 0x0D && bytes[6] == 0x0A
+    {
+        // Legacy CRLF-corrupted stream — strip every \r that precedes a \n.
         let mut out = Vec::with_capacity(bytes.len());
         let mut i = 0;
         while i < bytes.len() {
-            if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
-                // skip the \r, keep the \n on the next iteration
-                i += 1;
+            if i + 1 < bytes.len() && bytes[i] == b'\r' && bytes[i + 1] == b'\n' {
+                i += 1; // skip \r; \n copied next iter
             } else {
                 out.push(bytes[i]);
                 i += 1;
             }
         }
         out
+    } else {
+        // Modern adb — bytes are already binary-clean.
+        bytes
     };
-
-    #[cfg(not(target_os = "windows"))]
-    let bytes = bytes;
 
     if bytes.len() < 100 {
         return Err(format!("screencap returned too few bytes ({}); device may be locked", bytes.len()));

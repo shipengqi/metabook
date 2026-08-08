@@ -35,6 +35,7 @@ base64 = "0.23"
 parking_lot = "0.12"
 fastrand = "2"
 serde_bytes = "0.11"
+memchr = "2"
 
 [profile.release]
 lto = "thin"

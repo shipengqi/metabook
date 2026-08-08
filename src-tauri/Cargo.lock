@@ -2202,6 +2202,7 @@ dependencies = [
  "half",
  "hmac",
  "image",
+ "memchr",
  "parking_lot",
  "reqwest",
  "rhai",
