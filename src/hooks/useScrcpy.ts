@@ -261,7 +261,7 @@ export function useScrcpy() {
                     setActiveDevice(newDevices[0]);
                 }
             } else {
-                setLogs(prev => [...prev.slice(-100), t('logs.discoveryError', { error: res.error })]);
+                setLogs(prev => [...prev.slice(-100), t('logs.discoveryError', { error: res.message ?? String(res.error) })]);
             }
         } catch (e) {
             console.error(e);

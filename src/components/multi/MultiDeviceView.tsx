@@ -53,8 +53,11 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
   const handleEnterGroupControl = React.useCallback(() => {
     const selected = [...selectedDevices];
     if (selected.length === 0 && !masterDevice) return;
-    const master = masterDevice ?? (selected.find(d => onlineDevices.includes(d)) ?? selected[0]);
-    const targets = selected.length > 0 ? selected : [master];
+    const preferredMaster = masterDevice ?? selected.find(d => onlineDevices.includes(d)) ?? selected[0];
+    const targets = (selected.length > 0 ? selected : [preferredMaster]).filter(d => onlineDevices.includes(d));
+    if (targets.length === 0) return;
+    // Ensure master is online; fall back to first online target if preferred master is offline
+    const master = targets.includes(preferredMaster) ? preferredMaster : targets[0];
     invoke('open_device_window', { master, targets }).catch(console.error);
   }, [selectedDevices, masterDevice, onlineDevices]);
 

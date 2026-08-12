@@ -2865,6 +2865,17 @@ pub async fn start_mirror_stream(
         let _ = c.wait().await;
     }
 
+    // Clean up any existing control socket (restart path): cancel reader task + remove adb forward
+    {
+        let old_socket = state.sockets.lock().unwrap().remove(&device);
+        if let Some(s) = old_socket {
+            s.read_token.cancel();
+            let _ = create_command(&s.adb_path)
+                .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
+                .output().await;
+        }
+    }
+
     // Locate scrcpy-server jar
     let scrcpy_bin = get_binary_path("scrcpy", None);
     let resolved = if std::path::Path::new(&scrcpy_bin).is_absolute() {
@@ -2951,81 +2962,105 @@ pub async fn start_mirror_stream(
     if config.keep_active.unwrap_or(false)     { server_args.push("keep_active=true".into()); }
     if config.turn_off_screen.unwrap_or(false) { server_args.push("screen_off_timeout=0".into()); }
 
-    let server_child = create_command(&adb_path)
-        .args(&server_args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Failed to start scrcpy-server: {}", e))?;
-
-    scrcpy_state.processes.lock().unwrap().insert(server_key, server_child);
-
-    // Connect with retry (JVM takes ~500ms to init).
-    // After TCP connect, peek 1 byte with a short timeout:
-    //   - EOF (0 bytes)  → server not ready yet, retry
-    //   - timeout        → server is ready (send_dummy_byte=false so nothing expected)
+    // Wrap all fallible setup in an async block so any early failure atomically cleans up
+    // the adb forward rule and the server process before returning.
     use tokio::io::AsyncReadExt;
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    let video_stream = loop {
-        if std::time::Instant::now() >= deadline {
-            return Err(format!("Timed out waiting for scrcpy-server on port {}", port));
-        }
-        let s = match timeout(
-            Duration::from_millis(300),
-            TcpStream::connect(format!("127.0.0.1:{}", port)),
-        ).await {
-            Ok(Ok(s)) => s,
-            _ => { tokio::time::sleep(Duration::from_millis(100)).await; continue; }
-        };
-        let mut probe = [0u8; 1];
-        match timeout(Duration::from_millis(600), s.peek(&mut probe)).await {
-            Ok(Ok(0)) => {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                continue;
+    let (mut read_half, write_half, control_stream, width, height) = {
+        let r: Result<_, String> = async {
+            let server_child = create_command(&adb_path)
+                .args(&server_args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to start scrcpy-server: {}", e))?;
+
+            // clone so server_key remains accessible for the cleanup path below
+            scrcpy_state.processes.lock().unwrap().insert(server_key.clone(), server_child);
+
+            // Connect with retry (JVM takes ~500ms to init).
+            // After TCP connect, peek 1 byte with a short timeout:
+            //   - EOF (0 bytes)  → server not ready yet, retry
+            //   - timeout        → server is ready (send_dummy_byte=false so nothing expected)
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            let video_stream = loop {
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!("Timed out waiting for scrcpy-server on port {}", port));
+                }
+                let s = match timeout(
+                    Duration::from_millis(300),
+                    TcpStream::connect(format!("127.0.0.1:{}", port)),
+                ).await {
+                    Ok(Ok(s)) => s,
+                    _ => { tokio::time::sleep(Duration::from_millis(100)).await; continue; }
+                };
+                let mut probe = [0u8; 1];
+                match timeout(Duration::from_millis(600), s.peek(&mut probe)).await {
+                    Ok(Ok(0)) => {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        continue;
+                    }
+                    Ok(Ok(_)) | Ok(Err(_)) | Err(_) => break s,
+                }
+            };
+
+            // Second connection: control socket (server accepts video first, then control)
+            let control_stream = timeout(
+                Duration::from_secs(5),
+                TcpStream::connect(format!("127.0.0.1:{}", port)),
+            ).await
+            .map_err(|_| "Timeout connecting control socket".to_string())?
+            .map_err(|e| format!("Failed to connect control socket: {}", e))?;
+
+            let (mut read_half, write_half) = video_stream.into_split();
+
+            // Protocol (from scrcpy demuxer.c):
+            // 1. Read 4-byte codec id (send_stream_meta=true by default)
+            // 2. Read first 12-byte header which must be a session packet (MSB=1),
+            //    containing width (bytes 4-7) and height (bytes 8-11)
+            // 3. Then loop: 12-byte header + [size] bytes payload per frame
+
+            // Step 1: codec id (4 bytes)
+            let mut codec_id_buf = [0u8; 4];
+            timeout(Duration::from_secs(10), read_half.read_exact(&mut codec_id_buf))
+                .await
+                .map_err(|_| "Timeout reading codec id".to_string())?
+                .map_err(|e| format!("Failed to read codec id: {}", e))?;
+            let codec_id = u32::from_be_bytes(codec_id_buf);
+            eprintln!("[mirror] {} codec id: 0x{:08x}", device, codec_id);
+
+            // Step 2: first session header (12 bytes, MSB must be 1)
+            let mut session_hdr = [0u8; 12];
+            timeout(Duration::from_secs(10), read_half.read_exact(&mut session_hdr))
+                .await
+                .map_err(|_| "Timeout reading session header".to_string())?
+                .map_err(|e| format!("Failed to read session header: {}", e))?;
+
+            if session_hdr[0] & 0x80 == 0 {
+                return Err("Expected session header (MSB=1) as first packet".to_string());
             }
-            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => break s,
+            let width  = u32::from_be_bytes([session_hdr[4], session_hdr[5], session_hdr[6], session_hdr[7]]);
+            let height = u32::from_be_bytes([session_hdr[8], session_hdr[9], session_hdr[10], session_hdr[11]]);
+            eprintln!("[mirror] {} video {}x{}", device, width, height);
+
+            Ok((read_half, write_half, control_stream, width, height))
+        }.await;
+
+        match r {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = create_command(&adb_path)
+                    .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", port)])
+                    .output().await;
+                let orphan = scrcpy_state.processes.lock().unwrap().remove(&server_key);
+                if let Some(mut c) = orphan {
+                    let _ = c.kill().await;
+                    let _ = c.wait().await;
+                }
+                return Err(e);
+            }
         }
     };
-
-    // Second connection: control socket (server accepts video first, then control)
-    let control_stream = timeout(
-        Duration::from_secs(5),
-        TcpStream::connect(format!("127.0.0.1:{}", port)),
-    ).await
-    .map_err(|_| "Timeout connecting control socket".to_string())?
-    .map_err(|e| format!("Failed to connect control socket: {}", e))?;
-
-    let (mut read_half, write_half) = video_stream.into_split();
-
-    // Protocol (from scrcpy demuxer.c):
-    // 1. Read 4-byte codec id (send_stream_meta=true by default)
-    // 2. Read first 12-byte header which must be a session packet (MSB=1),
-    //    containing width (bytes 4-7) and height (bytes 8-11)
-    // 3. Then loop: 12-byte header + [size] bytes payload per frame
-
-    // Step 1: codec id (4 bytes)
-    let mut codec_id_buf = [0u8; 4];
-    timeout(Duration::from_secs(10), read_half.read_exact(&mut codec_id_buf))
-        .await
-        .map_err(|_| "Timeout reading codec id".to_string())?
-        .map_err(|e| format!("Failed to read codec id: {}", e))?;
-    let codec_id = u32::from_be_bytes(codec_id_buf);
-    eprintln!("[mirror] {} codec id: 0x{:08x}", device, codec_id);
-
-    // Step 2: first session header (12 bytes, MSB must be 1)
-    let mut session_hdr = [0u8; 12];
-    timeout(Duration::from_secs(10), read_half.read_exact(&mut session_hdr))
-        .await
-        .map_err(|_| "Timeout reading session header".to_string())?
-        .map_err(|e| format!("Failed to read session header: {}", e))?;
-
-    if session_hdr[0] & 0x80 == 0 {
-        return Err("Expected session header (MSB=1) as first packet".to_string());
-    }
-    let width  = u32::from_be_bytes([session_hdr[4], session_hdr[5], session_hdr[6], session_hdr[7]]);
-    let height = u32::from_be_bytes([session_hdr[8], session_hdr[9], session_hdr[10], session_hdr[11]]);
-    eprintln!("[mirror] {} video {}x{}", device, width, height);
 
     // Register control socket from the second connection
     {
@@ -3120,6 +3155,7 @@ pub async fn start_mirror_stream(
     let token = CancellationToken::new();
     let child_token = token.clone();
     let device_clone = device.clone();
+    let app_emit = app.clone();
 
     tokio::spawn(async move {
         // Keep write_half alive so the TCP connection stays open (server closes on write EOF)
@@ -3200,13 +3236,15 @@ pub async fn start_mirror_stream(
         eprintln!("[mirror] {} stream task ended", device_clone);
     });
 
-    mirror_state.streams.lock().unwrap().insert(device, token);
+    mirror_state.streams.lock().unwrap().insert(device.clone(), token);
+    let _ = app_emit.emit("scrcpy-status", serde_json::json!({ "device": device, "running": true }));
     Ok((width, height))
 }
 
 /// Stop the video stream for a device.
 #[tauri::command]
 pub async fn stop_mirror_stream(
+    app: tauri::AppHandle,
     mirror_state: State<'_, MirrorState>,
     scrcpy_state: State<'_, ScrcpyState>,
     control_state: State<'_, ControlState>,
@@ -3217,6 +3255,7 @@ pub async fn stop_mirror_stream(
     }
     let socket = control_state.sockets.lock().unwrap().remove(&device);
     if let Some(s) = socket {
+        s.read_token.cancel();
         let _ = create_command(&s.adb_path)
             .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
             .output().await;
@@ -3227,32 +3266,7 @@ pub async fn stop_mirror_stream(
         let _ = c.kill().await;
         let _ = c.wait().await;
     }
-    Ok(())
-}
-
-/// Stop video stream, remove control socket, and kill the mirror server process.
-#[tauri::command]
-pub async fn stop_device_stream(
-    mirror_state: State<'_, MirrorState>,
-    scrcpy_state: State<'_, ScrcpyState>,
-    control_state: State<'_, ControlState>,
-    device: String,
-) -> Result<(), String> {
-    if let Some(token) = mirror_state.streams.lock().unwrap().remove(&device) {
-        token.cancel();
-    }
-    let socket = control_state.sockets.lock().unwrap().remove(&device);
-    if let Some(s) = socket {
-        let _ = create_command(&s.adb_path)
-            .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
-            .output().await;
-    }
-    let key = format!("__mirror__{}", device);
-    let child = scrcpy_state.processes.lock().unwrap().remove(&key);
-    if let Some(mut c) = child {
-        let _ = c.kill().await;
-        let _ = c.wait().await;
-    }
+    let _ = app.emit("scrcpy-status", serde_json::json!({ "device": device, "running": false }));
     Ok(())
 }
 
@@ -3376,10 +3390,9 @@ pub async fn open_device_window(
     let targets_param = targets.join(",");
     let url = format!("/device-window?master={}&targets={}", master, targets_param);
 
-    // If window already exists, focus it
+    // If window already exists, close it first so new targets take effect
     if let Some(win) = app.get_webview_window(&label) {
-        let _ = win.set_focus();
-        return Ok(());
+        let _ = win.close();
     }
 
     tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))

@@ -136,7 +136,7 @@ export default function DeviceDetailDrawer({
               if (!serial) return;
               setApplyState('loading');
               try {
-                await invoke('stop_device_stream', { device: serial });
+                await invoke('stop_mirror_stream', { device: serial });
                 await invoke('start_mirror_stream', {
                   device: serial,
                   config: {

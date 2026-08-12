@@ -142,7 +142,7 @@ export default function DeviceCard({
       .catch(() => {});
     return () => {
       cancelled = true;
-      invoke('stop_device_stream', { device: serial }).catch(() => {});
+      invoke('stop_mirror_stream', { device: serial }).catch(() => {});
       setStreamSize({ w: 0, h: 0 });
     };
   }, [isVisible, serial, status]);

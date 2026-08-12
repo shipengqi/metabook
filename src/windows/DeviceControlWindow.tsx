@@ -19,10 +19,13 @@ export default function DeviceControlWindow() {
 
   const [streamSize, setStreamSize] = React.useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const startedRef = React.useRef(false);
+  const startedFollowersRef = React.useRef<string[]>([]);
 
   React.useEffect(() => {
     if (!master || startedRef.current) return;
     startedRef.current = true;
+    startedFollowersRef.current = [];
+    let cancelled = false;
 
     console.log('[DCW] starting for master:', master, 'targets:', targets);
 
@@ -40,6 +43,25 @@ export default function DeviceControlWindow() {
       hidMouse: cfg.hidMouse ?? null,
     };
     console.log('[DCW] effective config for', master, streamConfig);
+
+    // Ensure each follower has an active control socket.
+    // If DeviceCard already started a stream, reuse it; otherwise start one now.
+    const followers = targets.filter(t => t !== master);
+    for (const follower of followers) {
+      invoke<[number, number]>('get_stream_size', { device: follower })
+        .then(([w, h]) => {
+          if (cancelled) return;
+          if (w === 0 && h === 0) {
+            console.log('[DCW] starting stream for follower:', follower);
+            startedFollowersRef.current.push(follower);
+            invoke('start_mirror_stream', { device: follower, config: streamConfig })
+              .catch(e => console.error('[DCW] follower start_mirror_stream error', follower, e));
+          } else {
+            console.log('[DCW] reusing existing stream for follower:', follower);
+          }
+        })
+        .catch(e => console.error('[DCW] follower get_stream_size error', follower, e));
+    }
 
     invoke<[number, number]>('get_stream_size', { device: master })
       .then(([w, h]) => {
@@ -66,6 +88,16 @@ export default function DeviceControlWindow() {
           })
           .catch(e2 => console.error('[DCW] fallback start_mirror_stream error', e2));
       });
+
+    return () => {
+      cancelled = true;
+      // Reset so StrictMode's second mount (and any future re-mount) runs fully and registers cleanup
+      startedRef.current = false;
+      startedFollowersRef.current.forEach(f =>
+        invoke('stop_mirror_stream', { device: f }).catch(console.error)
+      );
+      startedFollowersRef.current = [];
+    };
   }, [master]);
 
   const handleListenerReady = React.useCallback(() => {

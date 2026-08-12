@@ -135,7 +135,6 @@ pub fn run() {
             commands::open_in_finder,
             commands::start_mirror_stream,
             commands::stop_mirror_stream,
-            commands::stop_device_stream,
             commands::broadcast_input,
             commands::open_device_window,
             commands::get_stream_size,
