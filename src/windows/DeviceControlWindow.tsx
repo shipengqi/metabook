@@ -1,6 +1,6 @@
 import React from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import DeviceStream, { type StreamConfig } from '../components/group/DeviceStream';
+import { invoke, Channel } from '@tauri-apps/api/core';
+import DeviceStream, { type StreamConfig, type FramePayload, PREVIEW_CONFIG } from '../components/group/DeviceStream';
 
 /**
  * Build the effective `StreamConfig` for a given device by merging the global
@@ -53,6 +53,29 @@ export default function DeviceControlWindow() {
   const handleSizeReady = React.useCallback((w: number, h: number) => {
     setStreamSize({ w, h });
   }, []);
+
+  // Ensure every follower has a live control socket for the duration of this
+  // window. Without this, followers whose card previews scroll out of view
+  // would lose their sockets and stop receiving broadcast_input events.
+  React.useEffect(() => {
+    const followers = targets.filter(t => t !== master);
+    if (followers.length === 0) return;
+
+    followers.forEach(device => {
+      const channel = new Channel<FramePayload>();
+      channel.onmessage = () => {}; // discard video frames — only the socket matters
+      invoke('start_mirror_stream', { device, config: PREVIEW_CONFIG, onFrame: channel })
+        .catch(console.error);
+    });
+
+    return () => {
+      followers.forEach(device => {
+        invoke('stop_device_stream', { device }).catch(() => {});
+      });
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [master, targets.join(',')]);
+
 
   if (!master) {
     return (

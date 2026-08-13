@@ -13,6 +13,11 @@ pub struct ControlSocket {
     pub tx: broadcast::Sender<ScrcpyControlMsg>,
     pub width: u32,
     pub height: u32,
+    /// Actual physical screen resolution (from `adb shell wm size`).
+    /// Reserved for HID absolute mouse positioning; InjectTouchEvent uses
+    /// `width/height` (stream frame dims) to satisfy scrcpy's frame-size validation.
+    pub actual_width: u32,
+    pub actual_height: u32,
     pub headless: bool,
     pub session_id: u64,
     pub forward_port: u16,

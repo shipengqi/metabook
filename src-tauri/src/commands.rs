@@ -1501,6 +1501,7 @@ async fn start_server_and_connect(
 
     let (tx, rx) = broadcast::channel::<ScrcpyControlMsg>(64);
     let (width, height) = get_device_size(device, adb_path).await;
+    let (actual_width, actual_height) = (width, height);
     let device_log = device.to_string();
     let evict_map = Arc::clone(&state.sockets);
 
@@ -1568,6 +1569,8 @@ async fn start_server_and_connect(
         tx: tx.clone(),
         width,
         height,
+        actual_width,
+        actual_height,
         headless,
         session_id,
         forward_port: port,
@@ -2873,9 +2876,9 @@ pub enum FramePayload {
 #[derive(serde::Deserialize, Clone)]
 #[serde(tag = "type")]
 pub enum GroupInputEvent {
-    TouchDown { x: i32, y: i32 },
-    TouchMove { x: i32, y: i32 },
-    TouchUp   { x: i32, y: i32 },
+    TouchDown { x: f32, y: f32 },
+    TouchMove { x: f32, y: f32 },
+    TouchUp   { x: f32, y: f32 },
     Text      { text: String },
     Key       { keycode: String },
 }
@@ -2989,6 +2992,9 @@ pub async fn start_mirror_stream(
         "cleanup=false".into(),
         "send_device_meta=false".into(),
         "send_dummy_byte=false".into(),
+        // Explicitly request H.264 so we never silently get H.265/AV1 on
+        // devices that prefer a different codec by default.
+        "video_codec=h264".into(),
     ];
     if let Some(s) = config.max_size { if s > 0 { server_args.push(format!("max_size={}", s)); } }
     if let Some(f) = config.max_fps  { if f > 0 { server_args.push(format!("max_fps={}", f)); } }
@@ -3118,10 +3124,16 @@ pub async fn start_mirror_stream(
                 match rx.recv().await {
                     Ok(msg) => {
                         let data: Vec<u8> = msg.into();
-                        if wh.write_all(&data).await.is_err() { break; }
+                        if let Err(e) = wh.write_all(&data).await {
+                            eprintln!("[control] {} write failed ({}), removing socket", device_log, e);
+                            break;
+                        }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => break,
+                    Err(e) => {
+                        eprintln!("[control] {} rx closed ({:?}), removing socket", device_log, e);
+                        break;
+                    }
                 }
             }
             {
@@ -3133,10 +3145,13 @@ pub async fn start_mirror_stream(
             let _ = wh.shutdown().await;
         });
 
+        let (actual_w, actual_h) = get_device_size(&device, &adb_path).await;
         state.sockets.lock().insert(device.clone(), ControlSocket {
             tx,
             width,
             height,
+            actual_width: actual_w,
+            actual_height: actual_h,
             headless: false,
             session_id,
             forward_port: port,
@@ -3326,9 +3341,17 @@ pub async fn broadcast_input(
 ) -> Result<(), String> {
     let senders: Vec<_> = {
         let map = state.sockets.lock();
-        devices.iter().filter_map(|d| {
+        let found: Vec<_> = devices.iter().filter_map(|d| {
             map.get(d).map(|s| (s.tx.clone(), s.width, s.height))
-        }).collect()
+        }).collect();
+        // Log any devices that are missing a control socket — helps debug
+        // cases where the writer task died and silently removed the socket.
+        for d in &devices {
+            if !map.contains_key(d) {
+                eprintln!("[broadcast_input] no socket for device {}", d);
+            }
+        }
+        found
     };
 
     let pressure_down = half::f16::from_f32(1.0);
@@ -3338,7 +3361,7 @@ pub async fn broadcast_input(
             GroupInputEvent::TouchDown { x, y } => ScrcpyControlMsg::InjectTouchEvent {
                 action: MotionEventAction::Down,
                 pointer_id: u64::MAX,
-                x: *x, y: *y,
+                x: (*x * w as f32) as i32, y: (*y * h as f32) as i32,
                 w: w as u16, h: h as u16,
                 pressure: pressure_down,
                 action_button: MotionEventButtons::PRIMARY,
@@ -3347,7 +3370,7 @@ pub async fn broadcast_input(
             GroupInputEvent::TouchMove { x, y } => ScrcpyControlMsg::InjectTouchEvent {
                 action: MotionEventAction::Move,
                 pointer_id: u64::MAX,
-                x: *x, y: *y,
+                x: (*x * w as f32) as i32, y: (*y * h as f32) as i32,
                 w: w as u16, h: h as u16,
                 pressure: pressure_down,
                 action_button: MotionEventButtons::empty(),
@@ -3356,7 +3379,7 @@ pub async fn broadcast_input(
             GroupInputEvent::TouchUp { x, y } => ScrcpyControlMsg::InjectTouchEvent {
                 action: MotionEventAction::Up,
                 pointer_id: u64::MAX,
-                x: *x, y: *y,
+                x: (*x * w as f32) as i32, y: (*y * h as f32) as i32,
                 w: w as u16, h: h as u16,
                 pressure: half::f16::ZERO,
                 action_button: MotionEventButtons::PRIMARY,
@@ -3451,18 +3474,19 @@ pub async fn open_device_window(
         .build()
         .map_err(|e| e.to_string())?;
 
-    // Clean up the mirror stream when the standalone window is closed —
+    // Clean up ALL target streams when the standalone window is closed —
     // the webview JS environment is torn down before React can run its
     // useEffect cleanup, so we must do this from the Rust side.
-    // Capture the raw device serial (label mangles it).
-    let cleanup_device = master.clone();
+    let cleanup_targets = targets.clone();
     let cleanup_app = app.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::Destroyed = event {
-            let device = cleanup_device.clone();
+            let targets = cleanup_targets.clone();
             let app = cleanup_app.clone();
             tauri::async_runtime::spawn(async move {
-                cleanup_device_stream(&app, &device).await;
+                for device in &targets {
+                    cleanup_device_stream(&app, device).await;
+                }
             });
         }
     });

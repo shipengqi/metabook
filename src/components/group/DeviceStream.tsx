@@ -20,7 +20,7 @@ export interface StreamConfig {
 }
 
 /** Rust → frontend frame payload, delivered over the ipc::Channel. */
-type FramePayload =
+export type FramePayload =
   | { kind: 'meta'; width: number; height: number }
   | { kind: 'frame'; data: number[] | Uint8Array; keyframe: boolean }
   | { kind: 'ended' };
@@ -107,7 +107,11 @@ export default function DeviceStream({
       },
       error: (e) => console.error('[DeviceStream] decoder error', e),
     });
-    decoder.configure({ codec: 'avc1.42001f', optimizeForLatency: true });
+    // avc1.640034 = H.264 High Profile Level 5.2 — broad enough to accept
+    // Baseline/Main/High output from any common Android hardware encoder.
+    // avc1.42001f (Baseline 3.1) caused WKWebView to silently reject frames
+    // from Main/High Profile encoders (different encoders at different bitrates).
+    decoder.configure({ codec: 'avc1.640034', optimizeForLatency: true });
 
     const channel = new Channel<FramePayload>();
     channel.onmessage = (msg) => {
@@ -196,8 +200,8 @@ export default function DeviceStream({
 
   const toDeviceCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current!.getBoundingClientRect();
-    const x = Math.round(((e.clientX - rect.left) / rect.width) * size.w);
-    const y = Math.round(((e.clientY - rect.top) / rect.height) * size.h);
+    const x = (e.clientX - rect.left) / rect.width;
+    const y = (e.clientY - rect.top) / rect.height;
     return { x, y };
   };
 
@@ -281,5 +285,5 @@ export default function DeviceStream({
 export const PREVIEW_CONFIG: StreamConfig = {
   maxSize: 480,
   maxFps: 15,
-  bitrate: 1, // 1 Mbps (backend expects Mbps, multiplies by 1_000_000)
+  bitrate: 2, // 2 Mbps — 1 Mbps was too low; some hardware encoders fail to init
 };

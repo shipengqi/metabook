@@ -1,4 +1,5 @@
 import React from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { Settings, RefreshCw, Wifi, Trash2, Monitor, Star } from 'lucide-react';
 import type { DeviceStatus } from '../../types/multiDevice';
 import { useI18n } from '../../i18n';
@@ -144,6 +145,12 @@ export default function DeviceCard({
             broadcastTargets={targets}
             config={PREVIEW_CONFIG}
             interactive={false}
+            onListenerReady={() => {
+              // Force a fresh IDR keyframe now that the decoder is ready.
+              // Avoids a race where the server sent the first keyframe before
+              // the frontend VideoDecoder was fully configured.
+              invoke('reset_device_video', { device: serial }).catch(console.error);
+            }}
           />
         ) : (
           <div className="w-full h-full flex items-center justify-center text-zinc-700">
