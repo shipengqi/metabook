@@ -1,0 +1,229 @@
+use tauri::State;
+use crate::ControlState;
+use crate::scrcpy::control_msg::ScrcpyControlMsg;
+use crate::scrcpy::constant::{MotionEventAction, MotionEventButtons, Keycode, KeyEventAction, MetaState};
+use tokio::sync::broadcast;
+use tokio::time::Duration;
+
+pub(crate) fn get_control_tx(state: &State<'_, ControlState>, device: &str) -> Result<(broadcast::Sender<ScrcpyControlMsg>, u32, u32), String> {
+    let map = state.sockets.lock();
+    map.get(device)
+        .map(|s| (s.tx.clone(), s.width, s.height))
+        .ok_or_else(|| format!("Device {} not connected. Call connect_control first.", device))
+}
+
+pub(crate) async fn send_hid_tap(
+    state: &tauri::State<'_, ControlState>,
+    device: &str,
+    x: i32,
+    y: i32,
+) -> Result<(), String> {
+    let (tx, w, h) = get_control_tx(state, device)?;
+    let pressure = half::f16::from_f32(1.0);
+    tx.send(ScrcpyControlMsg::InjectTouchEvent {
+        action: MotionEventAction::Down,
+        pointer_id: 0,
+        x, y,
+        w: w as u16, h: h as u16,
+        pressure,
+        action_button: MotionEventButtons::PRIMARY,
+        buttons: MotionEventButtons::empty(),
+    }).map_err(|e| e.to_string())?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tx.send(ScrcpyControlMsg::InjectTouchEvent {
+        action: MotionEventAction::Up,
+        pointer_id: 0,
+        x, y,
+        w: w as u16, h: h as u16,
+        pressure: half::f16::ZERO,
+        action_button: MotionEventButtons::PRIMARY,
+        buttons: MotionEventButtons::empty(),
+    }).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(crate) async fn send_hid_swipe(
+    state: &tauri::State<'_, ControlState>,
+    device: &str,
+    x1: i32, y1: i32,
+    x2: i32, y2: i32,
+    duration_ms: u32,
+) -> Result<(), String> {
+    let (tx, w, h) = get_control_tx(state, device)?;
+    let pressure = half::f16::from_f32(1.0);
+    let frames = (duration_ms / 16).max(2) as i32;
+
+    // DOWN
+    tx.send(ScrcpyControlMsg::InjectTouchEvent {
+        action: MotionEventAction::Down,
+        pointer_id: 0,
+        x: x1, y: y1,
+        w: w as u16, h: h as u16,
+        pressure,
+        action_button: MotionEventButtons::PRIMARY,
+        buttons: MotionEventButtons::empty(),
+    }).map_err(|e| e.to_string())?;
+
+    // MOVE
+    for i in 1..frames {
+        let t = i as f32 / frames as f32;
+        let mx = (x1 as f32 + (x2 - x1) as f32 * t) as i32;
+        let my = (y1 as f32 + (y2 - y1) as f32 * t) as i32;
+        tx.send(ScrcpyControlMsg::InjectTouchEvent {
+            action: MotionEventAction::Move,
+            pointer_id: 0,
+            x: mx, y: my,
+            w: w as u16, h: h as u16,
+            pressure,
+            action_button: MotionEventButtons::empty(),
+            buttons: MotionEventButtons::empty(),
+        }).map_err(|e| e.to_string())?;
+        tokio::time::sleep(Duration::from_millis(16)).await;
+    }
+
+    // UP
+    tx.send(ScrcpyControlMsg::InjectTouchEvent {
+        action: MotionEventAction::Up,
+        pointer_id: 0,
+        x: x2, y: y2,
+        w: w as u16, h: h as u16,
+        pressure: half::f16::ZERO,
+        action_button: MotionEventButtons::PRIMARY,
+        buttons: MotionEventButtons::empty(),
+    }).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Send a tap (touch down + up) at (x, y).
+#[tauri::command]
+pub async fn send_touch(
+    state: State<'_, ControlState>,
+    device: String,
+    x: i32,
+    y: i32,
+) -> Result<(), String> {
+    let (tx, w, h) = get_control_tx(&state, &device)?;
+    let pressure = half::f16::from_f32(1.0);
+    tx.send(ScrcpyControlMsg::InjectTouchEvent {
+        action: MotionEventAction::Down,
+        pointer_id: u64::MAX, // SC_POINTER_ID_MOUSE
+        x, y,
+        w: w as u16, h: h as u16,
+        pressure,
+        action_button: MotionEventButtons::PRIMARY,
+        buttons: MotionEventButtons::PRIMARY,
+    }).map_err(|e| e.to_string())?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tx.send(ScrcpyControlMsg::InjectTouchEvent {
+        action: MotionEventAction::Up,
+        pointer_id: u64::MAX,
+        x, y,
+        w: w as u16, h: h as u16,
+        pressure: half::f16::ZERO,
+        action_button: MotionEventButtons::PRIMARY,
+        buttons: MotionEventButtons::empty(),
+    }).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Send a swipe from (x1,y1) to (x2,y2) over duration_ms milliseconds.
+#[tauri::command]
+pub async fn send_swipe(
+    state: State<'_, ControlState>,
+    device: String,
+    x1: i32, y1: i32,
+    x2: i32, y2: i32,
+    duration_ms: u32,
+) -> Result<(), String> {
+    let (tx, w, h) = get_control_tx(&state, &device)?;
+    let steps = (duration_ms / 10).max(2) as i32;
+    let pressure = half::f16::from_f32(1.0);
+
+    // DOWN
+    tx.send(ScrcpyControlMsg::InjectTouchEvent {
+        action: MotionEventAction::Down,
+        pointer_id: u64::MAX,
+        x: x1, y: y1,
+        w: w as u16, h: h as u16,
+        pressure,
+        action_button: MotionEventButtons::PRIMARY,
+        buttons: MotionEventButtons::PRIMARY,
+    }).map_err(|e| e.to_string())?;
+
+    // MOVE steps
+    for i in 1..steps {
+        let t = i as f32 / steps as f32;
+        let mx = (x1 as f32 + (x2 - x1) as f32 * t) as i32;
+        let my = (y1 as f32 + (y2 - y1) as f32 * t) as i32;
+        tx.send(ScrcpyControlMsg::InjectTouchEvent {
+            action: MotionEventAction::Move,
+            pointer_id: u64::MAX,
+            x: mx, y: my,
+            w: w as u16, h: h as u16,
+            pressure,
+            action_button: MotionEventButtons::empty(),
+            buttons: MotionEventButtons::PRIMARY,
+        }).map_err(|e| e.to_string())?;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // UP
+    tx.send(ScrcpyControlMsg::InjectTouchEvent {
+        action: MotionEventAction::Up,
+        pointer_id: u64::MAX,
+        x: x2, y: y2,
+        w: w as u16, h: h as u16,
+        pressure: half::f16::ZERO,
+        action_button: MotionEventButtons::PRIMARY,
+        buttons: MotionEventButtons::empty(),
+    }).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Send text input to the device.
+#[tauri::command]
+pub async fn send_text(
+    state: State<'_, ControlState>,
+    device: String,
+    text: String,
+) -> Result<(), String> {
+    let (tx, _, _) = get_control_tx(&state, &device)?;
+    tx.send(ScrcpyControlMsg::InjectText { text })
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Send a keycode to the device. Accepts "HOME", "BACK", "RECENT", "POWER", etc.
+#[tauri::command]
+pub async fn send_key(
+    state: State<'_, ControlState>,
+    device: String,
+    keycode: String,
+) -> Result<(), String> {
+    let (tx, _, _) = get_control_tx(&state, &device)?;
+    let kc = match keycode.to_uppercase().as_str() {
+        "HOME"   => Keycode::Home,
+        "BACK"   => Keycode::Back,
+        "RECENT" => Keycode::AppSwitch,
+        "POWER"  => Keycode::Power,
+        "VOLUME_UP"   => Keycode::VolumeUp,
+        "VOLUME_DOWN" => Keycode::VolumeDown,
+        "ENTER"  => Keycode::Enter,
+        other => return Err(format!("Unknown keycode: {}", other)),
+    };
+    tx.send(ScrcpyControlMsg::InjectKeycode {
+        action: KeyEventAction::Down,
+        keycode: kc.clone(),
+        repeat: 0,
+        metastate: MetaState::NONE,
+    }).map_err(|e| e.to_string())?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tx.send(ScrcpyControlMsg::InjectKeycode {
+        action: KeyEventAction::Up,
+        keycode: kc,
+        repeat: 0,
+        metastate: MetaState::NONE,
+    }).map_err(|e| e.to_string())?;
+    Ok(())
+}
+

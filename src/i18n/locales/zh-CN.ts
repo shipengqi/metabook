@@ -325,6 +325,7 @@ export const zhCN: Translations = {
         },
         deviceGrid: {
             noDevices: '暂无设备，请连接 Android 设备或刷新',
+            noDevicesInGroup: '该分组暂无设备，请从左侧列表添加',
         },
         deviceGroupPanel: {
             groupManagement: '分组管理',

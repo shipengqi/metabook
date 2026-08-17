@@ -1,6 +1,6 @@
 import React from 'react';
-import { invoke, Channel } from '@tauri-apps/api/core';
-import DeviceStream, { type StreamConfig, type FramePayload, PREVIEW_CONFIG } from '../components/group/DeviceStream';
+import { invoke } from '@tauri-apps/api/core';
+import DeviceStream, { type StreamConfig } from '../components/group/DeviceStream';
 
 /**
  * Build the effective `StreamConfig` for a given device by merging the global
@@ -34,8 +34,15 @@ export default function DeviceControlWindow() {
   const params = new URLSearchParams(window.location.search);
   const master = params.get('master') ?? '';
   const targets = params.get('targets')?.split(',').filter(Boolean) ?? [master];
+  const followers = targets.filter(t => t !== master);
 
   const [streamSize, setStreamSize] = React.useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  // master is ready once start_mirror_stream resolves and the decoder is live
+  const [masterReady, setMasterReady] = React.useState(false);
+  // followers are ready once all ensure_control_socket calls resolve
+  const [followersReady, setFollowersReady] = React.useState(followers.length === 0);
+
+  const allReady = masterReady && followersReady;
 
   // Config is captured once when the window mounts — the standalone window
   // isn't expected to change device configuration on the fly. Reopening the
@@ -48,31 +55,41 @@ export default function DeviceControlWindow() {
   const handleListenerReady = React.useCallback(() => {
     // Ask the encoder for a fresh keyframe now that the frontend is decoding.
     invoke('reset_device_video', { device: master }).catch(console.error);
+    // On some devices the scrcpy server closes the control TCP connection
+    // immediately after accepting it (device-specific behaviour). The
+    // reset_device_video write above will trigger the writer task to detect the
+    // failure and evict the socket. Give the async eviction ~200 ms to land,
+    // then re-ensure the socket exists (idempotent: instant if still alive,
+    // ~700 ms headless-server fallback if it was evicted). Only then unlock
+    // the canvas — so the user's first click always has a live socket.
+    setTimeout(() => {
+      invoke('ensure_control_socket', { device: master })
+        .catch(e => console.error('[control-window] master socket fallback:', e))
+        .finally(() => setMasterReady(true));
+    }, 200);
   }, [master]);
 
   const handleSizeReady = React.useCallback((w: number, h: number) => {
     setStreamSize({ w, h });
   }, []);
 
-  // Ensure every follower has a live control socket for the duration of this
-  // window. Without this, followers whose card previews scroll out of view
-  // would lose their sockets and stop receiving broadcast_input events.
+  // Ensure every follower has a live control socket. Awaiting all of them
+  // before marking followersReady so the canvas stays non-interactive until
+  // every target can actually receive input — previously this was fire-and-
+  // forget which silently dropped the user's first clicks.
+  //
+  // No cleanup callback — the Rust `Destroyed` window-event handler already
+  // calls `cleanup_device_stream` for every target when this window closes.
   React.useEffect(() => {
-    const followers = targets.filter(t => t !== master);
     if (followers.length === 0) return;
-
-    followers.forEach(device => {
-      const channel = new Channel<FramePayload>();
-      channel.onmessage = () => {}; // discard video frames — only the socket matters
-      invoke('start_mirror_stream', { device, config: PREVIEW_CONFIG, onFrame: channel })
-        .catch(console.error);
-    });
-
-    return () => {
-      followers.forEach(device => {
-        invoke('stop_device_stream', { device }).catch(() => {});
-      });
-    };
+    setFollowersReady(false);
+    Promise.all(
+      followers.map(device =>
+        invoke('ensure_control_socket', { device }).catch(e =>
+          console.error(`[group-ctrl] ensure_control_socket err: ${device}`, e)
+        )
+      )
+    ).then(() => setFollowersReady(true));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [master, targets.join(',')]);
 
@@ -86,6 +103,9 @@ export default function DeviceControlWindow() {
   }
 
   const isGroup = targets.length > 1;
+  const loadingMsg = !masterReady
+    ? '正在连接主控设备...'
+    : `正在准备 ${followers.length} 台从控设备...`;
 
   return (
     <div className="h-screen flex flex-col bg-zinc-950">
@@ -96,20 +116,28 @@ export default function DeviceControlWindow() {
             群控 {targets.length} 台
           </span>
         )}
+        {!allReady && (
+          <span className="text-[10px] text-amber-400/80 animate-pulse ml-1">{loadingMsg}</span>
+        )}
         {streamSize.w > 0 && (
           <span className="text-[10px] text-zinc-600 ml-auto">{streamSize.w}×{streamSize.h}</span>
         )}
       </div>
 
-      <div className="flex-1 overflow-hidden">
+      <div className="flex-1 overflow-hidden relative">
         <DeviceStream
           device={master}
           broadcastTargets={targets}
           config={streamConfig}
-          interactive={true}
+          interactive={allReady}
           onSizeReady={handleSizeReady}
           onListenerReady={handleListenerReady}
         />
+        {!allReady && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/40 pointer-events-none">
+            <span className="text-zinc-400 text-xs">{loadingMsg}</span>
+          </div>
+        )}
       </div>
     </div>
   );

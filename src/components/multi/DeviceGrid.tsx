@@ -14,6 +14,7 @@ interface DeviceGridProps {
   onOpenDetail: (serial: string) => void;
   onReconnect: (serial: string) => void;
   onDisconnect?: (serial: string) => void;
+  emptyMessage?: string;
 }
 
 export default function DeviceGrid({
@@ -28,12 +29,13 @@ export default function DeviceGrid({
   onOpenDetail,
   onReconnect,
   onDisconnect,
+  emptyMessage,
 }: DeviceGridProps) {
   const { t } = useI18n();
   if (devices.length === 0) {
     return (
       <div className="flex-1 flex items-center justify-center text-zinc-500 text-sm">
-        {t('multi.deviceGrid.noDevices')}
+        {emptyMessage ?? t('multi.deviceGrid.noDevices')}
       </div>
     );
   }

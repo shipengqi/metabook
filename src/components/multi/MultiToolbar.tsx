@@ -107,7 +107,7 @@ export default function MultiToolbar({
       {(() => {
         const groupDisabledReason =
           !apiKeyValid ? 'API Key 未配置或无效'
-          : selectedCount < 1 ? '请先选择至少一台设备'
+          : selectedCount < 2 ? '请先选择至少两台设备（含 Master）'
           : !masterDevice ? '请先点击设备卡片上的 ⭐ 指定一台 Master 设备'
           : !selectedDevices.has(masterDevice) ? 'Master 设备必须在已选中的设备中'
           : '';

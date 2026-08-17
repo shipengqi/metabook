@@ -323,6 +323,7 @@ export const en = {
         },
         deviceGrid: {
             noDevices: 'No devices. Connect an Android device or refresh.',
+            noDevicesInGroup: 'No devices in this group. Add one from the list on the left.',
         },
         deviceGroupPanel: {
             groupManagement: 'Groups',

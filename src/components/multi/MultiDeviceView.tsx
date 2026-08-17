@@ -11,6 +11,7 @@ import DeviceDetailDrawer from './DeviceDetailDrawer';
 import type { useMultiDevice } from '../../hooks/useMultiDevice';
 import type { useScrcpy } from '../../hooks/useScrcpy';
 import type { useDeviceConfigs } from '../../hooks/useDeviceConfigs';
+import { useI18n } from '../../i18n';
 
 type MultiDeviceHook = ReturnType<typeof useMultiDevice>;
 type ScrcpyHook = ReturnType<typeof useScrcpy>;
@@ -37,22 +38,29 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
   } = multi;
 
   const { getEffectiveConfig, setDeviceConfig } = deviceConfigs;
+  const { t } = useI18n();
 
   const [addDeviceOpen, setAddDeviceOpen] = React.useState(false);
   const [detailSerial, setDetailSerial] = React.useState<string | null>(null);
-  const [masterDevice, setMasterDevice] = React.useState<string | null>(null);
+  const LS_MASTER = 'scrcpy_multi_master';
+  const [masterDevice, setMasterDevice] = React.useState<string | null>(
+    () => localStorage.getItem(LS_MASTER) || null
+  );
 
   const handleOpenSolo = React.useCallback((serial: string) => {
     invoke('open_device_window', { master: serial, targets: [serial] }).catch(console.error);
   }, []);
 
   const handleSetMaster = React.useCallback((serial: string) => {
-    setMasterDevice(prev => prev === serial ? null : serial);
+    setMasterDevice(prev => {
+      const next = prev === serial ? null : serial;
+      if (next) localStorage.setItem(LS_MASTER, next);
+      else localStorage.removeItem(LS_MASTER);
+      return next;
+    });
   }, []);
 
   const handleEnterGroupControl = React.useCallback(() => {
-    // Guards mirror the toolbar's disabled logic — should be unreachable when
-    // the button is properly disabled, but we keep them as a hard backstop.
     if (!masterDevice) return;
     const targets = [...selectedDevices];
     if (targets.length === 0) return;
@@ -129,6 +137,7 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
           onOpenDetail={setDetailSerial}
           onReconnect={handleReconnect}
           onDisconnect={(serial) => scrcpy.disconnectDevice(serial)}
+          emptyMessage={activeGroupId !== 'all' ? t('multi.deviceGrid.noDevicesInGroup') : undefined}
         />
       </div>
 

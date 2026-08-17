@@ -198,6 +198,27 @@ export default function DeviceStream({
     };
   }, [device]);
 
+  // Listen for unexpected stream death (TCP drop, server crash). Only restart
+  // if we are the active consumer (not preempted) — a preempted card preview
+  // should wait for stream-released from the window that took over.
+  React.useEffect(() => {
+    let unlisten: UnlistenFn | null = null;
+    let mounted = true;
+    listen<string>('stream-died', (event) => {
+      if (!mounted) return;
+      if (event.payload === device) {
+        setPreempted(prev => {
+          if (!prev) setRestartTick(t => t + 1);
+          return prev;
+        });
+      }
+    }).then(fn => { unlisten = fn; if (!mounted) fn(); });
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, [device]);
+
   const toDeviceCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current!.getBoundingClientRect();
     const x = (e.clientX - rect.left) / rect.width;

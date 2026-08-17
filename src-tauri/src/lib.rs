@@ -164,6 +164,7 @@ pub fn run() {
             commands::stop_mirror_stream,
             commands::stop_device_stream,
             commands::broadcast_input,
+            commands::ensure_control_socket,
             commands::open_device_window,
             commands::get_stream_size,
             commands::reset_device_video,
