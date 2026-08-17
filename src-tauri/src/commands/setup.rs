@@ -395,7 +395,7 @@ pub fn get_local_scrcpy_version(custom_path: Option<String>) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.creation_flags(super::CREATE_NO_WINDOW);
     }
     let output = cmd.arg("--version").output().ok()?;
     if output.status.success() {

@@ -35,6 +35,27 @@ export function useMultiDevice({ devices, offlineDevices, runningDevices, scrcpy
     localStorage.setItem(LS_CONNECTED_ONLY, String(showConnectedOnly));
   }, [showConnectedOnly]);
 
+  // Purge selection entries that reference devices which are no longer
+  // present (physically unplugged / removed from adb). Without this, a stale
+  // selection carries dead serials into group-control, which shows up as
+  // "群控 5 台" in the title bar when only the master is actually reachable.
+  // We keep offline-but-still-tracked devices in the selection — those may
+  // reconnect. Only devices absent from BOTH online and offline lists are
+  // pruned.
+  useEffect(() => {
+    setSelectedDevices(prev => {
+      if (prev.size === 0) return prev;
+      const known = new Set<string>([...devices, ...offlineDevices]);
+      let changed = false;
+      const next = new Set<string>();
+      for (const serial of prev) {
+        if (known.has(serial)) next.add(serial);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [devices, offlineDevices]);
+
   // ── Device selection ─────────────────────────────────────────────────────
   const toggleDeviceSelection = useCallback((serial: string) => {
     setSelectedDevices(prev => {
