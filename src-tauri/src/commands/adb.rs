@@ -1,10 +1,16 @@
 use tauri::{Window, Emitter};
+use std::path::Path;
 use std::process::Stdio;
 use serde_json::json;
 use tokio::net::TcpStream;
 use tokio::process::Command as TokioCommand;
 use tokio::time::{timeout, Duration};
 use super::{get_binary_path, create_command};
+use crate::domain::adb::AdbClient;
+// Re-exported: the domain `BatchResult` is the frontend contract type
+// (serialised into the `batch_*` command return values). Keeping the
+// name unchanged means `lib.rs::invoke_handler![]` doesn't move.
+pub use crate::domain::adb::BatchResult;
 
 #[tauri::command]
 pub async fn check_scrcpy(custom_path: Option<String>) -> serde_json::Value {
@@ -469,55 +475,17 @@ pub async fn validate_api_key(api_key: String, url: String) -> serde_json::Value
 }
 
 // ─── Batch / Multi-device commands ───────────────────────────────────────────
-
-#[derive(serde::Serialize, Clone)]
-pub struct BatchResult {
-    pub device: String,
-    pub success: bool,
-    pub error: Option<String>,
-}
-
-// Inner helpers — reusable by both single-device and batch commands.
-
-async fn push_file_inner(device: &str, file_path: &str, adb_path: &str) -> BatchResult {
-    let output = create_command(adb_path)
-        .arg("-s").arg(device)
-        .arg("push").arg(file_path)
-        .arg("/sdcard/Download/")
-        .output().await;
-    match output {
-        Ok(o) if o.status.success() => BatchResult { device: device.to_string(), success: true, error: None },
-        Ok(o) => BatchResult { device: device.to_string(), success: false, error: Some(String::from_utf8_lossy(&o.stderr).trim().to_string()) },
-        Err(e) => BatchResult { device: device.to_string(), success: false, error: Some(e.to_string()) },
-    }
-}
-
-async fn install_apk_inner(device: &str, file_path: &str, adb_path: &str) -> BatchResult {
-    let output = create_command(adb_path)
-        .arg("-s").arg(device)
-        .arg("install").arg(file_path)
-        .output().await;
-    match output {
-        Ok(o) if o.status.success() => BatchResult { device: device.to_string(), success: true, error: None },
-        Ok(o) => BatchResult { device: device.to_string(), success: false, error: Some(String::from_utf8_lossy(&o.stderr).trim().to_string()) },
-        Err(e) => BatchResult { device: device.to_string(), success: false, error: Some(e.to_string()) },
-    }
-}
-
-async fn adb_command_inner(device: &str, cmd: &str, adb_path: &str) -> BatchResult {
-    let parts: Vec<&str> = cmd.split_whitespace().collect();
-    let mut command = create_command(adb_path);
-    command.arg("-s").arg(device).arg("shell");
-    for part in &parts {
-        command.arg(part);
-    }
-    let output = command.output().await;
-    match output {
-        Ok(o) if o.status.success() => BatchResult { device: device.to_string(), success: true, error: None },
-        Ok(o) => BatchResult { device: device.to_string(), success: false, error: Some(String::from_utf8_lossy(&o.stderr).trim().to_string()) },
-        Err(e) => BatchResult { device: device.to_string(), success: false, error: Some(e.to_string()) },
-    }
-}
+//
+// PR-10: the three `_inner` twins (push_file_inner / install_apk_inner /
+// adb_command_inner) that previously duplicated push, install, and shell
+// argv-building have been removed. All three batch commands now route
+// through `AdbClient::fanout(...)` — the domain layer owns the argv,
+// timeout, and error mapping.
+//
+// The frontend-facing `BatchResult` shape is unchanged: it is now
+// re-exported from `crate::domain::adb::BatchResult` at the top of this
+// file. The JSON `{ device, success, error }` produced by
+// `#[tauri::command] batch_*` is byte-identical to pre-PR-10.
 
 /// Returns raw PNG bytes for a device screenshot.
 /// Uses a 10-second timeout to avoid hanging on unresponsive devices.
@@ -593,16 +561,18 @@ pub async fn batch_push_file(
     file_path: String,
     custom_path: Option<String>,
 ) -> Result<Vec<BatchResult>, String> {
-    let adb_path = get_binary_path("adb", custom_path);
-    let mut handles = Vec::new();
-    for device in devices {
-        let fp = file_path.clone();
-        let ap = adb_path.clone();
-        handles.push(tokio::spawn(async move { push_file_inner(&device, &fp, &ap).await }));
-    }
-    let mut results = Vec::new();
-    for h in handles { if let Ok(r) = h.await { results.push(r); } }
-    Ok(results)
+    let client = AdbClient::new(get_binary_path("adb", custom_path));
+    let file_path: std::sync::Arc<str> = file_path.into();
+    Ok(client
+        .fanout(devices, move |client, device| {
+            let file_path = file_path.clone();
+            async move {
+                client
+                    .push(&device, Path::new(&*file_path), "/sdcard/Download/")
+                    .await
+            }
+        })
+        .await)
 }
 
 /// Install an APK on multiple devices concurrently.
@@ -612,16 +582,14 @@ pub async fn batch_install_apk(
     file_path: String,
     custom_path: Option<String>,
 ) -> Result<Vec<BatchResult>, String> {
-    let adb_path = get_binary_path("adb", custom_path);
-    let mut handles = Vec::new();
-    for device in devices {
-        let fp = file_path.clone();
-        let ap = adb_path.clone();
-        handles.push(tokio::spawn(async move { install_apk_inner(&device, &fp, &ap).await }));
-    }
-    let mut results = Vec::new();
-    for h in handles { if let Ok(r) = h.await { results.push(r); } }
-    Ok(results)
+    let client = AdbClient::new(get_binary_path("adb", custom_path));
+    let file_path: std::sync::Arc<str> = file_path.into();
+    Ok(client
+        .fanout(devices, move |client, device| {
+            let file_path = file_path.clone();
+            async move { client.install_apk(&device, Path::new(&*file_path)).await }
+        })
+        .await)
 }
 
 /// Run an adb shell command on multiple devices concurrently.
@@ -631,15 +599,13 @@ pub async fn batch_adb_command(
     cmd: String,
     custom_path: Option<String>,
 ) -> Result<Vec<BatchResult>, String> {
-    let adb_path = get_binary_path("adb", custom_path);
-    let mut handles = Vec::new();
-    for device in devices {
-        let c = cmd.clone();
-        let ap = adb_path.clone();
-        handles.push(tokio::spawn(async move { adb_command_inner(&device, &c, &ap).await }));
-    }
-    let mut results = Vec::new();
-    for h in handles { if let Ok(r) = h.await { results.push(r); } }
-    Ok(results)
+    let client = AdbClient::new(get_binary_path("adb", custom_path));
+    let cmd: std::sync::Arc<str> = cmd.into();
+    Ok(client
+        .fanout(devices, move |client, device| {
+            let cmd = cmd.clone();
+            async move { client.shell(&device, &cmd).await }
+        })
+        .await)
 }
 
