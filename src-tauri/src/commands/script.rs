@@ -10,62 +10,17 @@ use crate::commands::adb::screencap_device;
 
 // ─── Rhai per-run context (§2.3) ──────────────────────────────────────────────
 //
-// The Rhai engine is now built once at startup and shared as Arc<Engine>.
-// Every register_fn closure and every engine hook needs to access the
-// current script run's device/scripts_dir/cancel/etc., but they can't
-// capture these values (the engine is shared across all runs).
+// `RunContext` / `RunCtxGuard` / `with_run_ctx` moved to
+// `crate::domain::scripts::engine` (PR-B of the ScriptRuntime split).
+// Re-exported here so the many binding call sites below keep their
+// terse names.
 //
-// Solution: a thread-local pointer to the current RunContext. Before
-// entering `engine.eval(...)` we set the thread-local; on exit we clear it.
-// Any Rhai binding invoked during that eval reads via `with_run_ctx(...)`.
-//
-// This works because `spawn_blocking` gives us a dedicated thread for the
-// duration of one script run — the thread-local is never observed by
-// concurrent runs.
+// `run_control_op` stays in this file — it bridges to
+// `commands::mirror::ensure_control_alive_with_app`, which would
+// introduce a domain → commands back-edge if moved. See engine.rs docs.
 
-pub struct RunContext {
-    pub app: tauri::AppHandle,
-    pub device: String,
-    pub scripts_dir: String,
-    pub run_id: String,
-    pub cancel: tokio_util::sync::CancellationToken,
-}
-
-thread_local! {
-    static RUN_CTX: std::cell::RefCell<Option<Arc<RunContext>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Guard that sets the thread-local RunContext on construction and clears
-/// it on drop. Handles panics correctly — even if the Rhai eval panics or
-/// unwinds, the drop clears the pointer so the next task on this pooled
-/// blocking thread sees a clean slate.
-pub struct RunCtxGuard;
-
-impl RunCtxGuard {
-    pub fn enter(ctx: Arc<RunContext>) -> Self {
-        RUN_CTX.with(|c| *c.borrow_mut() = Some(ctx));
-        Self
-    }
-}
-
-impl Drop for RunCtxGuard {
-    fn drop(&mut self) {
-        RUN_CTX.with(|c| *c.borrow_mut() = None);
-    }
-}
-
-/// Access the current run's context. Panics if called outside of a Rhai
-/// script eval — that would be a programmer error (nothing else calls
-/// these bindings).
-fn with_run_ctx<R>(f: impl FnOnce(&RunContext) -> R) -> R {
-    RUN_CTX.with(|c| {
-        let borrowed = c.borrow();
-        let ctx = borrowed.as_ref().expect(
-            "RunContext accessed outside of a Rhai script run — this is a bug"
-        );
-        f(ctx.as_ref())
-    })
-}
+pub use crate::domain::scripts::engine::{RunContext, RunCtxGuard};
+use crate::domain::scripts::engine::with_run_ctx;
 
 /// Run an async control-socket operation from inside a Rhai binding.
 ///
