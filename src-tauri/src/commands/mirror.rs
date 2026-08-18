@@ -5,6 +5,7 @@ use crate::scrcpy::control_msg::ScrcpyControlMsg;
 use crate::scrcpy::control_socket::ControlSocket;
 use crate::scrcpy::constant::{MotionEventAction, MotionEventButtons, Keycode, KeyEventAction, MetaState};
 use crate::domain::scrcpy_server::locate_server_jar;
+use crate::domain::control_cleanup::{kill_scrcpy_child, remove_forward};
 use tokio::net::TcpStream;
 use tokio::time::{timeout, Duration};
 use tokio::sync::broadcast;
@@ -246,16 +247,11 @@ pub async fn disconnect_control(
         } else {
             s.adb_path.clone()
         };
-        let _ = create_command(&adb)
-            .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
-            .output().await;
+        remove_forward(&adb, &device, s.forward_port).await;
     }
     let key = format!("__headless__{}", device);
     let child = scrcpy_state.processes.lock().remove(&key);
-    if let Some(mut c) = child {
-        let _ = c.kill().await;
-        let _ = c.wait().await;
-    }
+    kill_scrcpy_child(child).await;
     Ok(())
 }
 
@@ -284,10 +280,7 @@ pub(crate) async fn ensure_control_alive_with_app(
     let adb = get_binary_path("adb", None);
     let key = format!("__headless__{}", device);
     let old = scrcpy.processes.lock().remove(&key);
-    if let Some(mut c) = old {
-        let _ = c.kill().await;
-        let _ = c.wait().await;
-    }
+    kill_scrcpy_child(old).await;
     start_server_and_connect(&ctrl, &scrcpy, device, &adb, true).await
 }
 
@@ -781,16 +774,11 @@ pub async fn stop_mirror_stream(
     }
     let socket = control_state.sockets.lock().remove(&device);
     if let Some(s) = socket {
-        let _ = create_command(&s.adb_path)
-            .args(["-s", &device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
-            .output().await;
+        remove_forward(&s.adb_path, &device, s.forward_port).await;
     }
     let key = format!("__mirror__{}", device);
     let child = scrcpy_state.processes.lock().remove(&key);
-    if let Some(mut c) = child {
-        let _ = c.kill().await;
-        let _ = c.wait().await;
-    }
+    kill_scrcpy_child(child).await;
     Ok(())
 }
 
@@ -1007,22 +995,14 @@ async fn cleanup_device_stream(app: &tauri::AppHandle, device: &str) {
     }
     let socket = control.sockets.lock().remove(device);
     if let Some(s) = socket {
-        let _ = create_command(&s.adb_path)
-            .args(["-s", device, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
-            .output().await;
+        remove_forward(&s.adb_path, device, s.forward_port).await;
     }
     let key = format!("__mirror__{}", device);
     let child = scrcpy.processes.lock().remove(&key);
-    if let Some(mut c) = child {
-        let _ = c.kill().await;
-        let _ = c.wait().await;
-    }
+    kill_scrcpy_child(child).await;
     let headless_key = format!("__headless__{}", device);
     let headless_child = scrcpy.processes.lock().remove(&headless_key);
-    if let Some(mut c) = headless_child {
-        let _ = c.kill().await;
-        let _ = c.wait().await;
-    }
+    kill_scrcpy_child(headless_child).await;
     // Give the frontend a moment to process the `Ended` Channel message (which
     // sets preempted=true) before the `stream-released` event fires the restart
     // check. Without this delay, the two arrive out-of-order and the card won't

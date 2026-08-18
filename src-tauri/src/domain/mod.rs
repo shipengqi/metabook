@@ -13,6 +13,9 @@
 //! - {@link adb}: `AdbClient` — the typed façade over the `adb` CLI.
 //! - {@link scrcpy_server}: locate the `scrcpy-server` jar given a
 //!   `scrcpy` binary path.
+//! - {@link control_cleanup}: shared `adb forward --remove` and
+//!   `kill child` primitives used by the four control-socket
+//!   teardown paths.
 //!
 //! # What does NOT live here
 //!
@@ -24,4 +27,5 @@
 
 pub mod adb;
 pub mod binary;
+pub mod control_cleanup;
 pub mod scrcpy_server;
