@@ -4,6 +4,9 @@ use serde_json::json;
 use flate2::read::GzDecoder;
 use tar::Archive;
 use super::{get_binary_path, create_command};
+use crate::domain::scrcpy_installer::{
+    compare_versions, fetch_latest_tag, platform_tags,
+};
 
 fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<()> {
     let src_ref = src.as_ref();
@@ -201,75 +204,34 @@ pub async fn get_render_drivers(custom_path: Option<String>) -> serde_json::Valu
 #[tauri::command]
 pub async fn download_scrcpy(window: Window) -> Result<(), String> {
     use std::io::Write;
-    
-    let (os_tag, arch_tag, extension) = if cfg!(target_os = "windows") {
-        let arch = if cfg!(target_arch = "x86_64") { "win64" } else { "win32" };
-        (arch, arch, ".zip")
-    } else if cfg!(target_os = "linux") {
-        ("linux", "linux-x86_64", ".tar.gz")
-    } else if cfg!(target_os = "macos") {
-        let arch = if cfg!(target_arch = "aarch64") { "macos-aarch64" } else { "macos-x86_64" };
-        ("macos", arch, ".tar.gz")
-    } else {
-        return Err("Unsupported OS for auto-download".to_string());
-    };
+
+    // Platform-specific archive naming.
+    let tags = platform_tags()?;
+    let os_tag = tags.os_tag;
+    let arch_tag = tags.arch_tag;
+    let extension = tags.extension;
 
     window.emit("scrcpy-log", format!("[SYSTEM] Detecting platform: {} ({})", os_tag, arch_tag)).unwrap();
     window.emit("scrcpy-status", json!({ "type": "downloading", "success": true, "message": format!("Fetching latest {} release...", arch_tag) })).unwrap();
 
     let client = reqwest::Client::builder().user_agent("metabook-Downloader").build().map_err(|e| e.to_string())?;
-    
-    // Attempt to get the latest release via API, but fallback to redirect scraping if rate limited
-    let mut download_url = String::new();
-    let mut filename = String::new();
 
-    let api_url = "https://api.github.com/repos/Genymobile/scrcpy/releases/latest";
-    let api_resp = client.get(api_url).send().await;
+    // Ask GitHub which release is latest. `fetch_latest_tag` handles
+    // the API + redirect-fallback dance in one place — see
+    // `domain::scrcpy_installer`.
+    let tag_version = fetch_latest_tag()
+        .await
+        .map_err(|e| format!("Could not find {} binary. ({})", arch_tag, e))?;
+    // `fetch_latest_tag` strips the leading `v`; GitHub download URLs
+    // keep it, so put it back for the URL segment.
+    let tag = format!("v{}", tag_version);
+    let filename = format!("scrcpy-{}-{}{}", arch_tag, tag, extension);
+    let download_url = format!(
+        "https://github.com/Genymobile/scrcpy/releases/download/{}/{}",
+        tag, filename,
+    );
 
-    let mut used_fallback = false;
-
-    if let Ok(resp) = api_resp {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                if let Some(assets) = json["assets"].as_array() {
-                    for asset in assets {
-                        let name = asset["name"].as_str().unwrap_or("");
-                        if name.contains(arch_tag) && name.ends_with(extension) {
-                            download_url = asset["browser_download_url"].as_str().unwrap_or("").to_string();
-                            filename = name.to_string();
-                            break;
-                        }
-                    }
-                }
-            }
-        } else if resp.status() == reqwest::StatusCode::FORBIDDEN {
-            window.emit("scrcpy-log", "[SYSTEM] API rate limited, attempting fallback discovery...").unwrap();
-            used_fallback = true;
-        }
-    } else {
-        used_fallback = true;
-    }
-
-    if used_fallback || download_url.is_empty() {
-        // Fallback: Follow redirect of /releases/latest to get the tag name
-        let redirect_res = client.get("https://github.com/Genymobile/scrcpy/releases/latest")
-            .send().await.map_err(|e| format!("Fallback failed: {}", e))?;
-        
-        let final_url = redirect_res.url().as_str();
-        // URL is like https://github.com/Genymobile/scrcpy/releases/tag/v2.7
-        if let Some(tag) = final_url.split('/').next_back() {
-            if tag.starts_with('v') {
-                filename = format!("scrcpy-{}-{}{}", arch_tag, tag, extension);
-                download_url = format!("https://github.com/Genymobile/scrcpy/releases/download/{}/{}", tag, filename);
-                window.emit("scrcpy-log", format!("[SYSTEM] Discovered latest tag via fallback: {}", tag)).unwrap();
-            }
-        }
-    }
-    
-    if download_url.is_empty() {
-        return Err(format!("Could not find {} binary. (API rate limit might be active)", arch_tag));
-    }
-
+    window.emit("scrcpy-log", format!("[SYSTEM] Resolved latest tag: {}", tag)).unwrap();
     window.emit("scrcpy-log", format!("[SYSTEM] Found asset: {}", filename)).unwrap();
     
     let current_dir = std::env::current_exe()
@@ -414,72 +376,6 @@ pub fn get_local_scrcpy_version(custom_path: Option<String>) -> Option<String> {
     None
 }
 
-pub async fn get_latest_scrcpy_version() -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .user_agent("metabook-Updater")
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let api_url = "https://api.github.com/repos/Genymobile/scrcpy/releases/latest";
-    let api_resp = client.get(api_url).send().await;
-
-    let mut tag_name = String::new();
-    let mut used_fallback = false;
-
-    if let Ok(resp) = api_resp {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                if let Some(tag) = json["tag_name"].as_str() {
-                    tag_name = tag.trim_start_matches('v').to_string();
-                }
-            }
-        } else if resp.status() == reqwest::StatusCode::FORBIDDEN {
-            used_fallback = true;
-        }
-    } else {
-        used_fallback = true;
-    }
-
-    if used_fallback || tag_name.is_empty() {
-        let redirect_res = client.get("https://github.com/Genymobile/scrcpy/releases/latest")
-            .send().await
-            .map_err(|e| format!("Fallback failed: {}", e))?;
-        
-        let final_url = redirect_res.url().as_str();
-        if let Some(tag) = final_url.split('/').next_back() {
-            if tag.starts_with('v') || tag.chars().next().map_or(false, |c| c.is_ascii_digit()) {
-                tag_name = tag.trim_start_matches('v').to_string();
-            }
-        }
-    }
-
-    if tag_name.is_empty() {
-        return Err("Could not determine latest version".to_string());
-    }
-
-    Ok(tag_name)
-}
-
-fn compare_versions(local: &str, remote: &str) -> bool {
-    let local_parts: Vec<u32> = local.split('.')
-        .filter_map(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok())
-        .collect();
-    let remote_parts: Vec<u32> = remote.split('.')
-        .filter_map(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok())
-        .collect();
-
-    for i in 0..std::cmp::max(local_parts.len(), remote_parts.len()) {
-        let local_val = local_parts.get(i).cloned().unwrap_or(0);
-        let remote_val = remote_parts.get(i).cloned().unwrap_or(0);
-        if remote_val > local_val {
-            return true;
-        } else if local_val > remote_val {
-            return false;
-        }
-    }
-    false
-}
-
 #[tauri::command]
 pub async fn check_scrcpy_update(custom_path: Option<String>) -> serde_json::Value {
     let local_version = match get_local_scrcpy_version(custom_path.clone()) {
@@ -487,7 +383,9 @@ pub async fn check_scrcpy_update(custom_path: Option<String>) -> serde_json::Val
         None => return json!({ "update_available": false, "local_version": null, "latest_version": null, "message": "Scrcpy not installed or not working" })
     };
 
-    let latest_version = match get_latest_scrcpy_version().await {
+    // Uses the same `fetch_latest_tag` probe as `download_scrcpy` —
+    // see `domain::scrcpy_installer` for the API + redirect fallback.
+    let latest_version = match fetch_latest_tag().await {
         Ok(v) => v,
         Err(e) => return json!({ "update_available": false, "local_version": local_version, "latest_version": null, "message": format!("Could not fetch latest release: {}", e) })
     };

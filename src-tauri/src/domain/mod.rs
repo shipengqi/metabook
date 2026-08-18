@@ -16,6 +16,8 @@
 //! - {@link control_cleanup}: shared `adb forward --remove` and
 //!   `kill child` primitives used by the four control-socket
 //!   teardown paths.
+//! - {@link scrcpy_installer}: GitHub release-metadata probing +
+//!   version comparison for the scrcpy auto-installer.
 //!
 //! # What does NOT live here
 //!
@@ -28,4 +30,5 @@
 pub mod adb;
 pub mod binary;
 pub mod control_cleanup;
+pub mod scrcpy_installer;
 pub mod scrcpy_server;
