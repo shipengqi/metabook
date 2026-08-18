@@ -1,0 +1,22 @@
+//! Domain layer — pure Rust modules that hold the app's business
+//! logic, independent of Tauri's `#[tauri::command]` boundary.
+//!
+//! Each submodule here presents a small interface backed by a
+//! substantial implementation. The `commands/*` files sit on top as
+//! thin adapters that unpack Tauri IPC args, call one domain method,
+//! and repackage the result.
+//!
+//! # What lives here
+//!
+//! - {@link binary}: the 5-tier binary-resolution fallback for
+//!   `adb`, `scrcpy`, and related executables.
+//!
+//! # What does NOT live here
+//!
+//! - Anything that touches `tauri::AppHandle` / `tauri::State` /
+//!   `#[tauri::command]`. Those are the command adapter layer's
+//!   business.
+//! - The scrcpy wire protocol — that stays in `crate::scrcpy` (byte
+//!   encoding is not domain logic, it's transport).
+
+pub mod binary;

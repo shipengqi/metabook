@@ -1,6 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use tokio::process::Command as TokioCommand;
+
+use crate::domain::binary::BinaryResolver;
 
 pub(crate) mod adb;
 pub(crate) mod setup;
@@ -14,30 +16,29 @@ pub use mirror::*;
 pub use input::*;
 pub use script::*;
 
-static RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
+/// Process-wide binary resolver. Initialised lazily on first access;
+/// `init_resource_dir` re-initialises it once with the Tauri-resolved
+/// resource path so that bundled-binary lookups work.
+///
+/// Kept as a `OnceLock<BinaryResolver>` for API compatibility with
+/// the pre-PR-8 `RESOURCE_DIR`/`BINARY_PATH_CACHE` pair — every
+/// existing call to `get_binary_path(...)` still routes through here.
+/// Migrating individual commands to accept a `&BinaryResolver`
+/// parameter is a follow-up when they get their proper domain layer.
+static RESOLVER: OnceLock<BinaryResolver> = OnceLock::new();
 
-// Cache resolved binary paths keyed by binary name. Only populated when
-// custom_folder is None/empty (custom folders may change at runtime).
-static BINARY_PATH_CACHE: OnceLock<parking_lot::Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
-
-fn binary_cache() -> &'static parking_lot::Mutex<std::collections::HashMap<String, String>> {
-    BINARY_PATH_CACHE.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+fn resolver() -> &'static BinaryResolver {
+    // Fallback path: `init_resource_dir` was never called (e.g. dev
+    // startup that errored out of the setup hook). Build a resolver
+    // with no resource dir so the 5-tier fallback still works.
+    RESOLVER.get_or_init(|| BinaryResolver::new(None))
 }
 
+/// Called once by Tauri's setup hook with the resolved resource dir.
+/// Idempotent — subsequent calls are ignored (`OnceLock::set` returns
+/// `Err`). Callers must not depend on later re-inits.
 pub fn init_resource_dir(path: PathBuf) {
-    // Tauri on Windows returns a \\?\ extended-length prefix via Rust's path
-    // canonicalization. POSIX-style C programs (scrcpy) call stat() via MSVC
-    // CRT which does not recognize \\?\ and reports ENOENT. Strip it here.
-    #[cfg(target_os = "windows")]
-    let path = {
-        let s = path.to_string_lossy();
-        if s.starts_with(r"\\?\") {
-            PathBuf::from(s[4..].to_string())
-        } else {
-            path
-        }
-    };
-    let _ = RESOURCE_DIR.set(path);
+    let _ = RESOLVER.set(BinaryResolver::new(Some(path)));
 }
 
 #[tauri::command]
@@ -45,69 +46,11 @@ pub fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
 }
 
+/// Legacy binary-lookup shim. Delegates to the process-wide
+/// {@link BinaryResolver}. Kept `pub(crate)` so existing call sites
+/// under `commands/*` compile unchanged.
 pub(crate) fn get_binary_path(binary_name: &str, custom_folder: Option<String>) -> String {
-    let has_custom = matches!(&custom_folder, Some(f) if !f.trim().is_empty());
-
-    // Fast path: cached resolution (only when no custom_folder — that path
-    // may change per call, so we don't cache it).
-    if !has_custom {
-        if let Some(cached) = binary_cache().lock().get(binary_name) {
-            return cached.clone();
-        }
-    }
-
-    let exe_ext = std::env::consts::EXE_EXTENSION;
-    let binary_filename = if exe_ext.is_empty() {
-        binary_name.to_string()
-    } else {
-        format!("{}.{}", binary_name, exe_ext)
-    };
-
-    // 1. Check custom folder if provided
-    if let Some(folder) = custom_folder {
-        if !folder.trim().is_empty() {
-            let full_path = Path::new(&folder).join(&binary_filename);
-            if full_path.exists() && full_path.is_file() {
-                return full_path.to_string_lossy().to_string();
-            }
-        }
-    }
-
-    // 2. Check bundled resources (Windows installer / portable package)
-    if let Some(resource_dir) = RESOURCE_DIR.get() {
-        let bundled = resource_dir.join("scrcpy-bin").join(&binary_filename);
-        if bundled.exists() && bundled.is_file() {
-            let s = bundled.to_string_lossy().to_string();
-            if !has_custom { binary_cache().lock().insert(binary_name.to_string(), s.clone()); }
-            return s;
-        }
-    }
-
-    // 3. Check local scrcpy-bin folder (relative to executable for portable/production)
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(exe_dir) = exe_path.parent() {
-             let local_bin = exe_dir.join("scrcpy-bin").join(&binary_filename);
-             if local_bin.exists() && local_bin.is_file() {
-                 let s = local_bin.to_string_lossy().to_string();
-                 if !has_custom { binary_cache().lock().insert(binary_name.to_string(), s.clone()); }
-                 return s;
-             }
-        }
-    }
-
-    // 4. Fallback to current working directory scrcpy-bin
-    if let Ok(current_dir) = std::env::current_dir() {
-        let local_bin = current_dir.join("scrcpy-bin").join(&binary_filename);
-        if local_bin.exists() && local_bin.is_file() {
-            let s = local_bin.to_string_lossy().to_string();
-            if !has_custom { binary_cache().lock().insert(binary_name.to_string(), s.clone()); }
-            return s;
-        }
-    }
-
-    // 5. Return simple name to rely on system PATH.
-    // NOTE: intentionally NOT cached — user may install the binary later in this session.
-    binary_name.to_string()
+    resolver().resolve(binary_name, custom_folder.as_deref())
 }
 
 #[cfg(target_os = "windows")]

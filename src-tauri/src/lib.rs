@@ -5,6 +5,9 @@ mod scrcpy;
 // existing wire envelopes. See src/error.rs.
 #[allow(dead_code)]
 pub mod error;
+// PR-8: pure-Rust domain layer for logic that doesn't need Tauri
+// state. `commands/` are the thin adapters on top.
+pub mod domain;
 use std::collections::HashMap;
 use std::sync::Arc;
 use parking_lot::Mutex;
