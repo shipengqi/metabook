@@ -1,8 +1,8 @@
 //! Script-runtime domain layer.
 //!
-//! Scaffolding for the eventual `ScriptRuntime` deep module (plan §Phase 2 B8).
-//! Four modules live here today; PR-D will add `runner.rs` (the `run_script`
-//! inner logic) so `commands/script.rs` can shrink to a thin adapter.
+//! Complete ScriptRuntime deep module (plan §Phase 2 B8). Five submodules
+//! now hold what used to be 1000+ inline lines in `commands/script.rs`;
+//! the command file is a thin adapter (~40 non-boilerplate lines).
 //!
 //! # What lives here
 //!
@@ -17,16 +17,22 @@
 //! - {@link bindings} (PR-C): 36 Rhai `register_fn`s grouped into five
 //!   semantic files (device / coord / input / screenshot / http) plus the
 //!   `register_all` entry point.
+//! - {@link runner} (PR-D): `launch(app, script_path, devices, scripts_dir)`
+//!   — reads the source, mints a `run_id`, and fans out one
+//!   `spawn_blocking` task per device.
 //!
-//! # What does NOT live here (yet)
+//! # What does NOT live here
 //!
 //! - `run_control_op` — bridges to `commands::mirror::ensure_control_alive_with_app`,
-//!   so it stays in `commands/script.rs` to avoid a domain → commands
-//!   back-edge in *that* helper's declaration. (Individual bindings still
-//!   call `commands::*` — see the layering note in `bindings/mod.rs`.)
-//! - The `run_script` `#[tauri::command]` inner logic — inlined until PR-D.
+//!   so it stays in `commands/script.rs` (individual bindings still call
+//!   `commands::*` — see the layering note in `bindings/mod.rs`).
+//! - `#[tauri::command]` adapters (`run_script` / `stop_script` /
+//!   `list_scripts` / `check_runtime` / `open_in_finder`) — those wrap
+//!   `runner::launch` and cousins with the Tauri argument-unpacking
+//!   boilerplate, and stay in `commands/script.rs` as thin shims.
 
 pub mod bindings;
 pub mod engine;
 pub mod oss;
+pub mod runner;
 pub mod util;

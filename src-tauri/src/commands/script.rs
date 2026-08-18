@@ -1,21 +1,15 @@
-use tauri::{State, Manager, Emitter};
-use std::sync::Arc;
-use crate::{ControlState, ScrcpyState, ScriptState};
-use super::create_command;
-use crate::commands::mirror::ensure_control_alive_with_app;
+use tauri::State;
+use crate::ScriptState;
 
 // ─── Rhai per-run context (§2.3) ──────────────────────────────────────────────
 //
-// `RunContext` / `RunCtxGuard` / `with_run_ctx` moved to
-// `crate::domain::scripts::engine` (PR-B of the ScriptRuntime split).
-// Re-exported here so the many binding call sites below keep their
-// terse names.
+// `RunContext` / `RunCtxGuard` / `with_run_ctx` live in
+// `crate::domain::scripts::engine` (PR-B).
 //
-// `run_control_op` stays in this file — it bridges to
+// `run_control_op` stays in this file — it bridges into
 // `commands::mirror::ensure_control_alive_with_app`, which would
 // introduce a domain → commands back-edge if moved. See engine.rs docs.
 
-pub use crate::domain::scripts::engine::{RunContext, RunCtxGuard};
 use crate::domain::scripts::engine::with_run_ctx;
 
 /// Run an async control-socket operation from inside a Rhai binding.
@@ -118,127 +112,17 @@ pub fn build_rhai_engine() -> rhai::Engine {
 
 /// Launch a Rhai script, running one instance per selected device concurrently.
 /// Returns a run_id shared by all device tasks for this invocation.
+///
+/// Thin Tauri adapter — the actual fan-out logic lives in
+/// `crate::domain::scripts::runner::launch`.
 #[tauri::command]
 pub async fn run_script(
-    script_state: State<'_, ScriptState>,
     script_path: String,
     devices: Vec<String>,
     scripts_dir: String,
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
-    let source = std::fs::read_to_string(&script_path)
-        .map_err(|e| format!("Cannot read script: {}", e))?;
-
-    let run_id = format!("{}", chrono::Local::now().format("%Y%m%d%H%M%S%3f"));
-    let cancel = tokio_util::sync::CancellationToken::new();
-
-    script_state.runs.lock().insert(run_id.clone(), cancel.clone());
-
-    // Pull the shared Rhai engine once. Arc clones are cheap.
-    let engine = app_handle.state::<crate::RhaiEngineState>().engine.clone();
-
-    for device in devices.iter() {
-        let device = device.clone();
-        let source = source.clone();
-        let scripts_dir = scripts_dir.clone();
-        let run_id_dev = run_id.clone();
-        let cancel_dev = cancel.clone();
-        let app = app_handle.clone();
-        let engine = engine.clone();
-
-        // Connect control socket before running the script. Uses the shared
-        // ensure_control_alive_with_app helper — idempotent (reuses an existing
-        // mirror or headless socket) and avoids the disruptive `adb forward
-        // --remove-all` that the old inline code used to issue.
-        let connect_result = ensure_control_alive_with_app(&app, &device).await;
-
-        if let Err(e) = connect_result {
-            let _ = app.emit("script-log", serde_json::json!({
-                "id": run_id_dev, "line": format!("[{}] 连接设备失败: {}", device, e), "stream": "stderr"
-            }));
-            continue;
-        }
-
-        let app_run = app.clone();
-        let device_run = device.clone();
-        let run_id_fin = run_id_dev.clone();
-        let devices_fin = vec![device.clone()];
-
-        // Run the Rhai script on the app's shared tokio runtime via
-        // spawn_blocking. `spawn_blocking` gives us a dedicated blocking
-        // thread (not a worker), on which:
-        //   * `Handle::current()` returns the shared runtime's handle,
-        //     so Rhai bindings' `Handle::current().block_on(...)` work.
-        //   * `reqwest::blocking` is safe (not on a worker thread).
-        //   * The thread is pooled — no per-run 2-worker Runtime::new().
-        //
-        // Before: N devices × new 2-worker multi_thread runtime + fresh Engine.
-        // After:  N devices × spawn_blocking on the shared pool + shared Arc<Engine>.
-        tauri::async_runtime::spawn_blocking(move || {
-            let eval_result = {
-                // Set per-run context so Rhai hooks (on_progress / on_print /
-                // on_debug) and all bindings can read app/device/etc.
-                // Guard drops at end of scope → thread-local cleared.
-                let _ctx_guard = RunCtxGuard::enter(Arc::new(RunContext {
-                    app: app_run.clone(),
-                    device: device_run.clone(),
-                    scripts_dir,
-                    run_id: run_id_dev,
-                    cancel: cancel_dev,
-                }));
-                // Uses the shared startup-built Rhai engine (§2.3 step 3).
-                engine.eval::<rhai::Dynamic>(&source)
-            };
-
-            match eval_result {
-                Err(e) => {
-                    let msg = e.to_string();
-                    if !msg.contains("脚本已停止") {
-                        let _ = app_run.emit("script-log", serde_json::json!({
-                            "id": run_id_fin, "line": format!("[{}] 脚本执行出错: {}", device_run, msg), "stream": "stderr"
-                        }));
-                    }
-                }
-                Ok(_) => {
-                    let _ = app_run.emit("script-log", serde_json::json!({
-                        "id": run_id_fin, "line": format!("[{}] 执行完成", device_run), "stream": "stdout"
-                    }));
-                }
-            }
-
-            // Async cleanup on the shared runtime — Handle::current() works
-            // because we're on a tokio blocking thread that holds the handle.
-            tokio::runtime::Handle::current().block_on(async {
-                let scrcpy_state = app_run.state::<ScrcpyState>();
-                let control_state = app_run.state::<ControlState>();
-                for dev in &devices_fin {
-                    // Only remove the socket if it belongs to this headless session.
-                    // A mirror stream for the same device uses the same map key but
-                    // has headless=false — removing it would kill the visible video stream.
-                    let is_headless = control_state.sockets.lock()
-                        .get(dev).map(|s| s.headless).unwrap_or(false);
-                    if is_headless {
-                        let socket = control_state.sockets.lock().remove(dev);
-                        if let Some(s) = socket {
-                            let _ = create_command(&s.adb_path)
-                                .args(["-s", dev, "forward", "--remove", &format!("tcp:{}", s.forward_port)])
-                                .output().await;
-                        }
-                    }
-                    let key = format!("__headless__{}", dev);
-                    let child = scrcpy_state.processes.lock().remove(&key);
-                    if let Some(mut c) = child {
-                        let _ = c.kill().await;
-                        let _ = c.wait().await;
-                    }
-                }
-                let script_state = app_run.state::<ScriptState>();
-                script_state.runs.lock().remove(&run_id_fin);
-            });
-        });
-    }
-
-    Ok(run_id)
+    crate::domain::scripts::runner::launch(&app_handle, script_path, devices, scripts_dir).await
 }
 
 /// Stop all device tasks for a run_id by cancelling the shared token.
