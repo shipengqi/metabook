@@ -10,6 +10,7 @@
 //!
 //! - {@link binary}: the 5-tier binary-resolution fallback for
 //!   `adb`, `scrcpy`, and related executables.
+//! - {@link adb}: `AdbClient` — the typed façade over the `adb` CLI.
 //!
 //! # What does NOT live here
 //!
@@ -19,4 +20,5 @@
 //! - The scrcpy wire protocol — that stays in `crate::scrcpy` (byte
 //!   encoding is not domain logic, it's transport).
 
+pub mod adb;
 pub mod binary;
