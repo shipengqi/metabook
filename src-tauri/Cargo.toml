@@ -36,6 +36,8 @@ parking_lot = "0.12"
 fastrand = "2"
 serde_bytes = "0.11"
 memchr = "2"
+# PR-7: typed error surface. Kept minimal — only `Error` derive is used.
+thiserror = "2"
 
 [profile.release]
 lto = "thin"

@@ -1,5 +1,10 @@
 mod commands;
 mod scrcpy;
+// PR-7: typed error surface. Added but not yet consumed by legacy
+// commands — each command migrates individually while preserving the
+// existing wire envelopes. See src/error.rs.
+#[allow(dead_code)]
+pub mod error;
 use std::collections::HashMap;
 use std::sync::Arc;
 use parking_lot::Mutex;
