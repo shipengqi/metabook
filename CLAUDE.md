@@ -8,6 +8,9 @@ React 19 + Rust backend. Three functional pillars: mirroring/input, device
 management, and an embedded Rhai script engine for automation.
 
 For end-user features and workflow, see [GUIDE.md](GUIDE.md).
+For domain vocabulary (Device, Session, Coord, TauriClient, …), see
+[CONTEXT.md](CONTEXT.md).
+For decisions and their rationale, see [docs/adr/](docs/adr/).
 For the invariants that must survive every refactor, keep reading.
 
 ---

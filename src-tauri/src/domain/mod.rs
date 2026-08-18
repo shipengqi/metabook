@@ -18,6 +18,10 @@
 //!   teardown paths.
 //! - {@link scrcpy_installer}: GitHub release-metadata probing +
 //!   version comparison for the scrcpy auto-installer.
+//! - {@link scripts}: scaffolding for the eventual `ScriptRuntime`
+//!   deep module (plan §Phase 2 B8). Currently only holds OSS upload
+//!   + JPEG re-encoding; the Rhai engine + bindings + runner will
+//!   land in follow-up PRs.
 //!
 //! # What does NOT live here
 //!
@@ -32,3 +36,4 @@ pub mod binary;
 pub mod control_cleanup;
 pub mod scrcpy_installer;
 pub mod scrcpy_server;
+pub mod scripts;

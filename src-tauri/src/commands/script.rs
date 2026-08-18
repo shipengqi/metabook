@@ -148,93 +148,13 @@ fn collect_scripts(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<
 }
 
 // ─── Aliyun OSS upload ────────────────────────────────────────────────────────
+//
+// Moved to `crate::domain::scripts::oss` (PR-A of the ScriptRuntime split).
+// `OssConfig`, `oss_put`, and `png_to_jpeg` are re-exported below so the
+// existing call sites in this file (capture_burst + friends) keep their
+// terse names.
 
-struct OssConfig {
-    access_key_id: String,
-    access_key_secret: String,
-    bucket_name: String,
-    endpoint: String,
-}
-
-fn load_oss_config(scripts_dir: &str) -> Result<OssConfig, String> {
-    let path = std::path::Path::new(scripts_dir).join("configs").join("oss.json");
-    let s = std::fs::read_to_string(&path)
-        .map_err(|e| format!("Cannot read configs/oss.json: {}", e))?;
-    let v: serde_json::Value = serde_json::from_str(&s)
-        .map_err(|e| format!("Invalid configs/oss.json: {}", e))?;
-    Ok(OssConfig {
-        access_key_id:     v["access_key_id"].as_str().ok_or("missing access_key_id")?.to_string(),
-        access_key_secret: v["access_key_secret"].as_str().ok_or("missing access_key_secret")?.to_string(),
-        bucket_name:       v["bucket_name"].as_str().ok_or("missing bucket_name")?.to_string(),
-        endpoint:          v["endpoint"].as_str().ok_or("missing endpoint")?.to_string(),
-    })
-}
-
-/// Upload raw bytes to Aliyun OSS using HMAC-SHA1 auth.
-/// key = object key, e.g. "task/device/step_20240101_120000.jpg"
-fn oss_put(cfg: &OssConfig, key: &str, data: Vec<u8>, content_type: &str) -> Result<(), String> {
-    use hmac::{Hmac, Mac, KeyInit};
-    use sha1::Sha1;
-    use base64::{Engine, engine::general_purpose::STANDARD};
-
-    let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
-    let string_to_sign = format!(
-        "PUT\n\n{}\n{}\n/{}/{}",
-        content_type, date, cfg.bucket_name, key
-    );
-
-    let mut mac = Hmac::<Sha1>::new_from_slice(cfg.access_key_secret.as_bytes())
-        .map_err(|e| e.to_string())?;
-    mac.update(string_to_sign.as_bytes());
-    let sig = STANDARD.encode(mac.finalize().into_bytes());
-
-    // Strip scheme from endpoint to build host, e.g. "oss-cn-beijing.aliyuncs.com"
-    let host_part = cfg.endpoint.trim_start_matches("https://").trim_start_matches("http://");
-    let url = format!("https://{}.{}/{}", cfg.bucket_name, host_part, key);
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let resp = client.put(&url)
-        .header("Date", &date)
-        .header("Content-Type", content_type)
-        .header("Authorization", format!("OSS {}:{}", cfg.access_key_id, sig))
-        .body(data)
-        .send()
-        .map_err(|e| format!("OSS PUT failed: {}", e))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("OSS PUT {} returned {}", key, resp.status()));
-    }
-    Ok(())
-}
-
-/// Encode raw PNG bytes → JPEG at the given quality (0–100), optionally downscaling to max_width.
-fn png_to_jpeg(png: &[u8], quality: u8, max_width: u32) -> Result<Vec<u8>, String> {
-    use image::ImageReader;
-    use std::io::Cursor;
-
-    let img = ImageReader::new(Cursor::new(png))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?
-        .decode()
-        .map_err(|e| format!("PNG decode failed: {}", e))?;
-
-    let img = if max_width > 0 && img.width() > max_width {
-        let scale = max_width as f32 / img.width() as f32;
-        let new_h = (img.height() as f32 * scale) as u32;
-        img.resize(max_width, new_h, image::imageops::FilterType::Triangle)
-    } else {
-        img
-    };
-
-    let mut buf = Vec::new();
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
-    encoder.encode_image(&img).map_err(|e| format!("JPEG encode failed: {}", e))?;
-    Ok(buf)
-}
+use crate::domain::scripts::oss::{OssConfig, oss_put, png_to_jpeg};
 
 /// Load configs/ui_coords.json and resolve a coord key for the given device.
 fn resolve_coord(scripts_dir: &str, app: &tauri::AppHandle, device: &str, key: &str) -> Result<(i64, i64), String> {
@@ -653,7 +573,7 @@ pub fn build_rhai_engine() -> rhai::Engine {
             format!("_{}", &label[..label.len().min(20)].replace('/', "_").replace(' ', "_"))
         };
 
-        let oss_cfg = load_oss_config(&sd).ok();
+        let oss_cfg = OssConfig::load(&sd).ok();
         let task_name = task_name.to_string();
         let label = label.to_string();
 
