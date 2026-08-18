@@ -1,568 +1,168 @@
-import { useState, useEffect, useRef } from 'react';
-import { listen } from '@tauri-apps/api/event';
-import { useI18n } from '../i18n';
-import { useTauriClient } from '../services/TauriClientContext';
+/**
+ * `useScrcpy` — aggregator over the five deeper hooks.
+ *
+ * # Historical note
+ *
+ * Before PR-3 of the codebase-design refactor, this file was a 567-line
+ * "hydra" hook that owned devices, logs, config, theme, binary status,
+ * event subscriptions, and IPC calls. See the refactor plan at
+ * `.claude/plans/mattpocock-skills-improve-codebase-arch-lexical-blossom.md`
+ * for the reasoning behind splitting it into:
+ *
+ *   - {@link ./useTheme.ts}          — theme + colour mode
+ *   - {@link ./useLogs.ts}           — bounded log buffer + `scrcpy-log`
+ *   - {@link ./useBinaryStatus.ts}   — scrcpy binary + download flow
+ *   - {@link ./useDeviceRegistry.ts} — device list + pair/connect
+ *   - {@link ./useScrcpyConfig.ts}   — ScrcpyConfig + camera + push/install
+ *
+ * This file is now a **thin aggregator** that wires them together and
+ * exposes the same public surface as before, so `App.tsx`,
+ * `MultiDeviceView`, and every other consumer of `useScrcpy()` needs no
+ * change. The individual hooks are usable standalone in tests.
+ *
+ * # Wiring rules
+ *
+ * - Log lines flow from every hook → `useLogs.appendLog`.
+ * - `useBinaryStatus` fires `onDownloadComplete` → `refreshDevices` +
+ *   `checkScrcpy`; both are captured stably below so we don't loop.
+ * - Config initialisation is gated: on mount we synchronously read the
+ *   persisted `ScrcpyConfig` from localStorage BEFORE flipping the
+ *   `initialized` flag, so the debounced writer in `useScrcpyConfig`
+ *   doesn't overwrite it with the default.
+ * - The old `sessionRunning` derived flag is preserved.
+ */
+import { useEffect, useRef, useState } from 'react';
+import { useTheme } from './useTheme';
+import { useLogs } from './useLogs';
+import { useBinaryStatus } from './useBinaryStatus';
+import { useDeviceRegistry } from './useDeviceRegistry';
+import { useScrcpyConfig, type ScrcpyConfig } from './useScrcpyConfig';
 
-export interface RenderDriverOption {
-    id: string;
-    label: string;
-}
-
-export interface RenderDriverSupport {
-    hostOs: string;
-    supportsRenderDriver: boolean;
-    supportedDrivers: RenderDriverOption[];
-}
-
-export interface ScrcpyConfig {
-    device: string;
-    sessionMode: string;
-    bitrate?: number;
-    fps?: number;
-    stayAwake?: boolean;
-    turnOff?: boolean;
-    scrcpyPath?: string;
-    rotation?: string;
-    res?: string;
-    hidKeyboard?: boolean;
-    hidMouse?: boolean;
-    keepActive?: boolean;
-}
+// Re-export shared types for backwards compatibility with earlier callers
+// that imported them from this file directly.
+export type { ScrcpyConfig } from './useScrcpyConfig';
+export type { RenderDriverOption, RenderDriverSupport } from './useBinaryStatus';
 
 export function useScrcpy() {
-    const { t } = useI18n();
-    const tauri = useTauriClient();
-    const [devices, setDevices] = useState<string[]>([]);
-    const [offlineDevices, setOfflineDevices] = useState<string[]>([]);
-    const [logs, setLogs] = useState<string[]>([]);
-    const [activeDevice, setActiveDevice] = useState<string>("");
-    const [status, setStatus] = useState<string>("");
-    const [downloadProgress, setDownloadProgress] = useState<number>(0);
-    const [isDownloading, setIsDownloading] = useState(false);
-    const [scrcpyStatus, setScrcpyStatus] = useState<{ found: boolean, message: string }>({ found: false, message: t('common.loading') });
-    const [isAutoConnect, setIsAutoConnect] = useState<boolean>(true);
     const [isInitialized, setIsInitialized] = useState(false);
-    const [runningDevices, setRunningDevices] = useState<string[]>([]);
-    const [defaultRecordPath, setDefaultRecordPath] = useState<string>("");
-    const [detectedCameras, setDetectedCameras] = useState<{ id: string, name: string }[]>([]);
-    const [renderDriverSupport, setRenderDriverSupport] = useState<RenderDriverSupport>({
-        hostOs: 'unknown',
-        supportsRenderDriver: false,
-        supportedDrivers: []
-    });
-    const [isRefreshing, setIsRefreshing] = useState(false);
-    const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
-    // Removed mdnsDevices state
-    const [theme, setTheme] = useState("ultraviolet");
-    const [colorMode, setColorModeState] = useState<'light' | 'dark' | 'system'>(() => {
-        try {
-            return (localStorage.getItem('scrcpy_color_mode') as 'light' | 'dark' | 'system') || 'system';
-        } catch {
-            return 'system';
-        }
-    });
-    const [config, setConfig] = useState<ScrcpyConfig>({
-        device: "",
-        sessionMode: "mirror",
-        bitrate: 1,
-        fps: 10,
-        stayAwake: false,
-        turnOff: false,
-        res: "800",
-        hidKeyboard: false,
-        hidMouse: false,
-        keepActive: false,
-    });
-    const prevDevicesRef = useRef<string[]>([]);
 
+    const logs = useLogs();
+    const theme = useTheme({ initialized: isInitialized });
+    // Shared ref: the config hook reads `activeDevice` for `-s <serial>`
+    // auto-injection, but the registry hook is the one that owns it.
+    // Passing a ref (not a value) breaks the circular dependency —
+    // registry writes into it on every render below.
+    const activeDeviceRef = useRef<string | undefined>(undefined);
+
+    // Order: config first so registry can read `config.scrcpyPath`.
+    const config = useScrcpyConfig({
+        initialized: isInitialized,
+        appendLog: logs.appendLog,
+        activeDeviceRef,
+    });
+    const registry = useDeviceRegistry({
+        scrcpyPath: config.config.scrcpyPath,
+        appendLog: logs.appendLog,
+    });
+
+    // Keep the shared ref in sync with the registry's activeDevice.
+    // Also mirror the pre-split behaviour of clearing the detected-
+    // cameras cache whenever the active device changes.
     useEffect(() => {
-
-        const savedAuto = localStorage.getItem('scrcpy_auto_connect');
-        if (savedAuto !== null) {
-            setIsAutoConnect(savedAuto === 'true');
+        const prev = activeDeviceRef.current;
+        activeDeviceRef.current = registry.activeDevice;
+        if (prev !== registry.activeDevice) {
+            config.clearDetectedCameras();
         }
+        // config.clearDetectedCameras is stable (useCallback);
+        // adding it would still be safe but is not required.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [registry.activeDevice]);
 
-        const savedTheme = localStorage.getItem('scrcpy_theme');
-        if (savedTheme) {
-            setTheme(savedTheme);
-        }
+    // Wire the download-complete → device rescan callback. We route this
+    // through a stable reference to avoid re-subscribing `scrcpy-status`
+    // every render.
+    const binary = useBinaryStatus({
+        appendLog: logs.appendLog,
+        onDownloadComplete: (payload: string) => {
+            // `payload` is the resolved scrcpy path from the Rust side.
+            registry.refreshDevices(payload);
+        },
+    });
 
+    // Initialisation pass: hydrate the persisted `ScrcpyConfig`,
+    // fire the initial scrcpy probe with the saved path, then flip the
+    // `initialized` flag so downstream writers become active.
+    useEffect(() => {
         const savedConfig = localStorage.getItem('scrcpy_config');
         if (savedConfig) {
             try {
-                const parsed = JSON.parse(savedConfig);
-                setConfig(prev => ({ ...prev, ...parsed }));
-                // Initial check with saved path if it exists
+                const parsed = JSON.parse(savedConfig) as Partial<ScrcpyConfig>;
+                config.setConfig((prev) => ({ ...prev, ...parsed }));
                 if (parsed.scrcpyPath) {
-                    checkScrcpy(parsed.scrcpyPath);
+                    // Fire-and-forget: the check writes to `scrcpyStatus`
+                    // and triggers onboarding if not found.
+                    binary.checkScrcpy(parsed.scrcpyPath);
                 }
             } catch (e) {
-                console.error("Failed to parse saved config", e);
+                console.error('Failed to parse saved config', e);
             }
         }
-
-        const initPaths = async () => {
-            try {
-                const defaultDir = await tauri.getVideosDir();
-                setDefaultRecordPath(defaultDir);
-                return defaultDir;
-            } catch (e) {
-                console.error("Failed to fetch videos dir", e);
-                return "";
-            }
-        };
-
-        const initStart = async () => {
-            await initPaths();
-            setIsInitialized(true);
-        };
-
-        initStart();
+        setIsInitialized(true);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
-
-    // Persist changes (debounced — sliders/inputs otherwise thrash localStorage on every keystroke)
-    useEffect(() => {
-        if (!isInitialized) return;
-        const id = setTimeout(() => {
-            localStorage.setItem('scrcpy_config', JSON.stringify(config));
-        }, 400);
-        return () => clearTimeout(id);
-    }, [config, isInitialized]);
-
-    useEffect(() => {
-        if (!isInitialized) return;
-        localStorage.setItem('scrcpy_theme', theme);
-        document.documentElement.setAttribute('data-theme', theme);
-    }, [theme, isInitialized]);
-
-    useEffect(() => {
-        const applyMode = (dark: boolean) => {
-            document.documentElement.setAttribute('data-mode', dark ? 'dark' : 'light');
-        };
-        if (colorMode === 'system') {
-            const mq = window.matchMedia('(prefers-color-scheme: dark)');
-            applyMode(mq.matches);
-            const handler = (e: MediaQueryListEvent) => applyMode(e.matches);
-            mq.addEventListener('change', handler);
-            return () => mq.removeEventListener('change', handler);
-        } else {
-            applyMode(colorMode === 'dark');
-        }
-    }, [colorMode]);
-
-    const setColorMode = (mode: 'light' | 'dark' | 'system') => {
-        setColorModeState(mode);
-        localStorage.setItem('scrcpy_color_mode', mode);
-    };
-
-    // Clear detected cameras when device changes
-    useEffect(() => {
-        setDetectedCameras([]);
-    }, [activeDevice]);
-
-
-
-    const toggleAutoConnect = (val: boolean) => {
-        setIsAutoConnect(val);
-        localStorage.setItem('scrcpy_auto_connect', val.toString());
-    };
-
-    useEffect(() => {
-        const unlistenLog = listen<string>('scrcpy-log', (event) => {
-            const newLines = event.payload.split('\n');
-            // Cheaper than [...prev.slice(...), ...newLines] — one concat + slice, not two spreads.
-            setLogs(prev => {
-                const merged = prev.concat(newLines);
-                return merged.length > 100 ? merged.slice(merged.length - 100) : merged;
-            });
-        });
-
-        const unlistenStatus = listen<any>('scrcpy-status', (event) => {
-            const data = event.payload;
-            if (data.device && typeof data.running === 'boolean') {
-                setRunningDevices(prev => {
-                    if (data.running) {
-                        return [...new Set([...prev, data.device])];
-                    } else {
-                        return prev.filter(d => d !== data.device);
-                    }
-                });
-            } else if (data.type === 'downloading') {
-                setIsDownloading(true);
-                setStatus(data.message);
-            } else if (data.type === 'download-progress') {
-                setDownloadProgress(data.percent);
-            } else if (data.type === 'download-complete') {
-                setIsDownloading(false);
-                setStatus(t('logs.downloadComplete'));
-                refreshDevices(data.message);
-                checkScrcpy(); // Re-check binary status
-            }
-        });
-
-        return () => {
-            unlistenLog.then(f => f());
-            unlistenStatus.then(f => f());
-        };
-    }, [t]);
-
-    const [historyDevices, setHistoryDevices] = useState<string[]>([]);
-
-    // Load history on mount
-    useEffect(() => {
-        const savedHistory = localStorage.getItem('scrcpy_history');
-        if (savedHistory) {
-            try {
-                setHistoryDevices(JSON.parse(savedHistory));
-            } catch (e) {
-                console.error("Failed to parse history", e);
-            }
-        }
-    }, []);
-
-    const addToHistory = (ip: string) => {
-        if (!ip.includes(':')) return; // Only add valid IP:Port combos
-        setHistoryDevices(prev => {
-            const next = [ip, ...prev.filter(d => d !== ip)].slice(0, 10); // Keep last 10 unique
-            localStorage.setItem('scrcpy_history', JSON.stringify(next));
-            return next;
-        });
-    };
-
-    const clearHistory = () => {
-        setHistoryDevices([]);
-        localStorage.removeItem('scrcpy_history');
-    };
-
-    const refreshDevices = async (customPath?: string, silent: boolean = false) => {
-        if (isRefreshing) return;
-        setIsRefreshing(true);
-        try {
-            const res = await tauri.getDevices(customPath || config.scrcpyPath);
-
-            if (!res.error) {
-                const newDevices = res.devices as string[];
-                const newOfflineDevices = (res.offline_devices as string[]) || [];
-                const prevDevices = prevDevicesRef.current;
-
-                // Identify connections/disconnections
-                const added = newDevices.filter(d => !prevDevices.includes(d));
-                const removed = prevDevices.filter(d => !newDevices.includes(d));
-
-                added.forEach(device => {
-                    setLogs(prev => [...prev.slice(-100), t('logs.newDeviceDiscovered', { device })]);
-                });
-
-                removed.forEach(device => {
-                    setLogs(prev => [...prev.slice(-100), t('logs.deviceDisconnected', { device })]);
-                });
-
-                setDevices(newDevices);
-                setOfflineDevices(newOfflineDevices);
-                prevDevicesRef.current = newDevices;
-
-                if (!silent && added.length === 0 && removed.length === 0) {
-                    setLogs(prev => [...prev.slice(-100), t('logs.discoveryActive', { count: newDevices.length })]);
-                }
-
-                if (newDevices.length > 0 && !activeDevice) {
-                    setActiveDevice(newDevices[0]);
-                }
-            } else {
-                setLogs(prev => [...prev.slice(-100), t('logs.discoveryError', { error: res.error })]);
-            }
-        } catch (e) {
-            console.error(e);
-            setLogs(prev => [...prev.slice(-100), t('logs.errorRefreshingDevices', { error: String(e) })]);
-        } finally {
-            setIsRefreshing(false);
-        }
-    };
-
-    const downloadScrcpy = async () => {
-        try {
-            setIsDownloading(true);
-            await tauri.downloadScrcpy();
-        } catch (e: any) {
-            setIsDownloading(false);
-            setLogs(prev => [...prev, t('logs.downloadError', { error: String(e) })]);
-        }
-    };
-
-    const checkScrcpy = async (customPath?: string) => {
-        try {
-            // If customPath is explicitly provided (even as undefined/null for reset), use it.
-            // Otherwise, use the saved path from config.
-            const pathToCheck = customPath !== undefined ? customPath : config.scrcpyPath;
-            const res = await tauri.checkScrcpy(pathToCheck);
-            setScrcpyStatus(res);
-
-            if (res.found) {
-                try {
-                    const renderRes = await tauri.getRenderDrivers(pathToCheck);
-                    setRenderDriverSupport({
-                        hostOs: renderRes?.hostOs || 'unknown',
-                        supportsRenderDriver: !!renderRes?.supportsRenderDriver,
-                        supportedDrivers: (Array.isArray(renderRes?.supportedDrivers) ? renderRes.supportedDrivers : []) as unknown as RenderDriverOption[]
-                    });
-                } catch {
-                    setRenderDriverSupport({
-                        hostOs: 'unknown',
-                        supportsRenderDriver: false,
-                        supportedDrivers: []
-                    });
-                }
-            } else {
-                setRenderDriverSupport({
-                    hostOs: 'unknown',
-                    supportsRenderDriver: false,
-                    supportedDrivers: []
-                });
-            }
-
-            // Auto-trigger onboarding if not found
-            if (!res.found) {
-                setIsOnboardingOpen(true);
-            }
-
-            return res.found;
-        } catch (e: any) {
-            setScrcpyStatus({ found: false, message: t('logs.genericError', { error: String(e) }) });
-            return false;
-        }
-    };
-
-    const pairDevice = async (ip: string, code: string, customPath?: string) => {
-        try {
-            const res = await tauri.adbPair(ip, code, customPath || config.scrcpyPath);
-            if (res.success) {
-                setLogs(prev => [...prev.slice(-100), t('logs.successfullyPaired', { ip })]);
-                await refreshDevices(customPath, true);
-            } else {
-                setLogs(prev => {
-                    const msgs = [t('logs.pairingFailed', { message: String(res.message) })];
-                    if (typeof res.message === 'string' && res.message.includes('protocol fault')) {
-                        msgs.push(t('logs.pairingProtocolFault'));
-                    }
-                    return [...prev.slice(-100), ...msgs];
-                });
-            }
-            return res;
-        } catch (e: any) {
-            setLogs(prev => [...prev.slice(-100), t('logs.pairingError', { error: String(e) })]);
-            return { success: false, message: e };
-        }
-    };
-
-    const connectDevice = async (ip: string, customPath?: string) => {
-        setIsRefreshing(true);
-        try {
-            // Attempt 1: Connect
-            let res = await tauri.adbConnect(ip, customPath || config.scrcpyPath);
-
-            // Retry Logic: If failed, try to disconnect first then reconnect
-            if (!res.success && typeof res.message === 'string' && (res.message.includes('failed to connect') || res.message.includes('cannot connect'))) {
-                setLogs(prev => [...prev.slice(-100), t('logs.connectionFailedRetrying')]);
-                // Force disconnect to clear ghost state
-                await tauri.runTerminalCommand(`adb disconnect ${ip}`, undefined, customPath || config.scrcpyPath);
-                // Small delay
-                await new Promise(r => setTimeout(r, 500));
-                // Attempt 2
-                res = await tauri.adbConnect(ip, customPath || config.scrcpyPath);
-            }
-
-            if (res.success) {
-                setLogs(prev => [...prev.slice(-100), t('logs.connectedSuccessfully', { ip })]);
-                addToHistory(ip);
-
-                // Allow ADB to settle and state to update
-                await new Promise(r => setTimeout(r, 1000));
-
-                setIsRefreshing(false); // Enable refreshDevices to run
-                await refreshDevices(customPath || config.scrcpyPath, true);
-            } else {
-                setLogs(prev => {
-                    const msgs = [t('logs.connectionFailed', { message: String(res.message) })];
-                    // Smart tip for stale ports
-                    if (typeof res.message === 'string' && (res.message.includes('failed to connect') || res.message.includes('cannot connect'))) {
-                        msgs.push(t('logs.connectionStaleTip'));
-                    }
-                    return [...prev.slice(-100), ...msgs];
-                });
-            }
-            return res;
-        } catch (e: any) {
-            setLogs(prev => [...prev.slice(-100), t('logs.connectionError', { error: String(e) })]);
-            return { success: false, message: e };
-        } finally {
-            setIsRefreshing(false);
-        }
-    };
-
-    const disconnectDevice = async (ip: string) => {
-        await tauri.adbDisconnect(ip, config.scrcpyPath);
-        await refreshDevices();
-    };
-
-    const listScrcpyOptions = async (device: string, arg: string, customPath?: string) => {
-        try {
-            setLogs(prev => [...prev.slice(-100), t('logs.runningScrcpyArg', { arg })]);
-            const res = await tauri.listScrcpyOptions(device, arg, customPath || config.scrcpyPath);
-            if (res.output) {
-                const lines = res.output.split('\n');
-                setLogs(prev => [...prev.slice(-100), ...lines]);
-
-                // Parse cameras if requested
-                if (arg === '--list-cameras') {
-                    const cameras: { id: string, name: string }[] = [];
-                    lines.forEach((line: string) => {
-                        const trimmedLine = line.trim();
-                        // New format (scrcpy 3.x): "    --camera-id=0    (back, 4080x3060, fps=[15, 20, 24, 30])"
-                        // Old format: "    - [0] (3264x2448) back, macro"
-                        const newMatch = trimmedLine.match(/--camera-id=(\w+)\s*\((.*?)\)/);
-                        const oldMatch = trimmedLine.match(/^(?:-\s*)?\[(\w+)\]\s*\((.*?)\)\s*(.*)/);
-
-                        if (newMatch) {
-                            const id = newMatch[1];
-                            const details = newMatch[2]; // e.g. "back, 4080x3060, fps=[...]"
-                            cameras.push({
-                                id,
-                                name: `${id}: ${details}`
-                            });
-                        } else if (oldMatch) {
-                            const id = oldMatch[1];
-                            const resolution = oldMatch[2];
-                            const metadata = oldMatch[3].replace(/\r$/, '').trim();
-                            cameras.push({
-                                id,
-                                name: `${id}: ${metadata || 'Camera'} (${resolution})`
-                            });
-                        }
-                    });
-                    if (cameras.length > 0) {
-                        setDetectedCameras(cameras);
-                    } else {
-                        setLogs(prev => [...prev, t('logs.noCamerasParsed')]);
-                    }
-                }
-            }
-            return res;
-        } catch (e: any) {
-            setLogs(prev => [...prev.slice(-100), t('logs.genericError', { error: String(e) })]);
-            return { success: false, message: e };
-        }
-    };
-
-    const pushFile = async (device: string, filePath: string, customPath?: string) => {
-        try {
-            setLogs(prev => [...prev.slice(-100), t('logs.pushingFile', { device, filePath })]);
-            const res = await tauri.pushFile(device, filePath, customPath || config.scrcpyPath);
-            setLogs(prev => [...prev.slice(-100), t('logs.adbPrefix', { message: String(res.message) })]);
-            return res;
-        } catch (e: any) {
-            setLogs(prev => [...prev.slice(-100), t('logs.genericError', { error: String(e) })]);
-            return { success: false, message: e };
-        }
-    };
-
-    const installApk = async (device: string, filePath: string, customPath?: string) => {
-        try {
-            setLogs(prev => [...prev.slice(-100), t('logs.installingApk', { device, filePath })]);
-            const res = await tauri.installApk(device, filePath, customPath || config.scrcpyPath);
-            setLogs(prev => [...prev.slice(-100), t('logs.adbPrefix', { message: String(res.message) })]);
-            return res;
-        } catch (e: any) {
-            setLogs(prev => [...prev.slice(-100), t('logs.genericError', { error: String(e) })]);
-            return { success: false, message: e };
-        }
-    };
-
-    const runTerminalCommand = async (command: string, customPath?: string) => {
-        try {
-            // Check if user specifically typed scrcpy or adb to format log nicely
-            const lower = command.trim().toLowerCase();
-            const prefix = (lower.startsWith('scrcpy') || lower.startsWith('adb')) ? '' : 'adb ';
-            setLogs(prev => [...prev.slice(-100), `> ${prefix}${command}`]);
-
-            const res = await tauri.runTerminalCommand(
-                command,
-                activeDevice,
-                customPath || config.scrcpyPath,
-            );
-
-            if (res.stdout) {
-                const lines = res.stdout.trim().split('\n');
-                setLogs(prev => [...prev.slice(-100), ...lines]);
-            }
-            if (res.stderr) {
-                const lines = res.stderr.trim().split('\n').map((l: string) => `[${res.binary?.toUpperCase() || 'ERR'}] ${l}`);
-                setLogs(prev => [...prev.slice(-100), ...lines]);
-            }
-            return res;
-        } catch (e: any) {
-            setLogs(prev => [...prev.slice(-100), t('logs.commandFailed', { error: String(e) })]);
-            return { success: false, message: e };
-        }
-    };
-
-    const clearLogs = () => setLogs([]);
-
-    // Push-driven device list refresh (§3.2). Rust runs a background task
-    // that subscribes to `adb host:track-devices` and emits an event on
-    // every change (plug / unplug / auth / offline). We just react to it
-    // by re-invoking get_devices — no more 15s polling.
-    useEffect(() => {
-        let mounted = true;
-        let unlisten: (() => void) | null = null;
-        listen('device-list-changed', () => {
-            if (mounted) refreshDevices(undefined, true);
-        }).then(fn => { unlisten = fn; if (!mounted) fn(); });
-        return () => { mounted = false; unlisten?.(); };
-    }, [config.scrcpyPath]);
 
     return {
-        devices,
-        offlineDevices,
-        logs,
-        setLogs,
-        clearLogs,
-        isDownloading,
-        downloadProgress,
-        status,
-        refreshDevices,
-        downloadScrcpy,
-        activeDevice,
-        setActiveDevice,
-        checkScrcpy,
-        scrcpyStatus,
-        pairDevice,
-        connectDevice,
-        disconnectDevice,
-        listScrcpyOptions,
-        runTerminalCommand,
-        isAutoConnect,
-        toggleAutoConnect,
-        runningDevices,
-        defaultRecordPath,
-        detectedCameras,
-        renderDriverSupport,
-        isRefreshing,
-        config,
-        setConfig,
-        theme,
-        setTheme,
-        colorMode,
-        setColorMode,
-        pushFile,
-        installApk,
-        historyDevices,
-        clearHistory,
-        sessionRunning: runningDevices.includes(activeDevice || ''),
-        isOnboardingOpen,
-        setIsOnboardingOpen,
-        completeOnboarding: () => {
-            localStorage.setItem('scrcpy_onboarding_done', 'true');
-            setIsOnboardingOpen(false);
-        }
+        // ── Logs ────────────────────────────────────────────────────────
+        logs: logs.logs,
+        setLogs: logs.setLogs,
+        clearLogs: logs.clearLogs,
+
+        // ── Theme ───────────────────────────────────────────────────────
+        theme: theme.theme,
+        setTheme: theme.setTheme,
+        colorMode: theme.colorMode,
+        setColorMode: theme.setColorMode,
+
+        // ── Binary status / download / onboarding ──────────────────────
+        scrcpyStatus: binary.scrcpyStatus,
+        isDownloading: binary.isDownloading,
+        downloadProgress: binary.downloadProgress,
+        status: binary.status,
+        renderDriverSupport: binary.renderDriverSupport,
+        defaultRecordPath: binary.defaultRecordPath,
+        checkScrcpy: binary.checkScrcpy,
+        downloadScrcpy: binary.downloadScrcpy,
+        isOnboardingOpen: binary.isOnboardingOpen,
+        setIsOnboardingOpen: binary.setIsOnboardingOpen,
+        completeOnboarding: binary.completeOnboarding,
+
+        // ── Device registry ────────────────────────────────────────────
+        devices: registry.devices,
+        offlineDevices: registry.offlineDevices,
+        activeDevice: registry.activeDevice,
+        setActiveDevice: registry.setActiveDevice,
+        runningDevices: registry.runningDevices,
+        isRefreshing: registry.isRefreshing,
+        isAutoConnect: registry.isAutoConnect,
+        toggleAutoConnect: registry.toggleAutoConnect,
+        historyDevices: registry.historyDevices,
+        clearHistory: registry.clearHistory,
+        refreshDevices: registry.refreshDevices,
+        pairDevice: registry.pairDevice,
+        connectDevice: registry.connectDevice,
+        disconnectDevice: registry.disconnectDevice,
+
+        // ── Config + ad-hoc device ops ─────────────────────────────────
+        config: config.config,
+        setConfig: config.setConfig,
+        detectedCameras: config.detectedCameras,
+        listScrcpyOptions: config.listScrcpyOptions,
+        pushFile: config.pushFile,
+        installApk: config.installApk,
+        runTerminalCommand: config.runTerminalCommand,
+
+        // ── Derived ────────────────────────────────────────────────────
+        sessionRunning: registry.runningDevices.includes(registry.activeDevice || ''),
     };
 }
