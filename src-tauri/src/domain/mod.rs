@@ -11,6 +11,8 @@
 //! - {@link binary}: the 5-tier binary-resolution fallback for
 //!   `adb`, `scrcpy`, and related executables.
 //! - {@link adb}: `AdbClient` — the typed façade over the `adb` CLI.
+//! - {@link scrcpy_server}: locate the `scrcpy-server` jar given a
+//!   `scrcpy` binary path.
 //!
 //! # What does NOT live here
 //!
@@ -22,3 +24,4 @@
 
 pub mod adb;
 pub mod binary;
+pub mod scrcpy_server;

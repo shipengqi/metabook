@@ -4,6 +4,7 @@ use crate::{ControlState, ScrcpyState, MirrorState};
 use crate::scrcpy::control_msg::ScrcpyControlMsg;
 use crate::scrcpy::control_socket::ControlSocket;
 use crate::scrcpy::constant::{MotionEventAction, MotionEventButtons, Keycode, KeyEventAction, MetaState};
+use crate::domain::scrcpy_server::locate_server_jar;
 use tokio::net::TcpStream;
 use tokio::time::{timeout, Duration};
 use tokio::sync::broadcast;
@@ -47,37 +48,11 @@ async fn start_server_and_connect(
     adb_path: &str,
     headless: bool,
 ) -> Result<(), String> {
-    // Find scrcpy-server next to the scrcpy binary, resolving symlinks.
-    // get_binary_path may return just "scrcpy" if it's on PATH, so resolve via `which`.
+    // Find scrcpy-server next to the scrcpy binary (bundled/portable
+    // layout) or at `<prefix>/share/scrcpy/scrcpy-server` (Homebrew).
+    // See domain/scrcpy_server.rs for the two-fallback rationale.
     let scrcpy_bin = get_binary_path("scrcpy", None);
-    let resolved = if std::path::Path::new(&scrcpy_bin).is_absolute() {
-        std::fs::canonicalize(&scrcpy_bin).unwrap_or_else(|_| scrcpy_bin.clone().into())
-    } else {
-        // Ask the shell where scrcpy actually lives
-        std::process::Command::new("sh")
-            .args(["-c", &format!("which {}", scrcpy_bin)])
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|s| std::path::PathBuf::from(s.trim()))
-            .and_then(|p| std::fs::canonicalize(&p).ok())
-            .unwrap_or_else(|| scrcpy_bin.clone().into())
-    };
-    // Bundled/portable layout: scrcpy-server sits alongside the scrcpy binary.
-    // Homebrew/system layout:  scrcpy-server lives at <prefix>/share/scrcpy/scrcpy-server.
-    let server_jar = resolved
-        .parent()
-        .map(|bin_dir| bin_dir.join("scrcpy-server"))
-        .filter(|p| p.exists())
-        .or_else(|| {
-            resolved
-                .parent()                          // bin/
-                .and_then(|p| p.parent())          // scrcpy-VERSION/ or prefix/
-                .map(|p| p.join("share/scrcpy/scrcpy-server"))
-                .filter(|p| p.exists())
-        })
-        .ok_or_else(|| format!("scrcpy-server not found (resolved scrcpy to {})", resolved.display()))?;
-
+    let server_jar = locate_server_jar(&scrcpy_bin)?;
     let server_jar_str = server_jar.to_string_lossy().to_string();
     eprintln!("[start_server] pushing {} to device {}", server_jar_str, device);
 
@@ -422,31 +397,9 @@ pub async fn start_mirror_stream(
         let _ = c.wait().await;
     }
 
-    // Locate scrcpy-server jar
+    // Locate scrcpy-server jar (see domain/scrcpy_server.rs).
     let scrcpy_bin = get_binary_path("scrcpy", None);
-    let resolved = if std::path::Path::new(&scrcpy_bin).is_absolute() {
-        std::fs::canonicalize(&scrcpy_bin).unwrap_or_else(|_| scrcpy_bin.clone().into())
-    } else {
-        std::process::Command::new("sh")
-            .args(["-c", &format!("which {}", scrcpy_bin)])
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|s| std::path::PathBuf::from(s.trim()))
-            .and_then(|p| std::fs::canonicalize(&p).ok())
-            .unwrap_or_else(|| scrcpy_bin.clone().into())
-    };
-    let server_jar = resolved
-        .parent()
-        .map(|d| d.join("scrcpy-server"))
-        .filter(|p| p.exists())
-        .or_else(|| {
-            resolved.parent().and_then(|p| p.parent())
-                .map(|p| p.join("share/scrcpy/scrcpy-server"))
-                .filter(|p| p.exists())
-        })
-        .ok_or_else(|| format!("scrcpy-server not found (resolved scrcpy to {})", resolved.display()))?;
-
+    let server_jar = locate_server_jar(&scrcpy_bin)?;
     let server_jar_str = server_jar.to_string_lossy().to_string();
 
     // Push server to device
