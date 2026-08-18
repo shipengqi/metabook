@@ -13,7 +13,9 @@ A GUI for [scrcpy](https://github.com/Genymobile/scrcpy) built with Tauri v2, Re
 - [Node.js](https://nodejs.org/) (v18+)
 - [Rust](https://rust-lang.org/) & Cargo
 - [Tauri v2 Prerequisites](https://v2.tauri.app/start/prerequisites/)
-- [Python](https://www.python.org/) 3.8+ (required for scripts)
+
+> Python is **not** required. Automation runs on an embedded Rhai
+> interpreter in the Rust backend — no external language runtime.
 
 ### Build
 
@@ -80,50 +82,39 @@ Tauri requires the Rust crate (`tauri`) and the NPM package (`@tauri-apps/api`, 
 
 > **Why not let Dependabot handle it?** Dependabot opens separate PRs for npm and cargo, which land independently and break the version alignment check. The [dependabot config](.github/dependabot.yml) therefore restricts `@tauri-apps/*` to patch-only auto-updates. Minor/major bumps must be done manually across both ecosystems in a single commit.
 
-## Scripts (Python)
+## Directory layout
 
-The `scripts/` directory contains Python automation scripts for controlling Android devices.
+Two top-level directories have similar names but very different roles:
 
-### Requirements
+- **`scripts/`** — build tooling. Currently contains one Node script,
+  `prepare-binaries.mjs`, which downloads the pinned scrcpy release and
+  unpacks it into `src-tauri/binaries/scrcpy-bin/` so Tauri can bundle it.
+- **`automation/`** — runtime data for the app's Rhai script engine. Ships
+  with sample scripts (`automation/dy/`, `automation/examples/`) and
+  gitignored config files (`automation/configs/`). Users typically point the
+  app at this directory — or a copy of it — via the "scripts directory" setting.
 
-- Python 3.8+
+## Automation scripts (Rhai)
 
-Optional dependencies (only install what your scripts need):
+Metabook embeds a [Rhai](https://rhai.rs/) interpreter in the Rust backend —
+no Python or other language runtime needed. Scripts have extension `.rhai`
+and can call built-in functions like `tap(x, y)`, `swipe(...)`,
+`type_text(...)`, `shell(...)`, `screenshot_save(...)`, `fetch_task(...)`,
+and `coord("some_key")` (which reads resolution-adaptive coordinates from
+`automation/configs/ui_coords.json`).
 
-```bash
-# Image matching: screenshot(), find_image(), wait_image()
-pip install opencv-python-headless numpy
-
-# OCR text recognition: find_text(), wait_text()
-pip install "rapidocr>=3.9" onnxruntime
-
-# OSS screenshot upload: capture_burst() with oss= parameter
-pip install oss2
-```
-
-> **Important**: Make sure you install into the same Python that runs the scripts.
-> If you see `ModuleNotFoundError`, use the exact interpreter path shown in the error message:
-> ```bash
-> /path/to/python -m pip install <package>
-> ```
-
-If the download is slow, use a mirror:
-
-```bash
-pip install opencv-python-headless numpy oss2 -i https://pypi.tuna.tsinghua.edu.cn/simple
-pip install "rapidocr>=3.9" onnxruntime -i https://pypi.tuna.tsinghua.edu.cn/simple
-```
+See [GUIDE.md](GUIDE.md) for the full built-in API and worked examples.
 
 ### Configuration
 
 Copy the example files and fill in your credentials:
 
 ```bash
-cp scripts/configs/backend.json.example scripts/configs/backend.json
-cp scripts/configs/oss.json.example scripts/configs/oss.json
+cp automation/configs/backend.json.example automation/configs/backend.json
+cp automation/configs/oss.json.example automation/configs/oss.json
 ```
 
-`backend.json` — backend URL and API key:
+`backend.json` — backend URL and API key (consumed by `fetch_task(...)`):
 
 ```json
 {
@@ -135,7 +126,8 @@ cp scripts/configs/oss.json.example scripts/configs/oss.json
 }
 ```
 
-`oss.json` — Aliyun OSS credentials (required for screenshot upload):
+`oss.json` — Aliyun OSS credentials (only required if a script uploads
+screenshots to OSS):
 
 ```json
 {
@@ -148,12 +140,11 @@ cp scripts/configs/oss.json.example scripts/configs/oss.json
 
 Both files are gitignored — never commit real credentials.
 
-### Running a Script
+### Running a script
 
-```bash
-cd scripts
-python examples/example.py
-```
+Launch the Metabook app, connect one or more devices, choose the
+`automation/` directory as your scripts folder, pick a `.rhai` file, and run.
+Scripts execute concurrently across all selected devices.
 
 ## NixOS (flakes)
 
