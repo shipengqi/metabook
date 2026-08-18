@@ -4,6 +4,7 @@ import "./index.css";
 import App from "./App";
 import DeviceControlWindow from "./windows/DeviceControlWindow";
 import { I18nProvider } from "./i18n";
+import { TauriClientProvider } from "./services/TauriClientContext";
 
 const isDeviceWindow = window.location.pathname === '/device-window';
 
@@ -14,10 +15,15 @@ const Root: React.ComponentType<{ children: React.ReactNode }> = import.meta.env
   ? ({ children }) => <>{children}</>
   : ({ children }) => <React.StrictMode>{children}</React.StrictMode>;
 
+// `TauriClientProvider` (no `value` prop) supplies the production
+// `defaultTauriClient` singleton to every descendant via `useTauriClient()`.
+// Tests inject a `FakeTauriClient` by mounting their own provider inside.
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <Root>
-    <I18nProvider>
-      {isDeviceWindow ? <DeviceControlWindow /> : <App />}
-    </I18nProvider>
+    <TauriClientProvider>
+      <I18nProvider>
+        {isDeviceWindow ? <DeviceControlWindow /> : <App />}
+      </I18nProvider>
+    </TauriClientProvider>
   </Root>,
 );

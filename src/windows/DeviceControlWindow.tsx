@@ -1,6 +1,6 @@
 import React from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import DeviceStream, { type StreamConfig } from '../components/group/DeviceStream';
+import { useTauriClient } from '../services/TauriClientContext';
 
 /**
  * Build the effective `StreamConfig` for a given device by merging the global
@@ -36,6 +36,7 @@ export default function DeviceControlWindow() {
   const targets = params.get('targets')?.split(',').filter(Boolean) ?? [master];
   const followers = targets.filter(t => t !== master);
 
+  const tauri = useTauriClient();
   const [streamSize, setStreamSize] = React.useState<{ w: number; h: number }>({ w: 0, h: 0 });
   // master is ready once start_mirror_stream resolves and the decoder is live
   const [masterReady, setMasterReady] = React.useState(false);
@@ -54,7 +55,7 @@ export default function DeviceControlWindow() {
 
   const handleListenerReady = React.useCallback(() => {
     // Ask the encoder for a fresh keyframe now that the frontend is decoding.
-    invoke('reset_device_video', { device: master }).catch(console.error);
+    tauri.resetDeviceVideo(master).catch(console.error);
     // On some devices the scrcpy server closes the control TCP connection
     // immediately after accepting it (device-specific behaviour). The
     // reset_device_video write above will trigger the writer task to detect the
@@ -63,11 +64,11 @@ export default function DeviceControlWindow() {
     // ~700 ms headless-server fallback if it was evicted). Only then unlock
     // the canvas — so the user's first click always has a live socket.
     setTimeout(() => {
-      invoke('ensure_control_socket', { device: master })
+      tauri.ensureControlSocket(master)
         .catch(e => console.error('[control-window] master socket fallback:', e))
         .finally(() => setMasterReady(true));
     }, 200);
-  }, [master]);
+  }, [master, tauri]);
 
   const handleSizeReady = React.useCallback((w: number, h: number) => {
     setStreamSize({ w, h });
@@ -85,7 +86,7 @@ export default function DeviceControlWindow() {
     setFollowersReady(false);
     Promise.all(
       followers.map(device =>
-        invoke('ensure_control_socket', { device }).catch(e =>
+        tauri.ensureControlSocket(device).catch(e =>
           console.error(`[group-ctrl] ensure_control_socket err: ${device}`, e)
         )
       )

@@ -12,9 +12,11 @@ import { useDeviceConfigs } from "./hooks/useDeviceConfigs";
 import { getVersion } from '@tauri-apps/api/app';
 import { useI18n } from "./i18n";
 import { useApiKeyValidation } from "./hooks/useApiKeyValidation";
+import { useTauriClient } from "./services/TauriClientContext";
 
 function App() {
   const { t } = useI18n();
+  const tauri = useTauriClient();
   const scrcpy = useScrcpy();
   const { apiKeyValid } = useApiKeyValidation((msg) =>
     scrcpy.setLogs((prev: string[]) => [...prev.slice(-200), msg])
@@ -76,10 +78,9 @@ function App() {
 
       // Retry closing the splashscreen until it succeeds — on Windows the
       // webview can invoke before Tauri has fully registered the command.
-      const { invoke } = await import('@tauri-apps/api/core');
       for (let i = 0; i < 10; i++) {
         try {
-          await invoke('close_splashscreen');
+          await tauri.closeSplashscreen();
           break;
         } catch {
           await new Promise(r => setTimeout(r, 500));
@@ -88,6 +89,7 @@ function App() {
     };
     const timer = setTimeout(init, 500);
     return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -101,8 +103,7 @@ function App() {
       setLastCheckedPath(config.scrcpyPath);
       const runCheck = async () => {
         try {
-          const { invoke } = await import('@tauri-apps/api/core');
-          const updateRes: any = await invoke('check_scrcpy_update', { customPath: config.scrcpyPath });
+          const updateRes = await tauri.checkScrcpyUpdate(config.scrcpyPath);
           if (updateRes?.update_available) {
             showAlert(
               t('alerts.updateAvailableTitle'),
@@ -121,7 +122,7 @@ function App() {
     } else if (!scrcpyStatus.found) {
       setHasCheckedUpdate(false);
     }
-  }, [scrcpyStatus.found, config.scrcpyPath, isDownloading, hasCheckedUpdate, lastCheckedPath, t]);
+  }, [scrcpyStatus.found, config.scrcpyPath, isDownloading, hasCheckedUpdate, lastCheckedPath, t, tauri]);
 
   // Drag-and-drop on multi mode: push to first selected device
   useEffect(() => {
@@ -145,8 +146,7 @@ function App() {
     try {
       let startPath = config.scrcpyPath;
       if (!startPath) {
-        const { invoke } = await import('@tauri-apps/api/core');
-        startPath = await invoke<string>('get_scrcpy_bin_dir').catch(() => '');
+        startPath = await tauri.getScrcpyBinDir().catch(() => '');
       }
       const selected = await open({ directory: true, multiple: false, defaultPath: startPath || undefined });
       if (selected && typeof selected === 'string') {

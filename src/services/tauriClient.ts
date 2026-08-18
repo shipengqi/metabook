@@ -116,14 +116,29 @@ export interface ScrcpyUpdateInfo {
     message?: string;
 }
 
-/** Config passed to `start_mirror_stream`. camelCase across the wire. */
+/**
+ * Config passed to `start_mirror_stream`. camelCase across the wire.
+ *
+ * Every field is `| null | undefined` — this mirrors the frontend's
+ * `StreamConfig` (see components/group/DeviceStream.tsx) where fields
+ * are populated by `?? null` off localStorage / config lookups. Rust's
+ * `#[serde(default)]` accepts both.
+ *
+ * Kept intentionally structural (not `[k: string]: unknown`) so that
+ * `StreamConfig` — the DeviceStream-side alias — remains assignable.
+ * Add new optional fields explicitly when the Rust struct grows.
+ */
 export interface DeviceStreamConfig {
-    customPath?: string;
-    maxSize?: number;
-    maxFps?: number;
-    bitrate?: number;
-    rotation?: number;
-    [k: string]: unknown; // permissive — Rust struct may grow optional fields
+    customPath?: string | null;
+    maxSize?: number | null;
+    maxFps?: number | null;
+    bitrate?: number | null;
+    rotation?: number | null;
+    stayAwake?: boolean | null;
+    keepActive?: boolean | null;
+    turnOffScreen?: boolean | null;
+    hidKeyboard?: boolean | null;
+    hidMouse?: boolean | null;
 }
 
 /**

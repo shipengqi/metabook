@@ -1,6 +1,6 @@
 import React from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { MultiDeviceContext } from '../../contexts/MultiDeviceContext';
+import { useTauriClient } from '../../services/TauriClientContext';
 import MultiToolbar from './MultiToolbar';
 import DeviceGroupPanel from './DeviceGroupPanel';
 import DeviceGrid from './DeviceGrid';
@@ -39,6 +39,7 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
 
   const { getEffectiveConfig, setDeviceConfig } = deviceConfigs;
   const { t } = useI18n();
+  const tauri = useTauriClient();
 
   const [addDeviceOpen, setAddDeviceOpen] = React.useState(false);
   const [detailSerial, setDetailSerial] = React.useState<string | null>(null);
@@ -48,8 +49,8 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
   );
 
   const handleOpenSolo = React.useCallback((serial: string) => {
-    invoke('open_device_window', { master: serial, targets: [serial] }).catch(console.error);
-  }, []);
+    tauri.openDeviceWindow(serial, [serial]).catch(console.error);
+  }, [tauri]);
 
   const handleSetMaster = React.useCallback((serial: string) => {
     setMasterDevice(prev => {
@@ -65,11 +66,11 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
     const targets = [...selectedDevices];
     if (targets.length === 0) return;
     if (!targets.includes(masterDevice)) return;
-    invoke('open_device_window', { master: masterDevice, targets }).catch(console.error);
-  }, [selectedDevices, masterDevice]);
+    tauri.openDeviceWindow(masterDevice, targets).catch(console.error);
+  }, [selectedDevices, masterDevice, tauri]);
 
   const handleKillAdb = async () => {
-    await invoke('kill_adb', { customPath: scrcpy.config.scrcpyPath }).catch(console.error);
+    await tauri.killAdb(scrcpy.config.scrcpyPath).catch(console.error);
     scrcpy.refreshDevices();
   };
 

@@ -1,6 +1,11 @@
 import React from 'react';
-import { invoke, Channel } from '@tauri-apps/api/core';
+// `Channel` is a Tauri IPC primitive (binary transport for frame payloads)
+// that has no equivalent on the TauriClient interface — it's part of the
+// call, not a command. Import it directly here; every other command still
+// goes through the useTauriClient() seam below.
+import { Channel } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { useTauriClient } from '../../services/TauriClientContext';
 
 /**
  * Shape of `DeviceStreamConfig` on the Rust side (see commands.rs).
@@ -50,6 +55,7 @@ export default function DeviceStream({
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const pendingFrameRef = React.useRef<VideoFrame | null>(null);
   const rafRef = React.useRef<number>(0);
+  const tauri = useTauriClient();
   const [size, setSize] = React.useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [preempted, setPreempted] = React.useState(false);
   // Bumped whenever we want to force a fresh start attempt (e.g. after a
@@ -78,7 +84,7 @@ export default function DeviceStream({
       // Rust side detects Channel drop and exits the read loop on its own,
       // but we still need to invoke stop_device_stream to reap the
       // scrcpy-server process and remove the adb forward.
-      invoke('stop_device_stream', { device }).catch(() => { /* device may already be gone */ });
+      tauri.stopDeviceStream(device).catch(() => { /* device may already be gone */ });
       if (decoder && decoder.state !== 'closed') {
         try { decoder.close(); } catch { /* already closed */ }
       }
@@ -150,11 +156,7 @@ export default function DeviceStream({
       }
     };
 
-    invoke<[number, number]>('start_mirror_stream', {
-      device,
-      config,
-      onFrame: channel,
-    })
+    tauri.startMirrorStream(device, config, channel)
       .then(([w, h]) => {
         if (cancelled) return;
         if (w > 0 && h > 0) {
@@ -227,7 +229,7 @@ export default function DeviceStream({
   };
 
   const broadcast = (event: object) => {
-    invoke('broadcast_input', { devices: broadcastTargets, event }).catch(console.error);
+    tauri.broadcastInput(broadcastTargets, event).catch(console.error);
   };
 
   const isPointerDown = React.useRef(false);

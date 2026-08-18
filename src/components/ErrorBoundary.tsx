@@ -1,6 +1,6 @@
 import React, { ErrorInfo, ReactNode } from "react";
 import { CircleAlert, Download, RefreshCcw } from "lucide-react";
-import { invoke } from "@tauri-apps/api/core";
+import { defaultTauriClient } from "../services/tauriClient.real";
 import { I18nContext } from "../i18n";
 import { en } from "../i18n/locales/en";
 
@@ -66,10 +66,13 @@ export default class ErrorBoundary extends React.Component<Props, State> {
 
         try {
             const fileName = `metabook-diagnostics-${Date.now()}.json`;
-            await invoke('save_report', {
-                content: JSON.stringify(diagnostics, null, 2),
-                name: fileName
-            });
+            // Class component — can't use the `useTauriClient()` hook; the
+            // module-level singleton is the intended escape hatch. See
+            // src/services/tauriClient.real.ts.
+            await defaultTauriClient.saveReport(
+                JSON.stringify(diagnostics, null, 2),
+                fileName,
+            );
             alert(this.translate('errorBoundary.diagnosticSavedAlert', { fileName }));
         } catch (e) {
             console.error("Export failed:", e);

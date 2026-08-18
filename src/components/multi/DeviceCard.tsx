@@ -1,8 +1,8 @@
 import React from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { Settings, RefreshCw, Wifi, Trash2, Monitor, Star } from 'lucide-react';
 import type { DeviceStatus } from '../../types/multiDevice';
 import { useI18n } from '../../i18n';
+import { useTauriClient } from '../../services/TauriClientContext';
 import DeviceStream, { PREVIEW_CONFIG } from '../group/DeviceStream';
 
 interface DeviceCardProps {
@@ -99,6 +99,7 @@ export default function DeviceCard({
   onDisconnect,
 }: DeviceCardProps) {
   const { t } = useI18n();
+  const tauri = useTauriClient();
   const cardRef = React.useRef<HTMLDivElement>(null);
   const [isVisible, setIsVisible] = React.useState(false);
   const [reconnectOpen, setReconnectOpen] = React.useState(false);
@@ -149,7 +150,7 @@ export default function DeviceCard({
               // Force a fresh IDR keyframe now that the decoder is ready.
               // Avoids a race where the server sent the first keyframe before
               // the frontend VideoDecoder was fully configured.
-              invoke('reset_device_video', { device: serial }).catch(console.error);
+              tauri.resetDeviceVideo(serial).catch(console.error);
             }}
           />
         ) : (

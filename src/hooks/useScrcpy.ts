@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useI18n } from '../i18n';
+import { useTauriClient } from '../services/TauriClientContext';
 
 export interface RenderDriverOption {
     id: string;
@@ -31,6 +31,7 @@ export interface ScrcpyConfig {
 
 export function useScrcpy() {
     const { t } = useI18n();
+    const tauri = useTauriClient();
     const [devices, setDevices] = useState<string[]>([]);
     const [offlineDevices, setOfflineDevices] = useState<string[]>([]);
     const [logs, setLogs] = useState<string[]>([]);
@@ -102,7 +103,7 @@ export function useScrcpy() {
 
         const initPaths = async () => {
             try {
-                const defaultDir: string = await invoke('get_videos_dir');
+                const defaultDir = await tauri.getVideosDir();
                 setDefaultRecordPath(defaultDir);
                 return defaultDir;
             } catch (e) {
@@ -237,7 +238,7 @@ export function useScrcpy() {
         if (isRefreshing) return;
         setIsRefreshing(true);
         try {
-            const res: any = await invoke('get_devices', { customPath: customPath || config.scrcpyPath });
+            const res = await tauri.getDevices(customPath || config.scrcpyPath);
 
             if (!res.error) {
                 const newDevices = res.devices as string[];
@@ -281,7 +282,7 @@ export function useScrcpy() {
     const downloadScrcpy = async () => {
         try {
             setIsDownloading(true);
-            await invoke('download_scrcpy');
+            await tauri.downloadScrcpy();
         } catch (e: any) {
             setIsDownloading(false);
             setLogs(prev => [...prev, t('logs.downloadError', { error: String(e) })]);
@@ -293,16 +294,16 @@ export function useScrcpy() {
             // If customPath is explicitly provided (even as undefined/null for reset), use it.
             // Otherwise, use the saved path from config.
             const pathToCheck = customPath !== undefined ? customPath : config.scrcpyPath;
-            const res: any = await invoke('check_scrcpy', { customPath: pathToCheck });
+            const res = await tauri.checkScrcpy(pathToCheck);
             setScrcpyStatus(res);
 
             if (res.found) {
                 try {
-                    const renderRes: any = await invoke('get_render_drivers', { customPath: pathToCheck });
+                    const renderRes = await tauri.getRenderDrivers(pathToCheck);
                     setRenderDriverSupport({
                         hostOs: renderRes?.hostOs || 'unknown',
                         supportsRenderDriver: !!renderRes?.supportsRenderDriver,
-                        supportedDrivers: Array.isArray(renderRes?.supportedDrivers) ? renderRes.supportedDrivers : []
+                        supportedDrivers: (Array.isArray(renderRes?.supportedDrivers) ? renderRes.supportedDrivers : []) as unknown as RenderDriverOption[]
                     });
                 } catch {
                     setRenderDriverSupport({
@@ -333,7 +334,7 @@ export function useScrcpy() {
 
     const pairDevice = async (ip: string, code: string, customPath?: string) => {
         try {
-            const res: any = await invoke('adb_pair', { ip, code, customPath: customPath || config.scrcpyPath });
+            const res = await tauri.adbPair(ip, code, customPath || config.scrcpyPath);
             if (res.success) {
                 setLogs(prev => [...prev.slice(-100), t('logs.successfullyPaired', { ip })]);
                 await refreshDevices(customPath, true);
@@ -357,17 +358,17 @@ export function useScrcpy() {
         setIsRefreshing(true);
         try {
             // Attempt 1: Connect
-            let res: any = await invoke('adb_connect', { ip, customPath: customPath || config.scrcpyPath });
+            let res = await tauri.adbConnect(ip, customPath || config.scrcpyPath);
 
             // Retry Logic: If failed, try to disconnect first then reconnect
             if (!res.success && typeof res.message === 'string' && (res.message.includes('failed to connect') || res.message.includes('cannot connect'))) {
                 setLogs(prev => [...prev.slice(-100), t('logs.connectionFailedRetrying')]);
                 // Force disconnect to clear ghost state
-                await invoke('run_terminal_command', { cmd: `adb disconnect ${ip}`, customPath: customPath || config.scrcpyPath });
+                await tauri.runTerminalCommand(`adb disconnect ${ip}`, undefined, customPath || config.scrcpyPath);
                 // Small delay
                 await new Promise(r => setTimeout(r, 500));
                 // Attempt 2
-                res = await invoke('adb_connect', { ip, customPath: customPath || config.scrcpyPath });
+                res = await tauri.adbConnect(ip, customPath || config.scrcpyPath);
             }
 
             if (res.success) {
@@ -399,14 +400,14 @@ export function useScrcpy() {
     };
 
     const disconnectDevice = async (ip: string) => {
-        await invoke('adb_disconnect', { ip, customPath: config.scrcpyPath });
+        await tauri.adbDisconnect(ip, config.scrcpyPath);
         await refreshDevices();
     };
 
     const listScrcpyOptions = async (device: string, arg: string, customPath?: string) => {
         try {
             setLogs(prev => [...prev.slice(-100), t('logs.runningScrcpyArg', { arg })]);
-            const res: any = await invoke('list_scrcpy_options', { device, arg, customPath: customPath || config.scrcpyPath });
+            const res = await tauri.listScrcpyOptions(device, arg, customPath || config.scrcpyPath);
             if (res.output) {
                 const lines = res.output.split('\n');
                 setLogs(prev => [...prev.slice(-100), ...lines]);
@@ -455,7 +456,7 @@ export function useScrcpy() {
     const pushFile = async (device: string, filePath: string, customPath?: string) => {
         try {
             setLogs(prev => [...prev.slice(-100), t('logs.pushingFile', { device, filePath })]);
-            const res: any = await invoke('push_file', { device, filePath, customPath: customPath || config.scrcpyPath });
+            const res = await tauri.pushFile(device, filePath, customPath || config.scrcpyPath);
             setLogs(prev => [...prev.slice(-100), t('logs.adbPrefix', { message: String(res.message) })]);
             return res;
         } catch (e: any) {
@@ -467,7 +468,7 @@ export function useScrcpy() {
     const installApk = async (device: string, filePath: string, customPath?: string) => {
         try {
             setLogs(prev => [...prev.slice(-100), t('logs.installingApk', { device, filePath })]);
-            const res: any = await invoke('install_apk', { device, filePath, customPath: customPath || config.scrcpyPath });
+            const res = await tauri.installApk(device, filePath, customPath || config.scrcpyPath);
             setLogs(prev => [...prev.slice(-100), t('logs.adbPrefix', { message: String(res.message) })]);
             return res;
         } catch (e: any) {
@@ -483,11 +484,11 @@ export function useScrcpy() {
             const prefix = (lower.startsWith('scrcpy') || lower.startsWith('adb')) ? '' : 'adb ';
             setLogs(prev => [...prev.slice(-100), `> ${prefix}${command}`]);
 
-            const res: any = await invoke('run_terminal_command', {
-                device: activeDevice,
-                cmd: command,
-                customPath: customPath || config.scrcpyPath
-            });
+            const res = await tauri.runTerminalCommand(
+                command,
+                activeDevice,
+                customPath || config.scrcpyPath,
+            );
 
             if (res.stdout) {
                 const lines = res.stdout.trim().split('\n');
