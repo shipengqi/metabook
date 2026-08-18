@@ -5,48 +5,26 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import OnboardingModal from "./components/OnboardingModal";
 import AlertHost from "./components/AlertHost";
 import { MultiDeviceView } from "./components/multi";
-import { useScrcpy } from "./hooks/useScrcpy";
-import { useMultiDevice } from "./hooks/useMultiDevice";
-import { useDeviceConfigs } from "./hooks/useDeviceConfigs";
-import { useApiKeyValidation } from "./hooks/useApiKeyValidation";
 import { useScrcpyPathSelector } from "./hooks/useScrcpyPathSelector";
 import { useDragDropInstaller } from "./hooks/useDragDropInstaller";
 import { useScrcpyUpdateCheck } from "./hooks/useScrcpyUpdateCheck";
 import { useTauriClient } from "./services/TauriClientContext";
 import { dismissSplash } from "./services/splash";
+import { MultiDeviceProvider } from "./contexts/MultiDeviceProvider";
+import { useMultiDeviceContext } from "./contexts/MultiDeviceContext";
 
 /**
- * `AppInner` is the real app body — it's separated from the exported
- * `App` component so that `useAlert()` (via {@link useScrcpyUpdateCheck})
- * can find the `<AlertHost>` context that the outer `App` mounts.
- * Everything inside this component may call `useAlert()`.
+ * `AppInner` is the real app body — separated from the exported `App`
+ * component so that `useAlert()` (via {@link useScrcpyUpdateCheck}) and
+ * `useMultiDeviceContext()` (below) can find the providers that the
+ * outer `App` mounts. Everything inside this component reads from those
+ * two contexts instead of taking hook returns as props.
  */
 function AppInner() {
     const tauri = useTauriClient();
-    const scrcpy = useScrcpy();
-    // API-key validator logs use a wider (200-line) window than the
-    // default `useLogs` buffer — historical behaviour preserved from
-    // the pre-refactor App.tsx.
-    const { apiKeyValid } = useApiKeyValidation((msg: string) =>
-        scrcpy.setLogs((prev) => [...prev.slice(-200), msg])
-    );
-
-    const multi = useMultiDevice({
-        devices: scrcpy.devices,
-        offlineDevices: scrcpy.offlineDevices,
-        runningDevices: scrcpy.runningDevices,
-        scrcpyPath: scrcpy.config.scrcpyPath,
-    });
-
-    const deviceConfigs = useDeviceConfigs();
+    const { scrcpy, multi } = useMultiDeviceContext();
 
     const [appVersion, setAppVersion] = useState("3.3.0");
-    const [scriptsDir, setScriptsDir] = useState<string>(() => localStorage.getItem('scriptsDir') ?? '');
-
-    const handleScriptsDirChange = (dir: string) => {
-        setScriptsDir(dir);
-        localStorage.setItem('scriptsDir', dir);
-    };
 
     // Init: app version + splashscreen retry-close. Kept behind a
     // 500ms delay so the initial render commits before the splash flip
@@ -127,14 +105,7 @@ function AppInner() {
                 />
 
                 <div className="flex-1 overflow-hidden min-h-0">
-                    <MultiDeviceView
-                        multi={multi}
-                        scrcpy={scrcpy}
-                        deviceConfigs={deviceConfigs}
-                        scriptsDir={scriptsDir}
-                        onScriptsDirChange={handleScriptsDirChange}
-                        apiKeyValid={apiKeyValid}
-                    />
+                    <MultiDeviceView />
                 </div>
             </div>
 
@@ -152,14 +123,19 @@ function AppInner() {
 }
 
 /**
- * `App` mounts the cross-cutting providers (error boundary and alert
- * host) around {@link AppInner}. Everything alert-consuming lives inside.
+ * `App` mounts the cross-cutting providers around {@link AppInner}:
+ * error boundary, alert host, and the multi-device state provider that
+ * owns `useScrcpy`, `useMultiDevice`, `useDeviceConfigs`, plus API-key
+ * validation. Everything alert-consuming and context-consuming lives
+ * inside.
  */
 export default function App() {
     return (
         <ErrorBoundary>
             <AlertHost>
-                <AppInner />
+                <MultiDeviceProvider>
+                    <AppInner />
+                </MultiDeviceProvider>
             </AlertHost>
         </ErrorBoundary>
     );
