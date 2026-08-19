@@ -5,7 +5,7 @@
 //!
 //! 1. Reads the script source once (fail fast if unreadable).
 //! 2. Mints a shared `run_id` + a shared `CancellationToken` and
-//!    registers them under `ScriptState.runs` so `stop_script` can find
+//!    registers them under `ScriptRuns.runs` so `stop_script` can find
 //!    them by id.
 //! 3. Fans out one `spawn_blocking` task per device. Each task:
 //!    - Preflights the control socket via
@@ -17,7 +17,7 @@
 //!    - Emits `script-log` events for completion, cancellation, or errors.
 //!    - Runs the "close headless session for this device" cleanup on the
 //!      shared runtime (via `Handle::current().block_on`), then unregisters
-//!      the `run_id` from `ScriptState.runs`.
+//!      the `run_id` from `ScriptRuns.runs`.
 //!
 //! # Why `spawn_blocking` (not `spawn`)
 //!
@@ -39,14 +39,18 @@
 //!
 //! # Layering note
 //!
-//! PR-14c inverted most of the domain→commands back-edge: cleanup now
-//! composes `DeviceRegistry::evict_and_shutdown`. What remains:
+//! PR-14c inverted the last domain→commands back-edge for cleanup:
+//! `cleanup_headless_session` now composes
+//! `DeviceRegistry::evict_and_shutdown` instead of reaching into
+//! `commands::create_command` + raw `ControlState`/`ScrcpyState`. What
+//! remains:
 //! - `ensure_control_alive_with_app` still lives in `commands::mirror`
 //!   (rewritten there to use the registry) — moving it needs untangling
 //!   the `start_server_and_connect` chain, deferred.
-//! - `ScriptState` is intentionally not part of `DeviceRegistry`
-//!   (script lifecycle, not device lifecycle — see registry.rs top docs
-//!   and plan §B4). PR-14e replaces it with a lightweight `ScriptRuns`.
+//! - `ScriptRuns` (PR-14e, was `crate::ScriptState`) lives in
+//!   `domain/scripts/state.rs`. Deliberately not part of
+//!   `DeviceRegistry` — script lifecycle, not device lifecycle
+//!   (see registry.rs top docs and plan §B4).
 
 use std::sync::Arc;
 
@@ -56,7 +60,7 @@ use tokio_util::sync::CancellationToken;
 use crate::commands::mirror::ensure_control_alive_with_app;
 use crate::domain::registry::{CleanupScope, DeviceRegistry};
 use crate::domain::scripts::engine::{RunContext, RunCtxGuard};
-use crate::ScriptState;
+use crate::domain::scripts::state::ScriptRuns;
 
 /// Launch a script across a set of devices concurrently.
 ///
@@ -79,8 +83,8 @@ pub async fn launch(
     let run_id = chrono::Local::now().format("%Y%m%d%H%M%S%3f").to_string();
     let cancel = CancellationToken::new();
 
-    let script_state = app.state::<ScriptState>();
-    script_state.runs.lock().insert(run_id.clone(), cancel.clone());
+    let script_runs = app.state::<ScriptRuns>();
+    script_runs.runs.lock().insert(run_id.clone(), cancel.clone());
 
     // Pull the shared Rhai engine once — Arc clones are cheap.
     let engine = app.state::<crate::RhaiEngineState>().engine.clone();
@@ -174,7 +178,7 @@ fn spawn_device_task(ctx: SpawnCtx) {
         tokio::runtime::Handle::current().block_on(async {
             cleanup_headless_session(&app_run, &device_run).await;
             app_run
-                .state::<ScriptState>()
+                .state::<ScriptRuns>()
                 .runs
                 .lock()
                 .remove(&run_id_fin);

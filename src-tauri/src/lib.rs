@@ -8,22 +8,12 @@ pub mod error;
 // PR-8: pure-Rust domain layer for logic that doesn't need Tauri
 // state. `commands/` are the thin adapters on top.
 pub mod domain;
-use std::collections::HashMap;
 use std::sync::Arc;
-use parking_lot::Mutex;
 use tauri::Manager;
-use tokio_util::sync::CancellationToken;
 use crate::domain::registry::DeviceRegistry;
+use crate::domain::scripts::state::ScriptRuns;
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
-
-/// Script-lifecycle cancellation tokens. Deliberately outside
-/// `DeviceRegistry` because a script run isn't a per-device concept —
-/// one `run_id` spans every device the script is fanned out to. See
-/// registry.rs top docs and plan §B4.
-pub struct ScriptState {
-    pub runs: Mutex<HashMap<String, CancellationToken>>,
-}
 
 /// Shared Rhai engine — built once at startup, reused for every script run.
 /// See commands::build_rhai_engine + commands::RunContext (§2.3).
@@ -78,9 +68,9 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            app.manage(ScriptState {
-                runs: Mutex::new(HashMap::new()),
-            });
+            // PR-14e: `ScriptRuns` (renamed from `ScriptState`) lives in
+            // `domain/scripts/state.rs` alongside its consumers.
+            app.manage(ScriptRuns::default());
             // PR-14c/d: `DeviceRegistry` is now authoritative for control
             // sockets, scrcpy children (mirror + headless), and stream
             // slots. `ScrcpyState`/`ControlState`/`MirrorState` deleted.

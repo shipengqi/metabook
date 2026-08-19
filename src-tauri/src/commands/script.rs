@@ -1,5 +1,5 @@
 use tauri::State;
-use crate::ScriptState;
+use crate::domain::scripts::state::ScriptRuns;
 
 // ─── Rhai per-run context (§2.3) ──────────────────────────────────────────────
 //
@@ -128,10 +128,10 @@ pub async fn run_script(
 /// Stop all device tasks for a run_id by cancelling the shared token.
 #[tauri::command]
 pub async fn stop_script(
-    script_state: State<'_, ScriptState>,
+    script_runs: State<'_, ScriptRuns>,
     script_id: String,
 ) -> Result<(), String> {
-    if let Some(token) = script_state.runs.lock().get(&script_id) {
+    if let Some(token) = script_runs.runs.lock().get(&script_id) {
         token.cancel();
     }
     Ok(())

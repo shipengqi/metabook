@@ -17,8 +17,10 @@
 //! detail. `DeviceRegistry` folds the three device-scoped states
 //! (`ScrcpyState`, `ControlState`, `MirrorState`) into one keyed by
 //! bare serial, with two explicit `Option<Child>` slots replacing the
-//! prefix scheme. `ScriptState` stays out (script lifecycle, not device
-//! lifecycle — see plan §B4:238).
+//! prefix scheme. The former `ScriptState` lives on as `ScriptRuns` in
+//! `crate::domain::scripts::state` — deliberately outside the registry
+//! because a script run isn't a per-device concept (one `run_id` spans
+//! N devices; see plan §B4).
 //!
 //! # This PR (PR-14a) is dormant
 //!

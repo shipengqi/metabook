@@ -163,3 +163,87 @@ fn ipc_surface_has_expected_size() {
         docs.len()
     );
 }
+
+/// PR-14: state types (`ScrcpyState`, `ControlState`, `MirrorState`,
+/// `ScriptState`, `MirrorStreamEntry`) no longer exist. This test
+/// walks `src/domain/` for any lingering references to those names —
+/// if one shows up in a future refactor, this test catches it before
+/// runtime.
+///
+/// **Scope**: state-type reverse dependencies only. Helper-function
+/// back-edges (`domain/scripts/bindings/*` still imports
+/// `commands::input::send_hid_*`, `commands::mirror::ensure_control_alive_with_app`,
+/// `commands::script::run_control_op`; `domain/control_cleanup` imports
+/// `commands::create_command`; `domain/scripts/util` imports
+/// `commands::create_std_command` + `get_binary_path`;
+/// `domain/scripts/bindings/screenshot` imports `commands::adb::screencap_device`)
+/// are OUT of scope for PR-14 — the "one adapter is a hypothetical seam"
+/// principle (ADR-002) means we don't invent helper traits without a
+/// second consumer. Untangling those needs its own dedicated pass and
+/// is filed as future work in the plan.
+#[test]
+fn no_domain_reverse_deps_on_legacy_state_types() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("domain");
+    // Names of the deleted state types. If any of these appear in a
+    // domain source file as anything other than a doc-comment reference,
+    // we have a live reverse dependency and PR-14 slipped.
+    let banned = [
+        "ScrcpyState",
+        "ControlState",
+        "MirrorState",
+        "ScriptState",
+        "MirrorStreamEntry",
+    ];
+
+    let mut hits: Vec<(String, u32, String)> = Vec::new();
+    walk_rust_sources(&root, &mut |path, source| {
+        for (lineno, line) in source.lines().enumerate() {
+            let trimmed = line.trim_start();
+            // Skip doc-comment mentions — they're historical narrative,
+            // not live imports. Any real Rust code path that references
+            // one of these names starts without `//`.
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for name in &banned {
+                if line.contains(name) {
+                    hits.push((
+                        path.to_string_lossy().into_owned(),
+                        (lineno + 1) as u32,
+                        line.to_string(),
+                    ));
+                }
+            }
+        }
+    });
+
+    if !hits.is_empty() {
+        let mut msg = String::from(
+            "PR-14 reverse-dependency drift: `domain/` sources reference a\ndeleted legacy state type. All of these must move to `DeviceRegistry`\nor `crate::domain::scripts::state::ScriptRuns`:\n\n",
+        );
+        for (path, line, text) in &hits {
+            msg.push_str(&format!("  {path}:{line}\n    {}\n", text.trim()));
+        }
+        panic!("{msg}");
+    }
+}
+
+/// Recursively walk `.rs` files under `root`, calling `f(path, source)`.
+fn walk_rust_sources(root: &std::path::Path, f: &mut dyn FnMut(&std::path::Path, &str)) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_rust_sources(&path, f);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            f(&path, &source);
+        }
+    }
+}
