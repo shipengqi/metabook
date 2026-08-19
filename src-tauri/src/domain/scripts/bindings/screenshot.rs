@@ -11,24 +11,39 @@
 //! Wireless-ADB frames sometimes come back corrupt, so it retries each
 //! frame up to 2 times with a 3-second per-attempt timeout.
 
+use std::sync::Arc;
+
 use rhai::Engine;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tokio::runtime::Handle;
 
-use crate::commands::adb::screencap_device;
+use crate::domain::adb::{AdbBridge, AdbState};
 use crate::domain::scripts::engine::with_run_ctx;
 use crate::domain::scripts::oss::{oss_put, png_to_jpeg, OssConfig};
 use crate::domain::scripts::util::rand_f64;
+
+/// `adb -s <device> exec-out screencap -p` returning raw PNG bytes.
+/// Thin wrapper around [`AdbBridge::screencap_png`] — extracted for
+/// test-time inspection of the migrated call chain (see PR-11a plan
+/// and `bindings/device.rs::start_app_impl` docstring).
+pub(super) async fn screencap_impl(
+    bridge: &Arc<dyn AdbBridge>,
+    device: &str,
+) -> Result<Vec<u8>, String> {
+    bridge.screencap_png(device).await
+}
 
 pub fn register(engine: &mut Engine) {
     // ── screenshot_save(label) → path ───────────────────────────────────
     engine.register_fn(
         "screenshot_save",
         |label: &str| -> Result<String, Box<rhai::EvalAltResult>> {
-            let (device, sd) =
-                with_run_ctx(|ctx| (ctx.device.clone(), ctx.scripts_dir.clone()));
+            let (device, sd, app) = with_run_ctx(|ctx| {
+                (ctx.device.clone(), ctx.scripts_dir.clone(), ctx.app.clone())
+            });
+            let bridge = app.state::<AdbState>();
             let bytes = Handle::current()
-                .block_on(screencap_device(device, None))
+                .block_on(screencap_impl(&bridge, &device))
                 .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let dir = std::path::Path::new(&sd).join("screenshots");
             std::fs::create_dir_all(&dir)
@@ -57,6 +72,11 @@ pub fn register(engine: &mut Engine) {
             let (app, device, sd) = with_run_ctx(|ctx| {
                 (ctx.app.clone(), ctx.device.clone(), ctx.scripts_dir.clone())
             });
+            // PR-11a: `AdbState` fetched once per capture_burst call;
+            // each retry uses this same handle. `Arc<dyn AdbBridge>`
+            // is cheap to clone, cheaper still to reference.
+            let bridge_state = app.state::<AdbState>();
+            let bridge: Arc<dyn AdbBridge> = bridge_state.inner().clone();
 
             let dir = std::path::Path::new(&sd).join("screenshots");
             std::fs::create_dir_all(&dir)
@@ -96,7 +116,7 @@ pub fn register(engine: &mut Engine) {
                         let screencap = Handle::current().block_on(async {
                             tokio::time::timeout(
                                 std::time::Duration::from_secs(3),
-                                screencap_device(device.clone(), None),
+                                screencap_impl(&bridge, &device),
                             )
                             .await
                             .unwrap_or_else(|_| Err(String::from("screencap timed out")))
@@ -181,4 +201,27 @@ pub fn register(engine: &mut Engine) {
             Ok(paths)
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::mock_adb::{AdbCall, MockAdb};
+
+    #[tokio::test]
+    async fn screencap_impl_delegates_to_bridge() {
+        let mock = Arc::new(MockAdb::new());
+        let bridge: Arc<dyn AdbBridge> = mock.clone();
+        let bytes = screencap_impl(&bridge, "emu-5554")
+            .await
+            .expect("screencap_impl should be Ok");
+        // MockAdb::screencap_png returns the PNG magic bytes (89 50 4E 47 ...).
+        assert_eq!(&bytes[..4], b"\x89PNG");
+        assert_eq!(
+            mock.calls(),
+            vec![AdbCall::ScreencapPng {
+                device: "emu-5554".to_string(),
+            }]
+        );
+    }
 }

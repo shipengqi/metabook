@@ -68,24 +68,12 @@ pub(crate) fn create_command<S: AsRef<std::ffi::OsStr>>(program: S) -> TokioComm
     cmd
 }
 
-/// Sibling of {@link create_command} that returns a **synchronous**
-/// `std::process::Command`. Sets `CREATE_NO_WINDOW` on Windows so
-/// blocking-context callers (Rhai script bindings inside
-/// `tokio::task::spawn_blocking`) don't flash a console window.
-///
-/// PR-14c: introduced to close the CREATE_NO_WINDOW hazard in
-/// `domain/scripts/bindings/device.rs` (start_app + shell) and
-/// `domain/scripts/util.rs::resolve_coord`, all of which previously
-/// used bare `std::process::Command::new`.
-pub(crate) fn create_std_command<S: AsRef<std::ffi::OsStr>>(
-    program: S,
-) -> std::process::Command {
-    #[allow(unused_mut)]
-    let mut cmd = std::process::Command::new(program);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
+// PR-14c introduced `create_std_command` as a sync sibling of
+// `create_command`, used by Rhai bindings (`bindings/device.rs`,
+// `util.rs::resolve_coord`) that spawn adb from `spawn_blocking`
+// contexts on Windows. PR-11a routed all three of those sites
+// through `AdbBridge::shell_output` (async), so the sync helper had
+// no remaining callers and was deleted here. If a future Rhai
+// binding truly needs a sync spawn, resurrect from git history —
+// don't reinvent, and prefer async-through-`Handle::current().block_on`
+// where possible.

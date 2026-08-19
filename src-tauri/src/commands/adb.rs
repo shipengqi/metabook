@@ -482,8 +482,9 @@ pub async fn validate_api_key(api_key: String, url: String) -> serde_json::Value
 // PR-10: the three `_inner` twins (push_file_inner / install_apk_inner /
 // adb_command_inner) that previously duplicated push, install, and shell
 // argv-building have been removed. All three batch commands now route
-// through `AdbClient::fanout(...)` — the domain layer owns the argv,
-// timeout, and error mapping.
+// through `fanout(&SystemAdb, ...)` (PR-11: `AdbClient::fanout` was
+// pulled to a free function generic over `AdbBridge`; see ADR-008) —
+// the domain layer owns the argv, timeout, and error mapping.
 //
 // The frontend-facing `BatchResult` shape is unchanged: it is now
 // re-exported from `crate::domain::adb::BatchResult` at the top of this

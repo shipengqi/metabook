@@ -234,6 +234,9 @@ fn emit_result(
 /// was `__headless__<serial>` pre-PR-14) so its teardown is unaffected.
 async fn cleanup_headless_session(app: &AppHandle, device: &str) {
     let registry = app.state::<DeviceRegistry>();
+    let bridge_state = app.state::<crate::domain::adb::AdbState>();
+    let bridge: std::sync::Arc<dyn crate::domain::adb::AdbBridge> =
+        bridge_state.inner().clone();
 
     let is_headless = registry
         .with_control(device, |s| s.headless)
@@ -247,5 +250,7 @@ async fn cleanup_headless_session(app: &AppHandle, device: &str) {
     if is_headless {
         scope |= CleanupScope::CONTROL;
     }
-    let _ = registry.evict_and_shutdown(device, scope).await;
+    let _ = registry
+        .evict_and_shutdown(&bridge, device, scope)
+        .await;
 }

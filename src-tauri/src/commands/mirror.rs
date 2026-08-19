@@ -244,15 +244,18 @@ async fn start_server_and_connect(
 #[tauri::command]
 pub async fn disconnect_control(
     registry: State<'_, DeviceRegistry>,
+    adb: State<'_, crate::domain::adb::AdbState>,
     device: String,
     custom_path: Option<String>,
 ) -> Result<(), String> {
-    // Consume `custom_path` explicitly so the parameter still matters
-    // in the odd case where `ControlSocket.adb_path` is empty. This
-    // preserves the pre-PR-14 side-effect exactly.
+    // PR-11a: `custom_path` is now definitively unused — the
+    // registry-managed bridge owns the adb path. Kept in the IPC
+    // signature (frozen surface) so the frontend contract doesn't
+    // shift; consumed with `let _ = &custom_path` for clarity.
     let _ = &custom_path;
     let _ = registry
         .evict_and_shutdown(
+            &adb,
             &device,
             CleanupScope::CONTROL | CleanupScope::HEADLESS_SERVER,
         )
@@ -277,12 +280,15 @@ pub(crate) async fn ensure_control_alive_with_app(
         return Ok(());
     }
     eprintln!("[group] {} socket missing, starting headless server...", device);
-    let adb = get_binary_path("adb", None);
+    let adb_path = get_binary_path("adb", None);
+    let bridge_state = app.state::<crate::domain::adb::AdbState>();
+    let bridge: std::sync::Arc<dyn crate::domain::adb::AdbBridge> =
+        bridge_state.inner().clone();
     // Sweep any stale headless child left over from a killed session.
     let _ = registry
-        .evict_and_shutdown(device, CleanupScope::HEADLESS_SERVER)
+        .evict_and_shutdown(&bridge, device, CleanupScope::HEADLESS_SERVER)
         .await;
-    start_server_and_connect(&registry, device, &adb, true).await
+    start_server_and_connect(&registry, device, &adb_path, true).await
 }
 
 /// Ensure a headless control socket exists for `device` without starting a
@@ -379,12 +385,15 @@ pub async fn start_mirror_stream(
     }
 
     let adb_path = get_binary_path("adb", config.custom_path.clone());
+    let bridge_state = app.state::<crate::domain::adb::AdbState>();
+    let bridge: std::sync::Arc<dyn crate::domain::adb::AdbBridge> =
+        bridge_state.inner().clone();
 
     // Clean up stale mirror-server process (was `__mirror__<serial>`
     // pre-PR-14; now the explicit `DeviceSlot::mirror_server` field).
     // `evict_and_shutdown` does the `kill().await; wait().await;` for us.
     let _ = registry
-        .evict_and_shutdown(&device, CleanupScope::MIRROR_SERVER)
+        .evict_and_shutdown(&bridge, &device, CleanupScope::MIRROR_SERVER)
         .await;
 
     // Locate scrcpy-server jar (see domain/scrcpy_server.rs).
@@ -764,6 +773,7 @@ pub async fn start_mirror_stream(
 #[tauri::command]
 pub async fn stop_mirror_stream(
     registry: State<'_, DeviceRegistry>,
+    adb: State<'_, crate::domain::adb::AdbState>,
     device: String,
 ) -> Result<(), String> {
     if let Some(entry) = registry.take_stream(&device) {
@@ -771,6 +781,7 @@ pub async fn stop_mirror_stream(
     }
     let _ = registry
         .evict_and_shutdown(
+            &adb,
             &device,
             CleanupScope::CONTROL | CleanupScope::MIRROR_SERVER,
         )
@@ -986,6 +997,9 @@ pub async fn open_device_window(
 /// preempted card preview can attempt to resume.
 async fn cleanup_device_stream(app: &tauri::AppHandle, device: &str) {
     let registry = app.state::<DeviceRegistry>();
+    let bridge_state = app.state::<crate::domain::adb::AdbState>();
+    let bridge: std::sync::Arc<dyn crate::domain::adb::AdbBridge> =
+        bridge_state.inner().clone();
 
     // Fire `notify_preempted` + cancel BEFORE the async teardown so the
     // frontend `Ended` Channel message arrives before `stream-released`.
@@ -997,6 +1011,7 @@ async fn cleanup_device_stream(app: &tauri::AppHandle, device: &str) {
     }
     let _ = registry
         .evict_and_shutdown(
+            &bridge,
             device,
             CleanupScope::CONTROL
                 | CleanupScope::MIRROR_SERVER

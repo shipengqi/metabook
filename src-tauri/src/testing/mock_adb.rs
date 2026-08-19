@@ -1,10 +1,15 @@
 //! `MockAdb` — the test-side [`AdbBridge`] adapter.
 //!
-//! Records every call it receives and returns a configurable default
-//! [`BatchResult`]. Deliberately minimal — no `expect_*` DSL, no
-//! per-device routing. YAGNI: grow the API when the first real
-//! integration test needs more (PR-11a's runner tests being the
-//! likely first customer).
+//! Records every call it receives and returns configurable defaults.
+//! Deliberately minimal — no `expect_*` DSL, no per-device routing.
+//! Six of the eight [`AdbBridge`] verbs are recorded (`push`,
+//! `install_apk`, `shell`, `shell_output`, `screencap_png`,
+//! `forward_remove`); `connect`, `disconnect`, and `pair` remain
+//! `todo!()` since no `domain/` consumer needs them yet — add a
+//! variant to [`AdbCall`] and a recording impl when they do.
+//!
+//! [`AdbBridge`]: crate::domain::adb::AdbBridge
+//! [`BatchResult`]: crate::domain::adb::BatchResult
 //!
 //! [`AdbBridge`]: crate::domain::adb::AdbBridge
 //! [`BatchResult`]: crate::domain::adb::BatchResult
@@ -18,9 +23,9 @@ use parking_lot::Mutex;
 use crate::domain::adb::{AdbBridge, BatchResult};
 
 /// One recorded invocation. One variant per trait method that
-/// [`MockAdb`] currently supports. `shell_output`, `connect`,
-/// `disconnect`, and `pair` are `todo!()` in the impl below — when
-/// the first test needs them, add a variant here.
+/// [`MockAdb`] currently supports. `connect`, `disconnect`, and
+/// `pair` are `todo!()` in the impl below — when the first test
+/// needs them, add a variant here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdbCall {
     Push {
@@ -36,8 +41,19 @@ pub enum AdbCall {
         device: String,
         cmd: String,
     },
+    /// PR-11a: promoted from `todo!()` for the `shell` and `start_app`
+    /// Rhai bindings that need raw stdout.
+    ShellOutput {
+        device: String,
+        cmd: String,
+    },
     ScreencapPng {
         device: String,
+    },
+    /// PR-11a: added for `DeviceRegistry::evict_and_shutdown`.
+    ForwardRemove {
+        device: String,
+        host_port: u16,
     },
 }
 
@@ -50,6 +66,9 @@ pub enum AdbCall {
 pub struct MockAdb {
     calls: Arc<Mutex<Vec<AdbCall>>>,
     default_response: Arc<BatchResult>,
+    /// Canned `Output` returned by `shell_output`. `None` → synthesise
+    /// an empty-stdout success. Wrapped in `Arc` for cheap `Clone`.
+    shell_output_response: Arc<Option<std::process::Output>>,
 }
 
 impl Default for MockAdb {
@@ -70,6 +89,7 @@ impl MockAdb {
                 success: true,
                 error: None,
             }),
+            shell_output_response: Arc::new(None),
         }
     }
 
@@ -79,6 +99,15 @@ impl MockAdb {
     /// message X" without hand-crafting each row.
     pub fn with_default_response(mut self, r: BatchResult) -> Self {
         self.default_response = Arc::new(r);
+        self
+    }
+
+    /// Set the canned `Output` returned by every `shell_output` call.
+    /// Without this, `shell_output` returns a synthesised empty-stdout
+    /// success. Kept as a single global override — YAGNI wins over a
+    /// per-call routing DSL until a test actually needs one.
+    pub fn with_shell_output_response(mut self, output: std::process::Output) -> Self {
+        self.shell_output_response = Arc::new(Some(output));
         self
     }
 
@@ -134,16 +163,47 @@ impl AdbBridge for MockAdb {
         Ok(vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
     }
 
-    // Deliberately unimplemented. When a test first reaches for one
-    // of these, add an `AdbCall` variant and the recording body —
-    // the compiler's `todo!` panic tells the implementer exactly
-    // where to look.
+    /// PR-11a: promoted from `todo!()`. The Rhai `shell` and
+    /// `start_app` bindings need raw stdout; without recording here,
+    /// tests can't verify that migrated call paths actually reach
+    /// the bridge.
     async fn shell_output(
         &self,
-        _device: &str,
-        _cmd: &str,
+        device: &str,
+        cmd: &str,
     ) -> std::io::Result<std::process::Output> {
-        todo!("MockAdb::shell_output — grow the mock when the first test needs it (see PR-11 plan)")
+        self.calls.lock().push(AdbCall::ShellOutput {
+            device: device.to_string(),
+            cmd: cmd.to_string(),
+        });
+        // Return the canned response if configured, else synthesise a
+        // zero-exit empty-stdout Output. `std::process::Output` has no
+        // constructor — build via ExitStatus platform shims.
+        if let Some(canned) = self.shell_output_response.as_ref() {
+            Ok(canned.clone())
+        } else {
+            use std::process::ExitStatus;
+            #[cfg(unix)]
+            let status =
+                <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(0);
+            #[cfg(windows)]
+            let status =
+                <ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw(0);
+            Ok(std::process::Output {
+                status,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    /// PR-11a: `DeviceRegistry::evict_and_shutdown`'s only trait dep.
+    async fn forward_remove(&self, device: &str, host_port: u16) -> std::io::Result<()> {
+        self.calls.lock().push(AdbCall::ForwardRemove {
+            device: device.to_string(),
+            host_port,
+        });
+        Ok(())
     }
 
     async fn connect(
@@ -241,5 +301,57 @@ mod mock_tests {
             .collect();
         recorded_devs.sort();
         assert_eq!(recorded_devs, vec!["d1".to_string(), "d2".to_string()]);
+    }
+
+    // PR-11a: promoted shell_output from `todo!()`. Two tests — one
+    // for the default empty-stdout path, one for the canned response.
+    #[tokio::test]
+    async fn shell_output_default_returns_empty_success_and_records() {
+        let mock = MockAdb::new();
+        let out = mock
+            .shell_output("emu-5554", "getprop ro.product.model")
+            .await
+            .expect("mock shell_output should be Ok");
+        assert!(out.status.success());
+        assert!(out.stdout.is_empty());
+        assert_eq!(
+            mock.calls(),
+            vec![AdbCall::ShellOutput {
+                device: "emu-5554".to_string(),
+                cmd: "getprop ro.product.model".to_string(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn shell_output_returns_canned_response_when_set() {
+        use std::process::ExitStatus;
+        #[cfg(unix)]
+        let status = <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(0);
+        #[cfg(windows)]
+        let status =
+            <ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw(0);
+        let canned = std::process::Output {
+            status,
+            stdout: b"Pixel 7\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        let mock = MockAdb::new().with_shell_output_response(canned);
+        let out = mock.shell_output("emu", "getprop ro.product.model").await.unwrap();
+        assert_eq!(out.stdout, b"Pixel 7\n");
+    }
+
+    // PR-11a: new trait method.
+    #[tokio::test]
+    async fn forward_remove_records_and_returns_ok() {
+        let mock = MockAdb::new();
+        mock.forward_remove("emu-5554", 27183).await.unwrap();
+        assert_eq!(
+            mock.calls(),
+            vec![AdbCall::ForwardRemove {
+                device: "emu-5554".to_string(),
+                host_port: 27183,
+            }]
+        );
     }
 }

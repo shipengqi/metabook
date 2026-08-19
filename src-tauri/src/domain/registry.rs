@@ -51,6 +51,7 @@ use parking_lot::Mutex;
 use tokio::process::Child;
 use tokio_util::sync::CancellationToken;
 
+use crate::domain::adb::AdbBridge;
 use crate::domain::control_cleanup::{kill_scrcpy_child, remove_forward};
 use crate::scrcpy::control_socket::ControlSocket;
 
@@ -263,10 +264,24 @@ impl DeviceRegistry {
     ///
     /// `remove_forward` is called only if `CleanupScope::CONTROL` was
     /// selected AND a socket was actually present (using its cached
-    /// `adb_path` and `forward_port`). Errors from `remove_forward` and
+    /// `forward_port`). Errors from `remove_forward` and
     /// `kill_scrcpy_child` are swallowed per the existing PR-13 helper
     /// contract.
-    pub async fn evict_and_shutdown(&self, serial: &str, scope: CleanupScope) -> CleanupReport {
+    ///
+    /// # PR-11a: `bridge` parameter
+    ///
+    /// The `bridge` argument is the process-wide `Arc<dyn AdbBridge>`
+    /// held in Tauri State. Threading it through here severs the last
+    /// `domain → commands` reach-in for adb operations (the previous
+    /// version called `remove_forward(&socket.adb_path, ...)`, which
+    /// spawned `adb` via `commands::create_command` — banned by
+    /// `tests/command_surface.rs::no_domain_reverse_deps_on_adb_command_helpers`).
+    pub async fn evict_and_shutdown(
+        &self,
+        bridge: &Arc<dyn AdbBridge>,
+        serial: &str,
+        scope: CleanupScope,
+    ) -> CleanupReport {
         // Take all selected items under one lock.
         let (control, mirror_child, headless_child, stream) = {
             let mut map = self.inner.lock();
@@ -314,7 +329,12 @@ impl DeviceRegistry {
         drop(stream);
 
         if let Some(socket) = control {
-            remove_forward(&socket.adb_path, serial, socket.forward_port).await;
+            // PR-11a: adb path is no longer read from the cached
+            // `socket.adb_path` — the bridge owns its own path. The
+            // field is still populated by mirror.rs for other purposes;
+            // full removal is PR-11b.
+            let _ = &socket; // keep binding for future readers
+            remove_forward(bridge, serial, socket.forward_port).await;
         }
         // Kill children concurrently — they're independent scrcpy-server
         // processes. `kill_scrcpy_child(None)` is a no-op.
@@ -423,6 +443,12 @@ mod tests {
     use super::*;
     use tokio::process::Command;
     use tokio::sync::broadcast;
+
+    /// PR-11a: a shared `Arc<dyn AdbBridge>` for evict tests. Cheap;
+    /// each test builds its own so recorded calls don't cross-pollute.
+    fn dummy_bridge() -> Arc<dyn AdbBridge> {
+        Arc::new(crate::testing::mock_adb::MockAdb::new())
+    }
 
     fn dummy_control_socket() -> ControlSocket {
         let (tx, _rx) = broadcast::channel(4);
@@ -552,8 +578,9 @@ mod tests {
     #[tokio::test]
     async fn evict_and_shutdown_empty_returns_default_report() {
         let r = DeviceRegistry::new();
+        let bridge = dummy_bridge();
         let report = r
-            .evict_and_shutdown("dev-nothing", CleanupScope::ALL)
+            .evict_and_shutdown(&bridge, "dev-nothing", CleanupScope::ALL)
             .await;
         assert_eq!(report, CleanupReport::default());
     }
@@ -561,10 +588,11 @@ mod tests {
     #[tokio::test]
     async fn evict_and_shutdown_control_only() {
         let r = DeviceRegistry::new();
+        let bridge = dummy_bridge();
         r.insert_control("dev-1", dummy_control_socket());
         r.insert_stream("dev-1", dummy_stream_entry());
         let report = r
-            .evict_and_shutdown("dev-1", CleanupScope::CONTROL)
+            .evict_and_shutdown(&bridge, "dev-1", CleanupScope::CONTROL)
             .await;
         assert!(report.had_control);
         assert!(!report.had_stream, "scope did NOT include STREAM");
@@ -575,10 +603,12 @@ mod tests {
     #[tokio::test]
     async fn evict_and_shutdown_children() {
         let r = DeviceRegistry::new();
+        let bridge = dummy_bridge();
         r.insert_mirror_child("dev-1", spawn_dummy_child());
         r.insert_headless_child("dev-1", spawn_dummy_child());
         let report = r
             .evict_and_shutdown(
+                &bridge,
                 "dev-1",
                 CleanupScope::MIRROR_SERVER | CleanupScope::HEADLESS_SERVER,
             )
@@ -593,16 +623,48 @@ mod tests {
     #[tokio::test]
     async fn evict_and_shutdown_all_prunes_slot() {
         let r = DeviceRegistry::new();
+        let bridge = dummy_bridge();
         r.insert_control("dev-1", dummy_control_socket());
         r.insert_mirror_child("dev-1", spawn_dummy_child());
         r.insert_headless_child("dev-1", spawn_dummy_child());
         r.insert_stream("dev-1", dummy_stream_entry());
-        let report = r.evict_and_shutdown("dev-1", CleanupScope::ALL).await;
+        let report = r
+            .evict_and_shutdown(&bridge, "dev-1", CleanupScope::ALL)
+            .await;
         assert!(report.had_control);
         assert!(report.had_mirror_server);
         assert!(report.had_headless_server);
         assert!(report.had_stream);
         assert!(r.slot_snapshot("dev-1").is_none());
+    }
+
+    /// PR-11a: prove `evict_and_shutdown` calls the bridge's
+    /// `forward_remove` exactly once per cleanup with the correct
+    /// serial + host_port. This is the acceptance test for
+    /// severing the `commands::create_command("adb"...)` back-edge
+    /// in `control_cleanup.rs::remove_forward`.
+    #[tokio::test]
+    async fn evict_and_shutdown_calls_bridge_forward_remove() {
+        use crate::testing::mock_adb::{AdbCall, MockAdb};
+
+        let mock = Arc::new(MockAdb::new());
+        let bridge: Arc<dyn AdbBridge> = mock.clone();
+        let r = DeviceRegistry::new();
+        let socket = dummy_control_socket();
+        let forward_port = socket.forward_port;
+        r.insert_control("dev-1", socket);
+
+        let _ = r
+            .evict_and_shutdown(&bridge, "dev-1", CleanupScope::CONTROL)
+            .await;
+
+        assert_eq!(
+            mock.calls(),
+            vec![AdbCall::ForwardRemove {
+                device: "dev-1".to_string(),
+                host_port: forward_port,
+            }]
+        );
     }
 
     #[test]

@@ -3,7 +3,9 @@
 //! These sit outside the `bindings/*` semantic groups because they're
 //! shared plumbing. Each has a small, independently testable interface.
 
-use crate::commands::{create_std_command, get_binary_path};
+use tokio::runtime::Handle;
+
+use crate::domain::adb::AdbState;
 use crate::domain::registry::DeviceRegistry;
 
 // ─── Rhai ↔ JSON ──────────────────────────────────────────────────────────────
@@ -129,11 +131,16 @@ pub fn resolve_coord(
         .with_control(device, |s| (s.width as f64, s.height as f64))
         .unwrap_or((1080.0, 2400.0));
 
-    // Resolve model + resolution.
-    let adb_path = get_binary_path("adb", None);
-    let model = create_std_command(&adb_path)
-        .args(["-s", device, "shell", "getprop", "ro.product.model"])
-        .output()
+    // Resolve model + resolution. PR-11a: the `getprop` probe now
+    // routes through the `AdbBridge` in Tauri State — this preserves
+    // the pre-PR-11a behaviour (silent failure → empty string → fall
+    // through to resolution-based lookup) while severing the last
+    // raw `create_std_command("adb"...)` reach-in from `domain/`.
+    // Signature stays the same (7 callers) — the bridge is fetched
+    // from `app` inside the function.
+    let bridge = app.state::<AdbState>();
+    let model = Handle::current()
+        .block_on(bridge.shell_output(device, "getprop ro.product.model"))
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();

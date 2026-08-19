@@ -15,6 +15,7 @@ pub mod domain;
 pub mod testing;
 use std::sync::Arc;
 use tauri::Manager;
+use crate::domain::adb::{AdbState, SystemAdb};
 use crate::domain::registry::DeviceRegistry;
 use crate::domain::scripts::state::ScriptRuns;
 #[cfg(target_os = "linux")]
@@ -89,6 +90,18 @@ pub fn run() {
             if let Ok(resource_dir) = app.path().resource_dir() {
                 commands::init_resource_dir(resource_dir);
             }
+            // PR-11a: register the default-path `AdbBridge` for
+            // domain-layer consumers (bindings/*, util::resolve_coord,
+            // registry::evict_and_shutdown). All of those already pass
+            // `None` for `custom_path`, so a single startup-time bridge
+            // is behaviour-equivalent. Non-batch `commands/adb.rs`
+            // handlers that honour `custom_path` continue to construct
+            // a per-call `SystemAdb` (see ADR-008 Amendment). Must be
+            // after `init_resource_dir` so `get_binary_path` sees the
+            // primed resolver.
+            let adb_path = commands::get_binary_path("adb", None);
+            let adb: AdbState = Arc::new(SystemAdb::new(adb_path));
+            app.manage(adb);
             // Subscribe to adb device change events (§3.2) — replaces
             // the frontend's 15s polling loop with push notifications.
             commands::spawn_adb_device_tracker(app.handle().clone());

@@ -14,13 +14,68 @@
 //! - `shell(cmd)` → String
 //! - `screen_size()` → \[w, h\]
 //! - `load_json(path)` → Map
+//!
+//! # PR-11a: the `_impl` pattern
+//!
+//! `start_app` and `shell` shell out to adb via the injected
+//! `AdbBridge`. The Rhai `register_fn` closures cannot be unit-tested
+//! on Windows: touching `RUN_CTX` from a test binary produces
+//! `STATUS_ENTRYPOINT_NOT_FOUND` (see `engine.rs:113-138`). So the
+//! adb-touching logic is extracted into pure async fns
+//! ([`start_app_impl`], [`shell_impl`]) that take
+//! `&AdbState` + `&str` directly and test cleanly with `MockAdb`.
+//! The Rhai closure is a thin adapter that fetches the bridge from
+//! Tauri State and calls `Handle::current().block_on(...)`.
+
+use std::sync::Arc;
 
 use rhai::{Dynamic, Engine};
+use tauri::Manager;
+use tokio::runtime::Handle;
 
-use crate::commands::{create_std_command, get_binary_path};
+use crate::domain::adb::{AdbBridge, AdbState};
 use crate::domain::registry::DeviceRegistry;
 use crate::domain::scripts::engine::with_run_ctx;
 use crate::domain::scripts::util::{json_to_rhai, rand_f64};
+
+/// `adb -s <device> shell monkey -p <package> -c ... 1`.
+///
+/// Success maps to `Ok(())`; adb spawn / IO errors map to the string
+/// form. Errors from adb itself (non-zero exit) are NOT surfaced
+/// today — matches pre-PR-11a behaviour where `create_std_command`
+/// just discarded the `Output.status` bit. If a script needs to
+/// distinguish "launch failed", it should shell out to `pm` or
+/// `getprop` itself.
+pub(super) async fn start_app_impl(
+    bridge: &Arc<dyn AdbBridge>,
+    device: &str,
+    package: &str,
+) -> Result<(), String> {
+    let cmd = format!(
+        "monkey -p {} -c android.intent.category.LAUNCHER 1",
+        package
+    );
+    bridge
+        .shell_output(device, &cmd)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// `adb -s <device> shell <cmd>` returning trimmed stdout as a
+/// `String`. Non-zero exit is silently ignored (pre-refactor
+/// behaviour); a script that cares checks the returned text.
+pub(super) async fn shell_impl(
+    bridge: &Arc<dyn AdbBridge>,
+    device: &str,
+    cmd: &str,
+) -> Result<String, String> {
+    let out = bridge
+        .shell_output(device, cmd)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
 
 pub fn register(engine: &mut Engine) {
     // ── device_serial() ─────────────────────────────────────────────────
@@ -63,21 +118,11 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn(
         "start_app",
         |package: &str| -> Result<(), Box<rhai::EvalAltResult>> {
-            let device = with_run_ctx(|ctx| ctx.device.clone());
-            let adb_path = get_binary_path("adb", None);
-            let cmd = format!(
-                "monkey -p {} -c android.intent.category.LAUNCHER 1",
-                package
-            );
-            // PR-14c: `create_std_command` sets CREATE_NO_WINDOW on
-            // Windows so scripts calling `start_app` don't flash a
-            // console per call. Same fix at `shell` below and
-            // `util.rs::resolve_coord`.
-            create_std_command(&adb_path)
-                .args(["-s", &device, "shell", &cmd])
-                .output()
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
-            Ok(())
+            let (device, app) = with_run_ctx(|ctx| (ctx.device.clone(), ctx.app.clone()));
+            let bridge = app.state::<AdbState>();
+            Handle::current()
+                .block_on(start_app_impl(&bridge, &device, package))
+                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })
         },
     );
 
@@ -88,13 +133,11 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn(
         "shell",
         |cmd: &str| -> Result<String, Box<rhai::EvalAltResult>> {
-            let device = with_run_ctx(|ctx| ctx.device.clone());
-            let adb_path = get_binary_path("adb", None);
-            let out = create_std_command(&adb_path)
-                .args(["-s", &device, "shell", cmd])
-                .output()
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+            let (device, app) = with_run_ctx(|ctx| (ctx.device.clone(), ctx.app.clone()));
+            let bridge = app.state::<AdbState>();
+            Handle::current()
+                .block_on(shell_impl(&bridge, &device, cmd))
+                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })
         },
     );
 
@@ -102,7 +145,6 @@ pub fn register(engine: &mut Engine) {
     // Reads the current scrcpy control-socket dimensions; falls back to
     // 1080×2400 when no session is active.
     engine.register_fn("screen_size", || -> rhai::Array {
-        use tauri::Manager;
         with_run_ctx(|ctx| {
             let registry = ctx.app.state::<DeviceRegistry>();
             let (w, h) = registry
@@ -129,4 +171,63 @@ pub fn register(engine: &mut Engine) {
             Ok(json_to_rhai(&json))
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::mock_adb::{AdbCall, MockAdb};
+
+    /// Prove `shell_impl` calls the bridge with the exact argv the
+    /// Rhai binding passed AND returns trimmed stdout. The
+    /// `Arc<MockAdb>` handle stays in scope so `.calls()` is
+    /// inspectable after the `Arc<dyn AdbBridge>` view has been used.
+    #[tokio::test]
+    async fn shell_impl_routes_through_bridge_and_trims_stdout() {
+        use std::process::ExitStatus;
+        #[cfg(unix)]
+        let status = <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(0);
+        #[cfg(windows)]
+        let status =
+            <ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw(0);
+        let canned = std::process::Output {
+            status,
+            stdout: b"Pixel 7\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        let mock = Arc::new(MockAdb::new().with_shell_output_response(canned));
+        let bridge: Arc<dyn AdbBridge> = mock.clone();
+
+        let s = shell_impl(&bridge, "emu-5554", "getprop ro.product.model")
+            .await
+            .expect("shell_impl should be Ok");
+        assert_eq!(s, "Pixel 7"); // trimmed
+        assert_eq!(
+            mock.calls(),
+            vec![AdbCall::ShellOutput {
+                device: "emu-5554".to_string(),
+                cmd: "getprop ro.product.model".to_string(),
+            }]
+        );
+    }
+
+    /// Locks the exact `monkey` argv. If someone drifts this to
+    /// `am start-activity` (which needs a full component name and
+    /// works on fewer Android versions), the test fails loudly.
+    #[tokio::test]
+    async fn start_app_impl_sends_monkey_intent() {
+        let mock = Arc::new(MockAdb::new());
+        let bridge: Arc<dyn AdbBridge> = mock.clone();
+        start_app_impl(&bridge, "emu-5554", "com.example.app")
+            .await
+            .expect("start_app_impl should be Ok");
+        assert_eq!(
+            mock.calls(),
+            vec![AdbCall::ShellOutput {
+                device: "emu-5554".to_string(),
+                cmd: "monkey -p com.example.app -c android.intent.category.LAUNCHER 1"
+                    .to_string(),
+            }]
+        );
+    }
 }

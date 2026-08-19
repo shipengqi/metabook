@@ -154,3 +154,47 @@ verification. Grow when a real integration test demands it.
   reverse-dep lint forbidding raw `create_command("adb")` in
   `domain/`, because that lint would break the existing back-edge.
   Adding it is part of PR-11a.
+
+---
+
+## Amendment — PR-11a (2026-08-19)
+
+PR-11a delivered the four `domain/` reach-in severances the "Neutral"
+clause above listed as PR-11a's job:
+
+### What changed
+
+1. **`AdbState` type alias** (`domain/adb.rs`): `pub type AdbState = Arc<dyn AdbBridge>`. Every retrieval site uses `app.state::<AdbState>()` — a type alias makes the "compiles-but-panics" pitfall of typo'd type parameters syntactically impossible.
+2. **`forward_remove` trait method** — the second trait method, added because `DeviceRegistry::evict_and_shutdown` (via the free `remove_forward` helper in `control_cleanup.rs`) was the only remaining `domain/` caller of a raw `create_command("adb"...)`. Signature: `async fn forward_remove(&self, device: &str, host_port: u16) -> std::io::Result<()>`. Non-zero exits are folded into `Ok(())` matching the pre-refactor "swallow, device may be gone" contract.
+3. **State registration**: `lib.rs::setup` now `app.manage(Arc::new(SystemAdb::new(...)) as AdbState)` after `init_resource_dir`. The registered bridge uses `get_binary_path("adb", None)` because all four `domain/` consumers already discarded `custom_path`. Non-batch `commands/adb.rs` handlers continue per-call construction to honour `custom_path` — those handlers stay for PR-11b.
+4. **Pure `_impl` extraction pattern**: The Windows RUN_CTX linker bug (`engine.rs:113-138`) makes any test binary that reaches through `RunContext` fail to load with `STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139)`. To keep the migrated bindings unit-testable, each Rhai `register_fn` closure's adb-touching body was extracted into a pure `async fn <verb>_impl(bridge: &Arc<dyn AdbBridge>, device: &str, ...)`. The Rhai closure is now a one-line adapter: `with_run_ctx` to fetch `device` + `app`, `app.state::<AdbState>()` for the bridge, `Handle::current().block_on(<verb>_impl(...))`. This is the **general pattern** for future Rhai-touching seam migrations — document it here so PR-11b onwards doesn't rediscover it.
+5. **Migrated call sites** (all in `src/domain/`):
+   - `bindings/device.rs::start_app_impl` and `::shell_impl`
+   - `bindings/screenshot.rs::screencap_impl` (used by both `screenshot_save` and `capture_burst`)
+   - `util.rs::resolve_coord` — bridge fetched from `app: &AppHandle` internally, signature unchanged (7 callers)
+   - `control_cleanup.rs::remove_forward` — signature changed from `(adb_path: &str, ...)` to `(bridge: &Arc<dyn AdbBridge>, ...)`
+   - `registry.rs::DeviceRegistry::evict_and_shutdown` — signature gained `bridge: &Arc<dyn AdbBridge>` as first parameter after `&self`. Five external call sites updated (`commands/mirror.rs` × 4, `domain/scripts/runner.rs::cleanup_headless_session`).
+6. **Enforcement**: `tests/command_surface.rs::no_domain_reverse_deps_on_adb_command_helpers` forbids `create_command("adb"...)` / `create_std_command("adb"...)` / `commands::adb::screencap_device` / `crate::commands::{create_command, create_std_command, get_binary_path}` in any `src/domain/*.rs` file (non-comment lines).
+
+### What did NOT change
+
+- **`ControlSocket.adb_path` field** — still populated by `commands/mirror.rs::start_server_and_connect` for scrcpy-server startup. Post-PR-11a nothing in `domain/` reads it (the cleanup path went through the bridge), but `mirror.rs` still needs it at three other sites. Full removal is PR-11b's concern.
+- **`commands/adb.rs` non-batch handlers** — `get_devices`, `adb_connect`, `adb_disconnect`, `adb_pair`, `adb_shell`, `push_file`, `install_apk`, `run_terminal_command`, `kill_adb`, `get_mdns_devices`, `screencap_device` all still construct a per-call `SystemAdb` or spawn adb inline. They honour `custom_path` from the frontend, so a single default-path bridge in State isn't drop-in. PR-11b.
+- **`commands/mirror.rs` scrcpy-server startup** — 6 raw adb spawns (`push` server jar, `forward`, `shell app_process`). Needs a `ScrcpyServer` deep module + additional trait methods; deferred.
+- **`MockAdb` remaining `todo!()`s** — `connect`, `disconnect`, `pair`. No `domain/` consumer needs them yet.
+
+### Consequences of PR-11a
+
+**Positive**:
+- Script binding + registry cleanup are now testable end-to-end with `MockAdb` — enables the tests that ADR-008 promised would follow.
+- The pure-`_impl`-fn pattern is the general Windows-safe way to unit-test Rhai bindings — future binding migrations reuse it.
+- `evict_and_shutdown` gained an explicit dependency; readers no longer have to trace `ControlSocket.adb_path` through the cleanup path.
+- `bindings/mod.rs`'s "domain → commands back-edge" ADR-style comment shrunk from 24 lines to a documented list of what remains, with a specific PR ticket for each.
+
+**Negative**:
+- `evict_and_shutdown` signature grew by one parameter. Five external + four internal-test callers updated. This is the ripple cost of a good decoupling; a `RegistryContext` bundle struct was considered and rejected as premature (one parameter isn't "many").
+- `ControlSocket.adb_path` half-life — populated but no longer read for cleanup. Documented technical debt; PR-11b closes it.
+
+### Design note for future ports
+
+If a port trait's consumers need to be unit-testable AND live inside a Rhai binding (which cannot access `RUN_CTX` from test code on Windows), extract the trait-touching body into a pure `async fn` that takes `&Arc<dyn Port>` and other primitives directly. Test the pure function; leave the Rhai closure as a thin adapter. This pattern is the canonical answer to "how do I unit-test a Rhai binding that touches Tauri State" — it's not scaffolding, it's the structure.

@@ -171,16 +171,13 @@ fn ipc_surface_has_expected_size() {
 /// runtime.
 ///
 /// **Scope**: state-type reverse dependencies only. Helper-function
-/// back-edges (`domain/scripts/bindings/*` still imports
-/// `commands::input::send_hid_*`, `commands::mirror::ensure_control_alive_with_app`,
-/// `commands::script::run_control_op`; `domain/control_cleanup` imports
-/// `commands::create_command`; `domain/scripts/util` imports
-/// `commands::create_std_command` + `get_binary_path`;
-/// `domain/scripts/bindings/screenshot` imports `commands::adb::screencap_device`)
-/// are OUT of scope for PR-14 — the "one adapter is a hypothetical seam"
-/// principle (ADR-002) means we don't invent helper traits without a
-/// second consumer. Untangling those needs its own dedicated pass and
-/// is filed as future work in the plan.
+/// back-edges to `commands::input::send_hid_*`,
+/// `commands::mirror::ensure_control_alive_with_app`, and
+/// `commands::script::run_control_op` remain (they're not adb
+/// operations — see `domain/scripts/bindings/mod.rs`). ADB-related
+/// back-edges (`create_command("adb"...)` / `create_std_command` /
+/// `screencap_device`) were severed in PR-11a and are enforced by
+/// [`no_domain_reverse_deps_on_adb_command_helpers`] below.
 #[test]
 fn no_domain_reverse_deps_on_legacy_state_types() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -222,6 +219,70 @@ fn no_domain_reverse_deps_on_legacy_state_types() {
     if !hits.is_empty() {
         let mut msg = String::from(
             "PR-14 reverse-dependency drift: `domain/` sources reference a\ndeleted legacy state type. All of these must move to `DeviceRegistry`\nor `crate::domain::scripts::state::ScriptRuns`:\n\n",
+        );
+        for (path, line, text) in &hits {
+            msg.push_str(&format!("  {path}:{line}\n    {}\n", text.trim()));
+        }
+        panic!("{msg}");
+    }
+}
+
+/// PR-11a: adb helper-function back-edges (`create_command("adb"...)`,
+/// `create_std_command("adb"...)`, `commands::adb::screencap_device`,
+/// `commands::create_command`, `commands::create_std_command`,
+/// `commands::get_binary_path`) are severed. This test walks
+/// `src/domain/` for any resurrection.
+///
+/// Non-adb back-edges (see `bindings/mod.rs` module doc: `send_hid_*`,
+/// `ensure_control_alive_with_app`, `run_control_op`) are deliberately
+/// NOT banned here — they need their own trait seams (`ControlChannel`,
+/// `ScrcpyServer`) to be severed cleanly, and forbidding them now
+/// would break the build.
+#[test]
+fn no_domain_reverse_deps_on_adb_command_helpers() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("domain");
+    // Substrings that indicate a raw adb spawn or a reach-in on the
+    // pre-PR-11a helper functions. Matched line-wise, excluding doc
+    // comments (`//`-prefixed lines).
+    let banned: &[&str] = &[
+        // Raw adb spawn patterns from before PR-11a.
+        "create_command(\"adb\"",
+        "create_command(&adb",
+        "create_std_command(\"adb\"",
+        "create_std_command(&adb",
+        // Direct reach-in on the command layer's helpers.
+        "commands::adb::screencap_device",
+        "crate::commands::adb::",
+        "crate::commands::create_command",
+        "crate::commands::create_std_command",
+        "crate::commands::get_binary_path",
+    ];
+
+    let mut hits: Vec<(String, u32, String)> = Vec::new();
+    walk_rust_sources(&root, &mut |path, source| {
+        for (lineno, line) in source.lines().enumerate() {
+            let trimmed = line.trim_start();
+            // Skip doc-comment mentions — they're historical narrative.
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for pat in banned {
+                if line.contains(pat) {
+                    hits.push((
+                        path.to_string_lossy().into_owned(),
+                        (lineno + 1) as u32,
+                        line.to_string(),
+                    ));
+                }
+            }
+        }
+    });
+
+    if !hits.is_empty() {
+        let mut msg = String::from(
+            "PR-11a reverse-dependency drift: `domain/` sources reference a\nraw adb spawn or a `commands::` helper that was severed in PR-11a.\nAll of these must route through `AdbBridge` via Tauri State\n(`app.state::<AdbState>()`). See `docs/adr/ADR-008-adb-bridge-trait.md`\n§'Amendment: PR-11a'.\n\n",
         );
         for (path, line, text) in &hits {
             msg.push_str(&format!("  {path}:{line}\n    {}\n", text.trim()));

@@ -61,6 +61,14 @@ pub struct BatchResult {
 
 // ── Port ────────────────────────────────────────────────────────────
 
+/// Convenience alias for the Tauri State type. Every retrieval site
+/// uses `app.state::<AdbState>()` to avoid the "compiles-but-panics"
+/// pitfall of a typo'd type parameter on `app.state::<Arc<dyn ...>>()`.
+///
+/// See `lib.rs::setup` for the `app.manage(...)` registration and
+/// `docs/adr/ADR-008-adb-bridge-trait.md` §"Amendment PR-11a".
+pub type AdbState = Arc<dyn AdbBridge>;
+
 /// The mockable `adb` surface. Two adapters: [`SystemAdb`]
 /// (production) and [`crate::testing::mock_adb::MockAdb`] (tests).
 ///
@@ -112,6 +120,16 @@ pub trait AdbBridge: Send + Sync {
     /// and legacy Windows CRLF-corruption reversal. Returns raw PNG
     /// bytes ready for the frontend.
     async fn screencap_png(&self, device: &str) -> Result<Vec<u8>, String>;
+
+    /// `adb -s <device> forward --remove tcp:<host_port>`.
+    ///
+    /// Added in PR-11a to sever the last `domain/` reach-in on raw
+    /// `create_command("adb")` (previously in
+    /// `domain/control_cleanup.rs::remove_forward`). Errors from
+    /// non-zero exit codes are folded into `Ok(())` because the
+    /// pre-refactor contract was "swallow, device may already be
+    /// gone" — only spawn-level `io::Error` propagates.
+    async fn forward_remove(&self, device: &str, host_port: u16) -> std::io::Result<()>;
 }
 
 // ── Production adapter ──────────────────────────────────────────────
@@ -269,6 +287,25 @@ impl AdbBridge for SystemAdb {
         }
 
         Ok(bytes)
+    }
+
+    async fn forward_remove(&self, device: &str, host_port: u16) -> std::io::Result<()> {
+        // `.output()` returns `Err` only on spawn failure. Non-zero
+        // exit (device already disconnected, forward already gone) is
+        // an `Ok(Output)` with non-zero status — we deliberately
+        // discard the status because that's exactly the case the old
+        // `let _ = ...` pattern in `remove_forward` was tolerating.
+        self.cmd()
+            .args([
+                "-s",
+                device,
+                "forward",
+                "--remove",
+                &format!("tcp:{}", host_port),
+            ])
+            .output()
+            .await
+            .map(|_| ())
     }
 }
 

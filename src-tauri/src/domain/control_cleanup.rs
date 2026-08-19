@@ -31,44 +31,39 @@
 //! explicitly — that keeps the differing subsets legible instead of
 //! hidden behind a `bitflags`-shaped boolean soup.
 //!
-//! # What lives here vs. `AdbClient`
+//! # PR-11a: `remove_forward` now goes through `AdbBridge`
 //!
-//! `adb forward --remove` is technically an ADB operation and could
-//! live on `AdbClient`. It's here instead because:
+//! The pre-PR-11a version of `remove_forward` took a resolved
+//! `adb_path: &str` and called `commands::create_command(adb_path)`
+//! inline. That was the last raw `create_command("adb"...)` reach-in
+//! from `domain/` into `commands/`, and the reverse-dep test at
+//! `tests/command_surface.rs::no_domain_reverse_deps_on_adb_command_helpers`
+//! forbids it going forward.
 //!
-//! - The pre-refactor code passed a resolved `adb_path` string (from
-//!   the `ControlSocket`'s cached path) rather than going through
-//!   the normal `AdbClient` construction. Preserving that saves an
-//!   extra `BinaryResolver` roundtrip per call.
-//! - The `PR-14` `DeviceRegistry` design already plans to fold the
-//!   forward-remove into a `DeviceSlot::shutdown` method. Keeping it
-//!   as a free function now keeps the migration path clean — turning
-//!   `remove_forward` into an `AdbClient` method later would just add
-//!   noise to the diff.
+//! `remove_forward` now takes `&Arc<dyn AdbBridge>` and delegates to
+//! [`AdbBridge::forward_remove`]. `ControlSocket.adb_path` remains
+//! populated (mirror.rs still reads it for other purposes — its
+//! full removal is PR-11b's job), but nothing under `domain/` reads
+//! it anymore.
+//!
+//! [`AdbBridge::forward_remove`]: crate::domain::adb::AdbBridge::forward_remove
+
+use std::sync::Arc;
 
 use tokio::process::Child;
 
-use crate::commands::create_command;
+use crate::domain::adb::AdbBridge;
 
-/// Run `adb -s <serial> forward --remove tcp:<host_port>`.
+/// Run `adb -s <serial> forward --remove tcp:<host_port>` via the
+/// injected `AdbBridge`.
 ///
-/// `adb_path` is the resolved path to the `adb` executable — usually
-/// pulled from a `ControlSocket::adb_path` field where the client
-/// previously cached it. Errors are swallowed (matches the pre-PR-13
-/// `let _ = create_command(...)...output().await;` pattern): the
-/// device may already be disconnected, the forward may already be
-/// gone, and neither case is worth propagating.
-pub async fn remove_forward(adb_path: &str, serial: &str, host_port: u16) {
-    let _ = create_command(adb_path)
-        .args([
-            "-s",
-            serial,
-            "forward",
-            "--remove",
-            &format!("tcp:{}", host_port),
-        ])
-        .output()
-        .await;
+/// Errors are swallowed (matches the pre-PR-13 `let _ = ...` pattern
+/// AND the new `AdbBridge::forward_remove` contract, which folds
+/// non-zero exits into `Ok(())`): the device may already be
+/// disconnected, the forward may already be gone, and neither case
+/// is worth propagating.
+pub async fn remove_forward(bridge: &Arc<dyn AdbBridge>, serial: &str, host_port: u16) {
+    let _ = bridge.forward_remove(serial, host_port).await;
 }
 
 /// `.kill().await; .wait().await;` on a scrcpy-server child, ignoring
@@ -86,6 +81,7 @@ pub async fn kill_scrcpy_child(child: Option<Child>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::mock_adb::{AdbCall, MockAdb};
 
     #[tokio::test]
     async fn kill_scrcpy_child_none_is_noop() {
@@ -95,11 +91,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn remove_forward_does_not_panic_on_missing_adb() {
-        // We can't verify the argv without spawning a real process,
-        // but we can assert the function tolerates a nonexistent adb
-        // path without panicking — the pre-refactor code swallowed
-        // the spawn error the same way (`let _ = ...`).
-        remove_forward("__definitely_not_adb__", "emulator-5554", 27183).await;
+    async fn remove_forward_delegates_to_bridge() {
+        let mock = Arc::new(MockAdb::new());
+        let bridge: Arc<dyn AdbBridge> = mock.clone();
+        remove_forward(&bridge, "emulator-5554", 27183).await;
+        assert_eq!(
+            mock.calls(),
+            vec![AdbCall::ForwardRemove {
+                device: "emulator-5554".to_string(),
+                host_port: 27183,
+            }]
+        );
     }
 }

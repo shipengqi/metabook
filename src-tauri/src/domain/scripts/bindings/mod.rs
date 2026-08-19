@@ -15,29 +15,38 @@
 //! - {@link screenshot} — screenshot_save, capture_burst
 //! - {@link http}       — http (single 4-arg fn)
 //!
-//! # ⚠ Layering note (domain → commands back-edge, deliberate)
+//! # Layering note (`domain → commands` back-edges — remaining)
 //!
-//! These bindings live under `domain::scripts::` but reach into
-//! `crate::commands::{input, mirror, adb, script}` for the actual scrcpy
-//! control-socket / adb operations. That's a domain → commands back-edge,
-//! which the rest of the codebase avoids.
+//! PR-11a severed the four adb-related back-edges from this module tree:
 //!
-//! Two reasons we accept it here:
+//! - `bindings/device.rs::start_app` and `::shell` — previously used
+//!   `commands::create_std_command("adb"...)` inline; now route through
+//!   `AdbBridge::shell_output` via State.
+//! - `bindings/screenshot.rs::screenshot_save` and `::capture_burst`
+//!   — previously called `commands::adb::screencap_device`; now route
+//!   through `AdbBridge::screencap_png` via State.
+//! - `util.rs::resolve_coord` (the `getprop ro.product.model` probe)
+//!   — now via `AdbBridge::shell_output`.
+//! - `control_cleanup.rs::remove_forward` — now via
+//!   `AdbBridge::forward_remove` (added by PR-11a as the trait's second
+//!   consumer-driven method). Enforced by
+//!   `tests/command_surface.rs::no_domain_reverse_deps_on_adb_command_helpers`.
 //!
-//! 1. **The alternative is a hypothetical seam.** Every binding would
-//!    need `send_tap`, `send_swipe`, `send_key`, `send_text`, `ensure_control_alive`,
-//!    `screencap_device`, and a `ControlState` accessor threaded through
-//!    as trait objects — 7+ ports, zero of them with a second implementation
-//!    on the horizon. ADR-002 (§"one adapter is a hypothetical seam") is
-//!    explicit that this is worse than the coupling.
-//! 2. **PR-14 (`DeviceRegistry`, ADR-004) will invert the direction
-//!    naturally** when it lands. At that point the command layer becomes
-//!    a thin adapter over the domain — but until then, the command layer
-//!    IS the abstraction, and pretending otherwise buys nothing.
+//! The **remaining** back-edges are non-adb concerns, intentionally
+//! left in place until their own trait seams appear:
 //!
-//! The direction is documented; do not add more back-edges to different
-//! parts of `commands::*` from here without checking whether the DeviceRegistry
-//! interface would cover it instead.
+//! - `mirror::ensure_control_alive_with_app` — control-socket handshake,
+//!   needs a `ScrcpyServer` deep module (plan §B2) before it can be
+//!   severed. Belongs to a future PR-12+.
+//! - `input::send_hid_*` — HID events over the scrcpy control socket,
+//!   need a `ControlChannel` port (plan §B3) before they can be severed.
+//!   Belongs to a future PR-13+.
+//! - `script::run_control_op` — a thin indirection composing the two
+//!   above; deletable when both have been severed.
+//!
+//! Do not add new back-edges without either (a) an existing trait seam
+//! to route through or (b) filing the equivalent of PR-11a for the new
+//! kind of operation.
 
 pub mod coord;
 pub mod device;
