@@ -253,8 +253,7 @@ pub async fn download_scrcpy(window: Window) -> Result<(), String> {
         while let Some(chunk) = download_resp.chunk().await.map_err(|e| e.to_string())? {
             file.write_all(&chunk).map_err(|e| format!("Failed to write chunk: {}", e))?;
             downloaded += chunk.len() as u64;
-            if total_size > 0 {
-                let percent = (downloaded * 100) / total_size;
+            if let Some(percent) = (downloaded * 100).checked_div(total_size) {
                 let _ = window.emit("download-progress", json!({ "percent": percent }));
             }
         }

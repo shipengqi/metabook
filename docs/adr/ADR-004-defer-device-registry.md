@@ -1,6 +1,6 @@
 # ADR-004 — Defer `DeviceRegistry` state consolidation
 
-Status: Accepted (deferred)
+Status: Superseded by ADR-007
 Date: 2026-08
 
 ## Context

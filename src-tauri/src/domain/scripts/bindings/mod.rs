@@ -8,10 +8,10 @@
 //! # Groups
 //!
 //! - {@link device}     — device_serial, scripts_dir, sleep, rand_float,
-//!                        start_app, shell, screen_size, load_json
+//!   start_app, shell, screen_size, load_json
 //! - {@link coord}      — coord(key), scroll_up, scroll_down
 //! - {@link input}      — tap / human_tap / swipe / press / type_text /
-//!                        clear_and_type (all overloads)
+//!   clear_and_type (all overloads)
 //! - {@link screenshot} — screenshot_save, capture_burst
 //! - {@link http}       — http (single 4-arg fn)
 //!

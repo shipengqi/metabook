@@ -937,7 +937,7 @@ pub async fn open_device_window(
     // broadcastTargets stale — the React component never sees the new params.
     if let Some(win) = app.get_webview_window(&label) {
         let url_js = serde_json::to_string(&url).unwrap_or_else(|_| "\"\"".to_string());
-        let _ = win.eval(&format!("window.location.href = {}", url_js));
+        let _ = win.eval(format!("window.location.href = {}", url_js));
         let _ = win.set_focus();
         return Ok(());
     }

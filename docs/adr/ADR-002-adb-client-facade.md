@@ -1,7 +1,16 @@
 # ADR-002 — Introduce an `AdbClient` façade on the backend
 
-Status: Accepted
+Status: **Superseded by [ADR-008](ADR-008-adb-bridge-trait.md) (2026-08-19)**
 Date: 2026-08
+
+> **Supersession note (2026-08-19)** — PR-11 delivered the second
+> consumer that this ADR called for in the "Neutral" section: the
+> in-repo `MockAdb` test adapter under `src-tauri/src/testing/`.
+> With that consumer in hand, `AdbClient` was split into a port
+> (`AdbBridge` trait) plus two adapters (`SystemAdb` for production,
+> `MockAdb` for tests). The `fanout` inherent method became a free
+> function generic over `AdbBridge`. See ADR-008 for the new shape
+> and rationale.
 
 ## Context
 

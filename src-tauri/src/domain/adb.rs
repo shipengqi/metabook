@@ -1,56 +1,45 @@
-//! `AdbClient` — a thin, testable façade over the `adb` CLI.
+//! `AdbBridge` — port trait for `adb` operations, with two adapters.
 //!
 //! # What this module owns
 //!
-//! - A single `adb` executable path (resolved once at construction
-//!   via {@link crate::domain::binary::BinaryResolver}).
-//! - Every subprocess spawn that shells out to that executable —
-//!   `push`, `install`, `shell`, `connect`, `disconnect`, `pair`,
-//!   `screencap`, plus the batch fan-out.
-//! - Windows-specific concerns: the `CREATE_NO_WINDOW` flag on every
-//!   spawn, and the CRLF-corruption reversal that legacy adb.exe
-//!   applied to `screencap -p` output.
+//! - The [`AdbBridge`] trait: the mockable surface (push, install_apk,
+//!   shell, screencap_png, shell_output, connect, disconnect, pair).
+//! - [`SystemAdb`]: the production adapter that spawns the real `adb`
+//!   binary. Owns a single resolved executable path, the Windows-only
+//!   `CREATE_NO_WINDOW` flag, and the CRLF-corruption reversal that
+//!   legacy adb.exe applied to `screencap -p` output.
+//! - The free function [`fanout`]: a fan-out primitive generic over
+//!   any `AdbBridge + Clone + Send + Sync + 'static`. Not on the trait
+//!   because it's a concurrency helper, not an adb verb.
 //!
-//! # Why introduce a client type instead of standalone functions
+//! The mock adapter [`crate::testing::mock_adb::MockAdb`] lives under
+//! `src/testing/` so integration tests in `tests/*.rs` can reach it.
 //!
-//! Before PR-9 the pattern was:
+//! # Why a trait
 //!
-//! ```ignore
-//! let adb_path = get_binary_path("adb", custom_path);
-//! let out = create_command(&adb_path).arg("-s").arg(&device).arg("push")...
-//! ```
+//! Before PR-11 this file held a plain struct `AdbClient`. ADR-002
+//! parked trait-ification with the rule *"one adapter is a
+//! hypothetical seam"* — deferring until a second consumer appeared.
+//! PR-11 delivers that second consumer as `MockAdb`, giving script /
+//! runner integration tests a way to assert argv and simulate output
+//! without spawning `adb`. See docs/adr/ADR-008-adb-bridge-trait.md.
 //!
-//! Spread across ~24 call sites. That's the anti-pattern that the
-//! `_inner` batch twins existed to work around — every command
-//! rebuilds the same argv template and error-handling shape.
-//! Consolidating into `AdbClient` gives:
+//! # Contract
 //!
-//! 1. **One place** for the argv, timeout, and error mapping.
-//! 2. **Type-safe access** (mistyping `"shell"` is now a compile-time
-//!    error if it doesn't call an existing method).
-//! 3. **Testability** — tests construct a client pointed at a fake
-//!    "adb" (a shell script / batch file that echoes canned output)
-//!    and assert on the spawn.
-//!
-//! # This PR is additive
-//!
-//! No `#[tauri::command]` has been migrated to use `AdbClient` yet.
-//! That happens in PR-10 (batch fan-out) and beyond. The current
-//! `commands/adb.rs` implementations remain byte-for-byte identical,
-//! and `docs/ipc-surface.md` diff is empty.
-//!
-//! # Dependency classification
-//!
-//! Remote-but-owned (adb is our own subprocess). Deserves a port +
-//! adapter split when the second consumer (tests) needs a mock —
-//! that split lands in PR-11. For now, `AdbClient` is a plain struct
-//! with one implementation.
+//! Return types are byte-for-byte identical to the pre-PR-11 inherent
+//! methods. `BatchResult` is the frozen IPC-surface type for the four
+//! batch verbs (`push`, `install_apk`, `shell`, and any future
+//! symmetric op). `shell_output`, `connect`, `disconnect`, `pair`
+//! still return the raw `std::process::Output` because their callers
+//! (`commands/adb.rs::adb_connect` etc.) parse stderr themselves —
+//! normalising those to `BatchResult` would drift the IPC surface.
 
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use tokio::process::Command as TokioCommand;
 use tokio::time::timeout;
 
@@ -70,21 +59,78 @@ pub struct BatchResult {
     pub error: Option<String>,
 }
 
-/// Facade over the `adb` CLI, sharing a single resolved path.
+// ── Port ────────────────────────────────────────────────────────────
+
+/// The mockable `adb` surface. Two adapters: [`SystemAdb`]
+/// (production) and [`crate::testing::mock_adb::MockAdb`] (tests).
 ///
-/// `Arc<AdbClient>` is cheap — the struct is one `Arc<str>` and
-/// makes no other heap allocations.
+/// # Object safety
+///
+/// All methods take `&self`, have no generic parameters, and do not
+/// mention `Self` in return positions — so `dyn AdbBridge` compiles.
+/// PR-11 itself uses only generics (`fanout<A: AdbBridge>`), so no
+/// `dyn` is exercised in production; the capability is latent for
+/// future callers that want to hold an `Arc<dyn AdbBridge>` in
+/// Tauri State.
+#[async_trait]
+pub trait AdbBridge: Send + Sync {
+    /// `adb -s <device> push <local> <remote>`.
+    async fn push(&self, device: &str, local: &Path, remote: &str) -> BatchResult;
+
+    /// `adb -s <device> install <apk>`.
+    async fn install_apk(&self, device: &str, apk: &Path) -> BatchResult;
+
+    /// `adb -s <device> shell <argv...>`. Returns a `BatchResult`
+    /// (symmetric with the batch ops). For raw stdout, use
+    /// [`Self::shell_output`].
+    async fn shell(&self, device: &str, cmd: &str) -> BatchResult;
+
+    /// `adb -s <device> shell <argv...>` returning raw `Output`.
+    /// Used by single-device `adb_shell` which parses stdout itself.
+    async fn shell_output(
+        &self,
+        device: &str,
+        cmd: &str,
+    ) -> std::io::Result<std::process::Output>;
+
+    /// `adb connect <ip>` with a `timeout_secs` overall timeout.
+    /// `Ok(None)` on timeout so the caller can distinguish
+    /// "adb hung" from "adb rejected".
+    async fn connect(
+        &self,
+        ip: &str,
+        timeout_secs: u64,
+    ) -> std::io::Result<Option<std::process::Output>>;
+
+    /// `adb disconnect <ip>`.
+    async fn disconnect(&self, ip: &str) -> std::io::Result<std::process::Output>;
+
+    /// `adb pair <ip> <code>`.
+    async fn pair(&self, ip: &str, code: &str) -> std::io::Result<std::process::Output>;
+
+    /// `adb -s <device> exec-out screencap -p` with a 10 s timeout
+    /// and legacy Windows CRLF-corruption reversal. Returns raw PNG
+    /// bytes ready for the frontend.
+    async fn screencap_png(&self, device: &str) -> Result<Vec<u8>, String>;
+}
+
+// ── Production adapter ──────────────────────────────────────────────
+
+/// Facade over the real `adb` CLI, sharing a single resolved path.
+///
+/// `Arc<SystemAdb>` (or a bare `Clone`) is cheap — the struct is one
+/// `Arc<str>` and makes no other heap allocations.
 #[derive(Debug, Clone)]
-pub struct AdbClient {
+pub struct SystemAdb {
     /// Resolved `adb[.exe]` path. `Arc<str>` so cloning the client
     /// is a refcount bump.
     path: Arc<str>,
 }
 
-impl AdbClient {
+impl SystemAdb {
     /// Construct with an already-resolved binary path. Prefer
-    /// building via {@link crate::domain::binary::BinaryResolver}
-    /// at the call site so all binary lookup lives in one place.
+    /// building via [`crate::domain::binary::BinaryResolver`] at the
+    /// call site so all binary lookup lives in one place.
     pub fn new(path: impl Into<Arc<str>>) -> Self {
         Self { path: path.into() }
     }
@@ -111,13 +157,11 @@ impl AdbClient {
         #[cfg(not(target_os = "windows"))]
         cmd
     }
+}
 
-    // ── Individual operations ───────────────────────────────────────
-
-    /// Run `adb -s <device> push <local> <remote>`. `remote` uses
-    /// the same default as the pre-PR-9 `push_file` command:
-    /// `/sdcard/Download/`.
-    pub async fn push(&self, device: &str, local: &Path, remote: &str) -> BatchResult {
+#[async_trait]
+impl AdbBridge for SystemAdb {
+    async fn push(&self, device: &str, local: &Path, remote: &str) -> BatchResult {
         let output = self
             .cmd()
             .args(["-s", device, "push"])
@@ -128,8 +172,7 @@ impl AdbClient {
         map_output(device, output)
     }
 
-    /// Run `adb -s <device> install <apk>`.
-    pub async fn install_apk(&self, device: &str, apk: &Path) -> BatchResult {
+    async fn install_apk(&self, device: &str, apk: &Path) -> BatchResult {
         let output = self
             .cmd()
             .args(["-s", device, "install"])
@@ -139,22 +182,12 @@ impl AdbClient {
         map_output(device, output)
     }
 
-    /// Run `adb -s <device> shell <argv...>`. `argv` is split from
-    /// whitespace (mirrors the pre-PR-9 `batch_adb_command` behaviour
-    /// where the frontend sends `cmd` as a single string).
-    ///
-    /// Returns a `BatchResult` so this is symmetric with the batch
-    /// commands. Callers that want raw output should use
-    /// {@link Self::shell_output}.
-    pub async fn shell(&self, device: &str, cmd: &str) -> BatchResult {
+    async fn shell(&self, device: &str, cmd: &str) -> BatchResult {
         let output = self.shell_output(device, cmd).await;
         map_output(device, output)
     }
 
-    /// Run `adb -s <device> shell <argv...>` and return the raw
-    /// `Output`. Callers that need stdout (single-device
-    /// `adb_shell` command) parse it themselves.
-    pub async fn shell_output(
+    async fn shell_output(
         &self,
         device: &str,
         cmd: &str,
@@ -168,10 +201,7 @@ impl AdbClient {
         command.output().await
     }
 
-    /// Run `adb connect <ip>` with a `timeout_secs` overall timeout.
-    /// Returns `Ok(None)` on timeout so the caller can distinguish
-    /// "adb hung" from "adb rejected".
-    pub async fn connect(
+    async fn connect(
         &self,
         ip: &str,
         timeout_secs: u64,
@@ -190,20 +220,14 @@ impl AdbClient {
         }
     }
 
-    /// Run `adb disconnect <ip>`.
-    pub async fn disconnect(&self, ip: &str) -> std::io::Result<std::process::Output> {
+    async fn disconnect(&self, ip: &str) -> std::io::Result<std::process::Output> {
         self.cmd().args(["disconnect", ip]).output().await
     }
 
-    /// Run `adb pair <ip> <code>`.
-    pub async fn pair(&self, ip: &str, code: &str) -> std::io::Result<std::process::Output> {
+    async fn pair(&self, ip: &str, code: &str) -> std::io::Result<std::process::Output> {
         self.cmd().args(["pair", ip, code]).output().await
     }
 
-    /// Run `adb -s <device> exec-out screencap -p` with a 10s
-    /// timeout and reverse the legacy Windows CRLF corruption if
-    /// present. Returns raw PNG bytes ready for the frontend.
-    ///
     /// # CRLF caveat
     ///
     /// Legacy `adb.exe` on Windows opened stdout in text mode, so
@@ -218,7 +242,7 @@ impl AdbClient {
     ///
     /// So we probe bytes 4–6: modern adb → pass through; legacy
     /// double-CR → strip.
-    pub async fn screencap_png(&self, device: &str) -> Result<Vec<u8>, String> {
+    async fn screencap_png(&self, device: &str) -> Result<Vec<u8>, String> {
         let output = timeout(
             Duration::from_secs(10),
             self.cmd()
@@ -246,37 +270,45 @@ impl AdbClient {
 
         Ok(bytes)
     }
-
-    // ── Batch fan-out ───────────────────────────────────────────────
-    //
-    // Uses `tokio::spawn` per device so N slow devices don't
-    // sequentially block each other. Matches the pre-PR-9 pattern
-    // in `batch_push_file` / `batch_install_apk` / `batch_adb_command`.
-
-    /// Fan `op` across `devices` concurrently and collect the
-    /// per-device `BatchResult`s. Order of results is unspecified —
-    /// pre-PR-9 code discarded joined-task failures via `if let Ok(r)`,
-    /// which we mirror here.
-    pub async fn fanout<F, Fut>(&self, devices: Vec<String>, op: F) -> Vec<BatchResult>
-    where
-        F: Fn(AdbClient, String) -> Fut + Send + Sync + 'static + Clone,
-        Fut: std::future::Future<Output = BatchResult> + Send + 'static,
-    {
-        let mut handles = Vec::with_capacity(devices.len());
-        for device in devices {
-            let client = self.clone();
-            let op = op.clone();
-            handles.push(tokio::spawn(async move { op(client, device).await }));
-        }
-        let mut results = Vec::with_capacity(handles.len());
-        for h in handles {
-            if let Ok(r) = h.await {
-                results.push(r);
-            }
-        }
-        results
-    }
 }
+
+// ── Fan-out primitive ───────────────────────────────────────────────
+//
+// Not a trait method: `fanout` is a concurrency helper, not an adb
+// verb, and expressing it as `async fn fanout<F: Fn(Self, ...)>` on
+// an object-safe trait is awkward. Free function keeps callers
+// `dyn`-free while working uniformly against `SystemAdb` and
+// `MockAdb`.
+
+/// Fan `op` across `devices` concurrently and collect the per-device
+/// `BatchResult`s. Order of results is unspecified — pre-PR-9 code
+/// discarded joined-task failures via `if let Ok(r)`, mirrored here.
+///
+/// `A: Clone` lets each spawned task own a copy of the adapter
+/// (`Arc` refcount bump for `SystemAdb`; `Arc<Mutex>` refcount bump
+/// for `MockAdb`).
+pub async fn fanout<A, F, Fut>(adb: &A, devices: Vec<String>, op: F) -> Vec<BatchResult>
+where
+    A: AdbBridge + Clone + Send + Sync + 'static,
+    F: Fn(A, String) -> Fut + Send + Sync + 'static + Clone,
+    Fut: std::future::Future<Output = BatchResult> + Send + 'static,
+{
+    let mut handles = Vec::with_capacity(devices.len());
+    for device in devices {
+        let adb = adb.clone();
+        let op = op.clone();
+        handles.push(tokio::spawn(async move { op(adb, device).await }));
+    }
+    let mut results = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(r) = h.await {
+            results.push(r);
+        }
+    }
+    results
+}
+
+// ── Shared helpers ──────────────────────────────────────────────────
 
 /// Common `Output` → `BatchResult` mapping used by every batch op.
 /// Success maps to `error: None`; non-zero exit reads stderr;
@@ -303,7 +335,7 @@ fn map_output(device: &str, output: std::io::Result<std::process::Output>) -> Ba
 
 /// Reverse the legacy Windows adb.exe `\n → \r\n` corruption when
 /// (and only when) the output looks CRLF-mangled. See
-/// {@link AdbClient::screencap_png}.
+/// [`SystemAdb::screencap_png`].
 fn strip_legacy_crlf(bytes: Vec<u8>) -> Vec<u8> {
     if bytes.len() >= 8
         && &bytes[0..4] == b"\x89PNG"
@@ -326,6 +358,14 @@ fn strip_legacy_crlf(bytes: Vec<u8>) -> Vec<u8> {
         bytes
     }
 }
+
+/// Compile-time canary: `AdbBridge` stays object-safe.
+///
+/// If any future addition (a generic method parameter, `Self` in a
+/// return type, an `async fn` without `#[async_trait]`) breaks
+/// object safety, this line fails to compile.
+#[allow(dead_code)]
+fn _assert_object_safe(_: &dyn AdbBridge) {}
 
 #[cfg(test)]
 mod tests {
@@ -389,9 +429,9 @@ mod tests {
     }
 
     #[test]
-    fn client_records_path() {
+    fn system_adb_records_path() {
         // Doesn't spawn — just confirms the type wiring works.
-        let c = AdbClient::new("/opt/scrcpy/adb");
+        let c = SystemAdb::new("/opt/scrcpy/adb");
         assert_eq!(c.path(), "/opt/scrcpy/adb");
         let cloned = c.clone();
         assert_eq!(cloned.path(), "/opt/scrcpy/adb");
@@ -405,7 +445,7 @@ mod tests {
 
     #[tokio::test]
     async fn push_returns_error_when_adb_missing() {
-        let c = AdbClient::new("__definitely_not_adb__");
+        let c = SystemAdb::new("__definitely_not_adb__");
         let r = c
             .push("emulator-5554", Path::new("/tmp/x.apk"), "/sdcard/Download/")
             .await;
@@ -415,7 +455,7 @@ mod tests {
 
     #[tokio::test]
     async fn install_apk_returns_error_when_adb_missing() {
-        let c = AdbClient::new("__definitely_not_adb__");
+        let c = SystemAdb::new("__definitely_not_adb__");
         let r = c.install_apk("emulator-5554", Path::new("/tmp/x.apk")).await;
         assert!(!r.success);
         assert!(r.error.is_some());
@@ -423,24 +463,38 @@ mod tests {
 
     #[tokio::test]
     async fn shell_returns_error_when_adb_missing() {
-        let c = AdbClient::new("__definitely_not_adb__");
+        let c = SystemAdb::new("__definitely_not_adb__");
         let r = c.shell("emulator-5554", "getprop ro.build.version.sdk").await;
         assert!(!r.success);
         assert!(r.error.is_some());
     }
 
     #[tokio::test]
-    async fn fanout_returns_one_result_per_device() {
-        let c = AdbClient::new("__definitely_not_adb__");
+    async fn fanout_over_system_adb_returns_one_result_per_device() {
+        // Proves the free `fanout` composes with `SystemAdb`.
+        let c = SystemAdb::new("__definitely_not_adb__");
         let devices = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-        let results = c
-            .fanout(devices, |client, device| async move {
-                client
-                    .push(&device, Path::new("/tmp/x"), "/sdcard/Download/")
-                    .await
-            })
-            .await;
+        let results = fanout(&c, devices, |client, device| async move {
+            client
+                .push(&device, Path::new("/tmp/x"), "/sdcard/Download/")
+                .await
+        })
+        .await;
         assert_eq!(results.len(), 3);
         assert!(results.iter().all(|r| !r.success));
+    }
+
+    // PR-11 acceptance test: prove trait dispatch works on the real
+    // adapter. If someone accidentally re-adds an inherent `push`
+    // shadowing the trait method, this call still resolves the trait
+    // impl and the behaviour we care about is preserved.
+    #[tokio::test]
+    async fn system_adb_push_via_trait_fails_on_bad_binary() {
+        let c: &dyn AdbBridge = &SystemAdb::new("__definitely_not_adb__");
+        let r = c
+            .push("emulator-5554", Path::new("/tmp/x.apk"), "/sdcard/Download/")
+            .await;
+        assert!(!r.success);
+        assert!(r.error.is_some());
     }
 }

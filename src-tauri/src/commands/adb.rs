@@ -6,7 +6,10 @@ use tokio::net::TcpStream;
 use tokio::process::Command as TokioCommand;
 use tokio::time::{timeout, Duration};
 use super::{get_binary_path, create_command};
-use crate::domain::adb::AdbClient;
+// PR-11: `AdbClient` was renamed to `SystemAdb` (production adapter
+// for the `AdbBridge` trait). `fanout` is now a free function
+// generic over `AdbBridge + Clone`, not an inherent method.
+use crate::domain::adb::{fanout, SystemAdb};
 // Re-exported: the domain `BatchResult` is the frontend contract type
 // (serialised into the `batch_*` command return values). Keeping the
 // name unchanged means `lib.rs::invoke_handler![]` doesn't move.
@@ -440,7 +443,7 @@ pub async fn kill_adb(window: Window, custom_path: Option<String>) -> Result<ser
     #[cfg(target_os = "windows")]
     {
         let _ = TokioCommand::new("taskkill")
-            .args(&["/F", "/IM", "adb.exe", "/T"])
+            .args(["/F", "/IM", "adb.exe", "/T"])
             .creation_flags(super::CREATE_NO_WINDOW)
             .output()
             .await;
@@ -468,7 +471,7 @@ pub async fn validate_api_key(api_key: String, url: String) -> serde_json::Value
         Ok(resp) => {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            json!({ "valid": status >= 200 && status < 300, "status": status, "message": body })
+            json!({ "valid": (200..300).contains(&status), "status": status, "message": body })
         }
         Err(e) => json!({ "valid": false, "status": 0, "message": e.to_string() }),
     }
@@ -561,18 +564,21 @@ pub async fn batch_push_file(
     file_path: String,
     custom_path: Option<String>,
 ) -> Result<Vec<BatchResult>, String> {
-    let client = AdbClient::new(get_binary_path("adb", custom_path));
+    // PR-11: `AdbClient` → `SystemAdb`; `fanout` is now a free fn.
+    // We need `AdbBridge` in scope for the trait method `.push()` to
+    // resolve on the `SystemAdb` value inside the closure.
+    use crate::domain::adb::AdbBridge;
+    let client = SystemAdb::new(get_binary_path("adb", custom_path));
     let file_path: std::sync::Arc<str> = file_path.into();
-    Ok(client
-        .fanout(devices, move |client, device| {
-            let file_path = file_path.clone();
-            async move {
-                client
-                    .push(&device, Path::new(&*file_path), "/sdcard/Download/")
-                    .await
-            }
-        })
-        .await)
+    Ok(fanout(&client, devices, move |client, device| {
+        let file_path = file_path.clone();
+        async move {
+            client
+                .push(&device, Path::new(&*file_path), "/sdcard/Download/")
+                .await
+        }
+    })
+    .await)
 }
 
 /// Install an APK on multiple devices concurrently.
@@ -582,14 +588,14 @@ pub async fn batch_install_apk(
     file_path: String,
     custom_path: Option<String>,
 ) -> Result<Vec<BatchResult>, String> {
-    let client = AdbClient::new(get_binary_path("adb", custom_path));
+    use crate::domain::adb::AdbBridge;
+    let client = SystemAdb::new(get_binary_path("adb", custom_path));
     let file_path: std::sync::Arc<str> = file_path.into();
-    Ok(client
-        .fanout(devices, move |client, device| {
-            let file_path = file_path.clone();
-            async move { client.install_apk(&device, Path::new(&*file_path)).await }
-        })
-        .await)
+    Ok(fanout(&client, devices, move |client, device| {
+        let file_path = file_path.clone();
+        async move { client.install_apk(&device, Path::new(&*file_path)).await }
+    })
+    .await)
 }
 
 /// Run an adb shell command on multiple devices concurrently.
@@ -599,13 +605,13 @@ pub async fn batch_adb_command(
     cmd: String,
     custom_path: Option<String>,
 ) -> Result<Vec<BatchResult>, String> {
-    let client = AdbClient::new(get_binary_path("adb", custom_path));
+    use crate::domain::adb::AdbBridge;
+    let client = SystemAdb::new(get_binary_path("adb", custom_path));
     let cmd: std::sync::Arc<str> = cmd.into();
-    Ok(client
-        .fanout(devices, move |client, device| {
-            let cmd = cmd.clone();
-            async move { client.shell(&device, &cmd).await }
-        })
-        .await)
+    Ok(fanout(&client, devices, move |client, device| {
+        let cmd = cmd.clone();
+        async move { client.shell(&device, &cmd).await }
+    })
+    .await)
 }
 

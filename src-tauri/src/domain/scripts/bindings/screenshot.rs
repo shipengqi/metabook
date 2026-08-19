@@ -62,16 +62,14 @@ pub fn register(engine: &mut Engine) {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
 
-            let safe_serial = device.replace(':', "_").replace('.', "_");
+            let safe_serial = device.replace([':', '.'], "_");
             let ts = chrono::Local::now().format("%Y%m%d_%H%M%S%3f").to_string();
             let safe_label = if label.is_empty() {
                 String::new()
             } else {
                 format!(
                     "_{}",
-                    &label[..label.len().min(20)]
-                        .replace('/', "_")
-                        .replace(' ', "_")
+                    label[..label.len().min(20)].replace(['/', ' '], "_")
                 )
             };
 

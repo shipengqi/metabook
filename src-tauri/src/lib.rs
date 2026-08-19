@@ -8,6 +8,11 @@ pub mod error;
 // PR-8: pure-Rust domain layer for logic that doesn't need Tauri
 // state. `commands/` are the thin adapters on top.
 pub mod domain;
+// PR-11: test-only adapters (currently `MockAdb`). Compiled
+// unconditionally so integration tests under `tests/*.rs` can reach
+// them — `#[cfg(test)]` items are invisible across the crate seam.
+// Production code MUST NOT import from here. See docs/adr/ADR-008.
+pub mod testing;
 use std::sync::Arc;
 use tauri::Manager;
 use crate::domain::registry::DeviceRegistry;

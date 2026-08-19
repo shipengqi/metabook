@@ -2,11 +2,13 @@
 //!
 //! Every binding here goes through the scrcpy control socket via
 //! `run_control_op` (which handles the "ensure control alive" preflight
-//! + Handle::block_on plumbing). The exceptions are the coord-key
-//! variants (`tap("key")`, `swipe("k1", "k2")`, …) which must resolve
-//! the coord from RunContext BEFORE entering the block_on — so they
-//! use `ensure_control_alive_with_app` directly rather than
-//! `run_control_op` (which only threads app/device).
+//! + Handle::block_on plumbing).
+//!
+//! The exceptions are the coord-key variants (`tap("key")`,
+//! `swipe("k1", "k2")`, …) which must resolve the coord from RunContext
+//! BEFORE entering the block_on — so they use
+//! `ensure_control_alive_with_app` directly rather than `run_control_op`
+//! (which only threads app/device).
 //!
 //! Overload matrix registered here (each row is a `register_fn` call):
 //!

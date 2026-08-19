@@ -7,9 +7,10 @@ Each ADR is short and self-contained: **Context** → **Decision**
 - ADR-001 — Introduce a `TauriClient` seam on the frontend
 - ADR-002 — Introduce an `AdbClient` façade on the backend
 - ADR-003 — `scrcpy_server` jar locator is a function, not a trait
-- ADR-004 — Defer `DeviceRegistry` state consolidation
+- ADR-004 — Defer `DeviceRegistry` state consolidation *(superseded by ADR-007)*
 - ADR-005 — Introduce `AppError` while freezing the IPC contract
 - ADR-006 — Rhai bindings use a helper function, not a `bind_control_op!` macro
+- ADR-007 — `DeviceRegistry` consolidation (PR-14)
 
 ## When to add an ADR
 

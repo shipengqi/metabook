@@ -38,6 +38,11 @@ serde_bytes = "0.11"
 memchr = "2"
 # PR-7: typed error surface. Kept minimal — only `Error` derive is used.
 thiserror = "2"
+# PR-11: async methods on the `AdbBridge` trait. Proc-macro that boxes
+# each async fn as `Pin<Box<dyn Future>>` so the trait is dyn-safe.
+# No runtime binary-size cost; ~40 ns per call is negligible against
+# `TokioCommand::spawn` (~1 ms). See docs/adr/ADR-008.
+async-trait = "0.1"
 
 [profile.release]
 lto = "thin"

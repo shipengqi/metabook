@@ -29,8 +29,9 @@ Session and N follower control sockets). A Session owns:
 
 - A TCP video stream (`start_mirror_stream`)
 - A TCP control socket (`ensure_control_socket`)
-- A `scrcpy-server` child process on the host
-- A per-device slot in `ControlState`, `MirrorState`, `ScrcpyState`
+- A `scrcpy-server` child process on the host (either `mirror_server`
+  for a video stream or `headless_server` for control-only)
+- A `DeviceSlot` entry in `DeviceRegistry` keyed by Serial
 
 ### Script
 A `.rhai` file the user selects via the Rhai runtime. Executes
@@ -76,11 +77,26 @@ flags, path). Owned by `useScrcpyConfig`, persisted debounced to
 
 ## Rust backend
 
-### AdbClient (`domain/adb.rs`)
-The typed façade over the `adb` CLI. One per resolved binary path.
-Owns argv construction, `CREATE_NO_WINDOW` on Windows, `push`,
-`install_apk`, `shell`, `connect`, `disconnect`, `pair`,
-`screencap_png`, and `fanout` (concurrent per-device dispatch).
+### AdbBridge (`domain/adb.rs`)
+The port trait through which the backend reaches the `adb` CLI. One
+method per verb (`push`, `install_apk`, `shell`, `shell_output`,
+`connect`, `disconnect`, `pair`, `screencap_png`). `Send + Sync +
+object-safe` — a compile-time canary in `adb.rs` enforces the last
+property. Two adapters: **`SystemAdb`** (production, wraps a resolved
+binary path, spawns real subprocesses, hides the Windows console via
+`CREATE_NO_WINDOW`) and **`MockAdb`** (see below). The free function
+`fanout<A: AdbBridge + Clone>` is the concurrent-per-device dispatch
+primitive — it's not on the trait because it's a helper, not a verb.
+See ADR-008 (supersedes ADR-002).
+
+### MockAdb (`testing/mock_adb.rs`)
+The test adapter for `AdbBridge`. Records every call into an
+`Arc<Mutex<Vec<AdbCall>>>` and returns a configurable default
+`BatchResult`. Cloning shares the same recording buffer, so calls
+made from `fanout`-spawned tasks are visible to the parent. Compiled
+unconditionally (not `#[cfg(test)]`) so future `tests/*.rs` files
+can consume it — `#[cfg(test)]` items are invisible across the
+crate seam. Production code MUST NOT import from `crate::testing`.
 
 ### BinaryResolver (`domain/binary.rs`)
 Locates `adb` / `scrcpy` / `app_process` via a 5-tier fallback
@@ -89,29 +105,68 @@ system PATH). Memoises resolutions when no custom folder is
 supplied. One instance per app process, held by a `OnceLock` in
 `commands/mod.rs`.
 
-### ControlChannel (planned — currently `ControlSocket`)
-The value stored in `ControlState.sockets` for one active Session.
+### ControlSocket (`scrcpy/control_socket.rs`)
+The value stored in `DeviceSlot.control` for one active Session.
 Bundles: a `broadcast::Sender<ScrcpyControlMsg>`, the video
-dimensions, an `adb forward` host port, an `adb_path`, and a
-`session_id` used to evict stale sockets when a new Session takes
-over the same Device.
+dimensions (`width`/`height`) plus the physical device dimensions
+(`actual_width`/`actual_height`), an `adb forward` host port, an
+`adb_path`, a `headless` flag, and a `session_id` used to evict
+stale sockets when a new Session takes over the same Device.
 
-### ControlSocket
-Current name of the type described under **ControlChannel**; a
-future PR-14 (`DeviceRegistry`) may rename it. Interchangeable with
-"per-device control state slot" in comments.
+### DeviceRegistry (`domain/registry.rs`)
+The single `Mutex<HashMap<String, DeviceSlot>>` that owns every
+per-device Session artifact. Replaced the four pre-PR-14 states
+(`ScrcpyState`, `ControlState`, `MirrorState`, `ScriptState` — the
+last renamed to `ScriptRuns` and moved out because a script run
+isn't per-device). Cheap to clone: outer `Arc` so background
+reader/writer tasks in `commands/mirror.rs` can self-evict without
+routing back through `tauri::State`.
 
-### DeviceRegistry (planned)
-A future single-`Mutex<HashMap<Serial, DeviceSlot>>` that folds the
-four current per-device HashMaps (`ScrcpyState`, `ControlState`,
-`MirrorState`, `ScriptState`) into one lock. See ADR-004 for the
-deferred rationale.
+### DeviceSlot (`domain/registry.rs`)
+Everything the app knows about one Device, keyed by Serial in
+`DeviceRegistry`. Four typed `Option` slots (replacing the pre-PR-14
+`__mirror__<serial>` / `__headless__<serial>` prefix-string keys):
 
-### RunContext (`commands/script.rs`)
-The per-Script run state held in a thread-local (`RUN_CTX`). Every
-Rhai binding reads from it via `with_run_ctx(...)`. Contains: the
-`AppHandle`, the current Device serial, the scripts dir, the
-`run_id`, and the cancellation token.
+- `mirror_server: Option<Child>` — scrcpy-server for the video Session
+- `headless_server: Option<Child>` — scrcpy-server for a control-only Session
+- `control: Option<ControlSocket>` — see above
+- `stream: Option<MirrorSlotEntry>` — see below
+
+Empty slots are pruned automatically after every `take_*` /
+`evict_and_shutdown`, so `HashMap::len()` == "how many devices have
+live state right now."
+
+### MirrorSlotEntry (`domain/registry.rs`)
+Per-Session video-stream registration held in `DeviceSlot.stream`.
+Renamed from `crate::MirrorStreamEntry` (pre-PR-14). Fields:
+
+- `token: CancellationToken` — cancels the read/decode loop
+- `notify_preempted: Option<Box<dyn FnOnce() + Send + 'static>>` —
+  fired exactly once when a new Session takes over. Type-erased on
+  purpose so `FramePayload` (in `commands/mirror.rs`) doesn't leak
+  into the domain layer.
+
+### CleanupScope (`domain/registry.rs`)
+`bitflags` selector passed to `DeviceRegistry::evict_and_shutdown`:
+`CONTROL` / `MIRROR_SERVER` / `HEADLESS_SERVER` / `STREAM` / `ALL`.
+Each cleanup call site composes the scope for its shutdown
+semantics — `disconnect_control` uses `CONTROL | HEADLESS_SERVER`,
+`stop_mirror_stream` uses `CONTROL | MIRROR_SERVER`,
+`cleanup_device_stream` uses all three server + control flags.
+
+### ScriptRuns (`domain/scripts/state.rs`)
+Live Rhai runs, keyed by `run_id`. Value is the shared cancel token
+cloned into every per-device task fanned out from the same
+`run_script` call. Renamed from `crate::ScriptState` in PR-14e.
+Deliberately outside `DeviceRegistry`: a run spans N devices with
+one shared cancel, not one-per-device (plan §B4).
+
+### RunContext (`domain/scripts/engine.rs`)
+The per-Script per-Device state held in a thread-local (`RUN_CTX`).
+Every Rhai binding reads from it via `with_run_ctx(...)`. Contains:
+the `AppHandle`, the current Device serial, the scripts dir, the
+`run_id`, and the run's cancellation token (a clone of the one
+stored in `ScriptRuns`).
 
 ### AppError / AppResult (`src/error.rs`)
 The typed error surface introduced by PR-7. Serialises as
