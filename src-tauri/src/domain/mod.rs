@@ -22,6 +22,9 @@
 //!   deep module (plan §Phase 2 B8). Currently only holds OSS upload
 //!   + JPEG re-encoding; the Rhai engine + bindings + runner will
 //!   land in follow-up PRs.
+//! - {@link registry}: `DeviceRegistry` — the merged per-device state
+//!   store (plan §B4, ADR-004). **Dormant in PR-14a** — the type is
+//!   defined and unit-tested, but no command uses it yet.
 //!
 //! # What does NOT live here
 //!
@@ -34,6 +37,8 @@
 pub mod adb;
 pub mod binary;
 pub mod control_cleanup;
+#[allow(dead_code)] // PR-14a: dormant; wired in PR-14b+
+pub mod registry;
 pub mod scrcpy_installer;
 pub mod scrcpy_server;
 pub mod scripts;

@@ -46,3 +46,10 @@ strip = "symbols"
 panic = "abort"
 opt-level = 3
 
+# PR-14a: `parking_lot::Mutex` guards must not straddle an `.await`.
+# `clippy.toml` broadens `await-holding-invalid-types` to include
+# `parking_lot::Mutex` / `parking_lot::RwLock`; this table promotes the
+# lint from allow-by-default to `warn` (denied by CI via `-D warnings`).
+[lints.clippy]
+await_holding_lock = "warn"
+
