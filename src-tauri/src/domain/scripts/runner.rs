@@ -39,21 +39,24 @@
 //!
 //! # Layering note
 //!
-//! Reaches into `crate::commands::*` for `create_command` and
-//! `ensure_control_alive_with_app`, and into `crate::{ScrcpyState,
-//! ControlState, ScriptState}` for the app-managed state. Same
-//! domain→commands back-edge documented in
-//! `bindings/mod.rs`. Will be inverted by PR-14 (`DeviceRegistry`, ADR-004).
+//! PR-14c inverted most of the domain→commands back-edge: cleanup now
+//! composes `DeviceRegistry::evict_and_shutdown`. What remains:
+//! - `ensure_control_alive_with_app` still lives in `commands::mirror`
+//!   (rewritten there to use the registry) — moving it needs untangling
+//!   the `start_server_and_connect` chain, deferred.
+//! - `ScriptState` is intentionally not part of `DeviceRegistry`
+//!   (script lifecycle, not device lifecycle — see registry.rs top docs
+//!   and plan §B4). PR-14e replaces it with a lightweight `ScriptRuns`.
 
 use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter, Manager};
 use tokio_util::sync::CancellationToken;
 
-use crate::commands::create_command;
 use crate::commands::mirror::ensure_control_alive_with_app;
+use crate::domain::registry::{CleanupScope, DeviceRegistry};
 use crate::domain::scripts::engine::{RunContext, RunCtxGuard};
-use crate::{ControlState, ScrcpyState, ScriptState};
+use crate::ScriptState;
 
 /// Launch a script across a set of devices concurrently.
 ///
@@ -221,39 +224,24 @@ fn emit_result(
 /// scrcpy child for `device`, if either belongs to this run.
 ///
 /// **Preserved invariant**: a mirror-stream socket for the same device
-/// shares the same map key but has `headless=false` — removing it would
-/// kill the visible video stream. The `is_headless` check + `__headless__`
-/// key prefix are what keep the two apart.
+/// has `headless=false` — evicting it would kill the visible video
+/// stream. `is_headless` guards the CONTROL eviction accordingly. The
+/// headless child is a separate slot (`DeviceSlot::headless_server` —
+/// was `__headless__<serial>` pre-PR-14) so its teardown is unaffected.
 async fn cleanup_headless_session(app: &AppHandle, device: &str) {
-    let scrcpy_state = app.state::<ScrcpyState>();
-    let control_state = app.state::<ControlState>();
+    let registry = app.state::<DeviceRegistry>();
 
-    let is_headless = control_state
-        .sockets
-        .lock()
-        .get(device)
-        .map(|s| s.headless)
+    let is_headless = registry
+        .with_control(device, |s| s.headless)
         .unwrap_or(false);
-    if is_headless {
-        let socket = control_state.sockets.lock().remove(device);
-        if let Some(s) = socket {
-            let _ = create_command(&s.adb_path)
-                .args([
-                    "-s",
-                    device,
-                    "forward",
-                    "--remove",
-                    &format!("tcp:{}", s.forward_port),
-                ])
-                .output()
-                .await;
-        }
-    }
 
-    let key = format!("__headless__{}", device);
-    let child = scrcpy_state.processes.lock().remove(&key);
-    if let Some(mut c) = child {
-        let _ = c.kill().await;
-        let _ = c.wait().await;
+    // Compose the scope: always tear the headless child if any is
+    // registered for this device (matches pre-PR-14 unconditional
+    // `__headless__<serial>` cleanup), plus the control socket only
+    // when it's owned by our headless session.
+    let mut scope = CleanupScope::HEADLESS_SERVER;
+    if is_headless {
+        scope |= CleanupScope::CONTROL;
     }
+    let _ = registry.evict_and_shutdown(device, scope).await;
 }

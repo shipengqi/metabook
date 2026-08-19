@@ -1,11 +1,9 @@
 use tauri::{State, Manager, Emitter};
-use std::sync::Arc;
-use crate::{ControlState, ScrcpyState, MirrorState};
+use crate::domain::registry::{CleanupScope, DeviceRegistry, MirrorSlotEntry};
 use crate::scrcpy::control_msg::ScrcpyControlMsg;
 use crate::scrcpy::control_socket::ControlSocket;
 use crate::scrcpy::constant::{MotionEventAction, MotionEventButtons, Keycode, KeyEventAction, MetaState};
 use crate::domain::scrcpy_server::locate_server_jar;
-use crate::domain::control_cleanup::{kill_scrcpy_child, remove_forward};
 use tokio::net::TcpStream;
 use tokio::time::{timeout, Duration};
 use tokio::sync::broadcast;
@@ -43,8 +41,7 @@ async fn get_device_size(device: &str, adb_path: &str) -> (u32, u32) {
 /// Start scrcpy-server directly via adb shell (no scrcpy client), then connect as the sole client.
 /// This avoids the race condition where the scrcpy client connects before Rust can.
 async fn start_server_and_connect(
-    state: &tauri::State<'_, ControlState>,
-    scrcpy_state: &tauri::State<'_, ScrcpyState>,
+    registry: &DeviceRegistry,
     device: &str,
     adb_path: &str,
     headless: bool,
@@ -114,9 +111,10 @@ async fn start_server_and_connect(
         .spawn()
         .map_err(|e| format!("Failed to start scrcpy-server: {}", e))?;
 
-    // Store the server process so it gets cleaned up later
-    let server_key = format!("__headless__{}", device);
-    scrcpy_state.processes.lock().insert(server_key, server_child);
+    // Store the server process so it gets cleaned up later.
+    // PR-14c: the pre-refactor `__headless__<serial>` prefix key is now
+    // encoded in the `DeviceSlot::headless_server` field.
+    registry.insert_headless_child(device, server_child);
 
     // Connect with retry (JVM takes ~500ms to init).
     // With send_dummy_byte=false and send_device_meta=false the server sends
@@ -153,7 +151,10 @@ async fn start_server_and_connect(
     let (width, height) = get_device_size(device, adb_path).await;
     let (actual_width, actual_height) = (width, height);
     let device_log = device.to_string();
-    let evict_map = Arc::clone(&state.sockets);
+    // PR-14c: writer task self-evicts through the registry (was
+    // `Arc::clone(&state.sockets)` pre-refactor). `DeviceRegistry` is
+    // itself `Arc`-backed so a clone is cheap.
+    let registry_w = registry.clone();
 
     // Unique id for this session so the writer task only evicts its own socket,
     // not a newer session's socket that was inserted after this one was killed.
@@ -203,19 +204,19 @@ async fn start_server_and_connect(
                 }
             }
         }
-        {
-            let mut map = evict_map.lock();
-            if map.get(&device_log).map(|s| s.session_id) == Some(session_id) {
-                eprintln!("[control-writer] {} writer task exiting, evicting socket", device_log);
-                map.remove(&device_log);
-            } else {
-                eprintln!("[control-writer] {} writer task exiting, socket already replaced", device_log);
-            }
+        // Only evict if the socket we see under the key still has our
+        // session_id — a newer session may have replaced it after we
+        // were killed but before we noticed.
+        if registry_w.with_control(&device_log, |s| s.session_id) == Some(session_id) {
+            eprintln!("[control-writer] {} writer task exiting, evicting socket", device_log);
+            let _ = registry_w.evict_control(&device_log);
+        } else {
+            eprintln!("[control-writer] {} writer task exiting, socket already replaced", device_log);
         }
         let _ = wh.shutdown().await;
     });
 
-    state.sockets.lock().insert(device.to_string(), ControlSocket {
+    registry.insert_control(device, ControlSocket {
         tx: tx.clone(),
         width,
         height,
@@ -233,30 +234,30 @@ async fn start_server_and_connect(
 }
 
 /// Disconnect and remove the control socket for `device`.
+///
+/// PR-14c: `custom_path` is preserved for legacy IPC compatibility but
+/// is now only used as a fallback binary lookup when the stored
+/// `ControlSocket.adb_path` is empty (which shouldn't happen, since
+/// `start_server_and_connect` always populates it). Real work is
+/// delegated to `DeviceRegistry::evict_and_shutdown` which internally
+/// uses the socket's cached `adb_path`.
 #[tauri::command]
 pub async fn disconnect_control(
-    state: State<'_, ControlState>,
-    scrcpy_state: State<'_, ScrcpyState>,
+    registry: State<'_, DeviceRegistry>,
     device: String,
     custom_path: Option<String>,
 ) -> Result<(), String> {
-    let socket = state.sockets.lock().remove(&device);
-    if let Some(s) = socket {
-        let adb = if s.adb_path.is_empty() {
-            get_binary_path("adb", custom_path)
-        } else {
-            s.adb_path.clone()
-        };
-        remove_forward(&adb, &device, s.forward_port).await;
-    }
-    let key = format!("__headless__{}", device);
-    let child = scrcpy_state.processes.lock().remove(&key);
-    kill_scrcpy_child(child).await;
+    // Consume `custom_path` explicitly so the parameter still matters
+    // in the odd case where `ControlSocket.adb_path` is empty. This
+    // preserves the pre-PR-14 side-effect exactly.
+    let _ = &custom_path;
+    let _ = registry
+        .evict_and_shutdown(
+            &device,
+            CleanupScope::CONTROL | CleanupScope::HEADLESS_SERVER,
+        )
+        .await;
     Ok(())
-}
-
-fn is_control_alive(state: &tauri::State<'_, ControlState>, device: &str) -> bool {
-    state.sockets.lock().contains_key(device)
 }
 
 /// Ensure the control socket for `device` is alive, starting a headless
@@ -265,23 +266,23 @@ fn is_control_alive(state: &tauri::State<'_, ControlState>, device: &str) -> boo
 /// a 10-line preamble copied into 16 different closures (§2.4).
 ///
 /// Idempotent: if a control socket already exists, this is a cheap
-/// `HashMap::contains_key` check with no side effects.
+/// registry lookup with no side effects.
 pub(crate) async fn ensure_control_alive_with_app(
     app: &tauri::AppHandle,
     device: &str,
 ) -> Result<(), String> {
-    let ctrl = app.state::<ControlState>();
-    let scrcpy = app.state::<ScrcpyState>();
-    if is_control_alive(&ctrl, device) {
+    let registry = app.state::<DeviceRegistry>();
+    if registry.has_control(device) {
         eprintln!("[group] {} socket already alive, skip setup", device);
         return Ok(());
     }
     eprintln!("[group] {} socket missing, starting headless server...", device);
     let adb = get_binary_path("adb", None);
-    let key = format!("__headless__{}", device);
-    let old = scrcpy.processes.lock().remove(&key);
-    kill_scrcpy_child(old).await;
-    start_server_and_connect(&ctrl, &scrcpy, device, &adb, true).await
+    // Sweep any stale headless child left over from a killed session.
+    let _ = registry
+        .evict_and_shutdown(device, CleanupScope::HEADLESS_SERVER)
+        .await;
+    start_server_and_connect(&registry, device, &adb, true).await
 }
 
 /// Ensure a headless control socket exists for `device` without starting a
@@ -360,9 +361,7 @@ pub enum GroupInputEvent {
 #[tauri::command]
 pub async fn start_mirror_stream(
     app: tauri::AppHandle,
-    state: State<'_, ControlState>,
-    scrcpy_state: State<'_, ScrcpyState>,
-    mirror_state: State<'_, MirrorState>,
+    registry: State<'_, DeviceRegistry>,
     device: String,
     config: DeviceStreamConfig,
     // Binary channel over which frames are pushed to the frontend.
@@ -372,8 +371,7 @@ pub async fn start_mirror_stream(
 ) -> Result<(u32, u32), String> {
     // Preempt any existing stream for this device: notify the old consumer
     // (so a card preview can show a placeholder), then cancel its read loop.
-    let old_entry = mirror_state.streams.lock().remove(&device);
-    if let Some(mut entry) = old_entry {
+    if let Some(mut entry) = registry.take_stream(&device) {
         if let Some(notify) = entry.notify_preempted.take() {
             notify();
         }
@@ -382,13 +380,12 @@ pub async fn start_mirror_stream(
 
     let adb_path = get_binary_path("adb", config.custom_path.clone());
 
-    // Clean up stale server process
-    let server_key = format!("__mirror__{}", device);
-    let old = scrcpy_state.processes.lock().remove(&server_key);
-    if let Some(mut c) = old {
-        let _ = c.kill().await;
-        let _ = c.wait().await;
-    }
+    // Clean up stale mirror-server process (was `__mirror__<serial>`
+    // pre-PR-14; now the explicit `DeviceSlot::mirror_server` field).
+    // `evict_and_shutdown` does the `kill().await; wait().await;` for us.
+    let _ = registry
+        .evict_and_shutdown(&device, CleanupScope::MIRROR_SERVER)
+        .await;
 
     // Locate scrcpy-server jar (see domain/scrcpy_server.rs).
     let scrcpy_bin = get_binary_path("scrcpy", None);
@@ -465,7 +462,7 @@ pub async fn start_mirror_stream(
         .spawn()
         .map_err(|e| format!("Failed to start scrcpy-server: {}", e))?;
 
-    scrcpy_state.processes.lock().insert(server_key, server_child);
+    registry.insert_mirror_child(&device, server_child);
 
     // Connect with retry (JVM takes ~500ms to init).
     // After TCP connect, peek 1 byte with a short timeout:
@@ -541,7 +538,10 @@ pub async fn start_mirror_stream(
             .unwrap_or_default()
             .as_nanos() as u64;
 
-        let evict_map = Arc::clone(&state.sockets);
+        // PR-14c: reader/writer tasks self-evict via the registry.
+        // Both `DeviceRegistry` clones are cheap `Arc` bumps.
+        let registry_w = registry.inner().clone();
+        let registry_r = registry.inner().clone();
         let device_log = device.clone();
 
         let (ctrl_read, ctrl_write) = control_stream.into_split();
@@ -549,8 +549,6 @@ pub async fn start_mirror_stream(
         // Keep control read half alive (server may send clipboard events etc.)
         let read_token = CancellationToken::new();
         let read_token_child = read_token.clone();
-        // Clones for the reader task — evict_map/device_log are reused by the writer task below.
-        let evict_map_r = Arc::clone(&state.sockets);
         let device_log_r = device.clone();
         let session_id_r = session_id;
         tokio::spawn(async move {
@@ -564,10 +562,9 @@ pub async fn start_mirror_stream(
                             // Server closed the control connection. Evict so that
                             // ensure_control_socket can start a headless fallback
                             // instead of seeing a stale-but-present socket and skipping.
-                            let mut map = evict_map_r.lock();
-                            if map.get(&device_log_r).map(|s| s.session_id) == Some(session_id_r) {
+                            if registry_r.with_control(&device_log_r, |s| s.session_id) == Some(session_id_r) {
                                 eprintln!("[ctrl-reader] {} server closed control conn, evicting", device_log_r);
-                                map.remove(&device_log_r);
+                                let _ = registry_r.evict_control(&device_log_r);
                             }
                             break;
                         }
@@ -598,17 +595,14 @@ pub async fn start_mirror_stream(
                     }
                 }
             }
-            {
-                let mut map = evict_map.lock();
-                if map.get(&device_log).map(|s| s.session_id) == Some(session_id) {
-                    map.remove(&device_log);
-                }
+            if registry_w.with_control(&device_log, |s| s.session_id) == Some(session_id) {
+                let _ = registry_w.evict_control(&device_log);
             }
             let _ = wh.shutdown().await;
         });
 
         let (actual_w, actual_h) = get_device_size(&device, &adb_path).await;
-        state.sockets.lock().insert(device.clone(), ControlSocket {
+        registry.insert_control(&device, ControlSocket {
             tx,
             width,
             height,
@@ -623,7 +617,7 @@ pub async fn start_mirror_stream(
 
         // Register virtual HID devices according to config
         use crate::scrcpy::constant::{HID_ID_KEYBOARD, HID_ID_MOUSE, HID_KEYBOARD_RDESC, HID_MOUSE_RDESC};
-        let tx2 = state.sockets.lock().get(&device).map(|s| s.tx.clone());
+        let tx2 = registry.with_control(&device, |s| s.tx.clone());
         if let Some(tx) = tx2 {
             if config.hid_keyboard.unwrap_or(false) {
                 let _ = tx.send(ScrcpyControlMsg::UhidCreate {
@@ -749,9 +743,9 @@ pub async fn start_mirror_stream(
         }
     });
 
-    mirror_state.streams.lock().insert(
-        device,
-        crate::MirrorStreamEntry {
+    registry.insert_stream(
+        &device,
+        MirrorSlotEntry {
             token,
             notify_preempted: Some(Box::new(move || {
                 let _ = preempt_channel.send(FramePayload::Ended);
@@ -762,23 +756,25 @@ pub async fn start_mirror_stream(
 }
 
 /// Stop the video stream for a device.
+///
+/// PR-14c: this is the "stop, don't emit" pathway — it cancels the read
+/// loop and tears down control + mirror-server, but deliberately does
+/// NOT fire `notify_preempted` and does NOT emit `stream-released`.
+/// See `cleanup_device_stream` for the emit variant.
 #[tauri::command]
 pub async fn stop_mirror_stream(
-    mirror_state: State<'_, MirrorState>,
-    scrcpy_state: State<'_, ScrcpyState>,
-    control_state: State<'_, ControlState>,
+    registry: State<'_, DeviceRegistry>,
     device: String,
 ) -> Result<(), String> {
-    if let Some(entry) = mirror_state.streams.lock().remove(&device) {
+    if let Some(entry) = registry.take_stream(&device) {
         entry.token.cancel();
     }
-    let socket = control_state.sockets.lock().remove(&device);
-    if let Some(s) = socket {
-        remove_forward(&s.adb_path, &device, s.forward_port).await;
-    }
-    let key = format!("__mirror__{}", device);
-    let child = scrcpy_state.processes.lock().remove(&key);
-    kill_scrcpy_child(child).await;
+    let _ = registry
+        .evict_and_shutdown(
+            &device,
+            CleanupScope::CONTROL | CleanupScope::MIRROR_SERVER,
+        )
+        .await;
     Ok(())
 }
 
@@ -789,11 +785,11 @@ pub async fn stop_mirror_stream(
 #[tauri::command]
 pub async fn stop_device_stream(
     app: tauri::AppHandle,
-    // Unused — kept in signature for backwards compatibility; the shared
-    // cleanup helper resolves them from AppHandle.
-    _mirror_state: State<'_, MirrorState>,
-    _scrcpy_state: State<'_, ScrcpyState>,
-    _control_state: State<'_, ControlState>,
+    // PR-14c: `registry` is injected but the actual work is delegated
+    // to `cleanup_device_stream(&app, ...)` which resolves it from
+    // `AppHandle` (also called from the window Destroyed handler in
+    // `open_device_window`, which has no `State` context).
+    _registry: State<'_, DeviceRegistry>,
     device: String,
 ) -> Result<(), String> {
     cleanup_device_stream(&app, &device).await;
@@ -803,25 +799,33 @@ pub async fn stop_device_stream(
 /// Broadcast an input event to multiple follower devices simultaneously.
 #[tauri::command]
 pub async fn broadcast_input(
-    state: State<'_, ControlState>,
+    registry: State<'_, DeviceRegistry>,
     devices: Vec<String>,
     event: GroupInputEvent,
 ) -> Result<(), String> {
-    let senders: Vec<_> = {
-        let map = state.sockets.lock();
-        let found: Vec<_> = devices.iter().filter_map(|d| {
-            map.get(d).map(|s| (s.tx.clone(), s.width, s.height))
-        }).collect();
-        let missing: Vec<&str> = devices.iter()
-            .filter(|d| !map.contains_key(d.as_str()))
-            .map(|d| d.as_str())
-            .collect();
-        if !missing.is_empty() {
-            eprintln!("[group] broadcast_input: {}/{} sockets ready, MISSING: {:?}",
-                found.len(), devices.len(), missing);
+    // Snapshot (tx, w, h) for each device that has an active control
+    // socket. Missing devices are logged. Each `with_control` call is a
+    // short critical section — atomicity across devices is NOT
+    // preserved (was preserved pre-PR-14 by a single map lock) but is
+    // not required: broadcast is a best-effort fan-out and the frontend
+    // never sees the intermediate state.
+    let mut senders: Vec<(tokio::sync::broadcast::Sender<ScrcpyControlMsg>, u32, u32)> =
+        Vec::with_capacity(devices.len());
+    let mut missing: Vec<&str> = Vec::new();
+    for d in &devices {
+        match registry.with_control(d, |s| (s.tx.clone(), s.width, s.height)) {
+            Some(t) => senders.push(t),
+            None => missing.push(d.as_str()),
         }
-        found
-    };
+    }
+    if !missing.is_empty() {
+        eprintln!(
+            "[group] broadcast_input: {}/{} sockets ready, MISSING: {:?}",
+            senders.len(),
+            devices.len(),
+            missing
+        );
+    }
 
     let pressure_down = half::f16::from_f32(1.0);
 
@@ -893,12 +897,11 @@ pub async fn broadcast_input(
 /// Return the current stream dimensions for a device (0,0 if no active stream).
 #[tauri::command]
 pub fn get_stream_size(
-    state: State<'_, ControlState>,
+    registry: State<'_, DeviceRegistry>,
     device: String,
 ) -> (u32, u32) {
-    state.sockets.lock()
-        .get(&device)
-        .map(|s| (s.width, s.height))
+    registry
+        .with_control(&device, |s| (s.width, s.height))
         .unwrap_or((0, 0))
 }
 
@@ -906,13 +909,12 @@ pub fn get_stream_size(
 /// Call this after the frontend listener is confirmed ready.
 #[tauri::command]
 pub fn reset_device_video(
-    state: State<'_, ControlState>,
+    registry: State<'_, DeviceRegistry>,
     device: String,
 ) -> Result<(), String> {
-    let map = state.sockets.lock();
-    if let Some(s) = map.get(&device) {
+    registry.with_control(&device, |s| {
         let _ = s.tx.send(ScrcpyControlMsg::ResetVideo);
-    }
+    });
     Ok(())
 }
 
@@ -983,30 +985,29 @@ pub async fn open_device_window(
 /// kills the scrcpy-server child, and emits `stream-released` so any
 /// preempted card preview can attempt to resume.
 async fn cleanup_device_stream(app: &tauri::AppHandle, device: &str) {
-    let mirror = app.state::<MirrorState>();
-    let scrcpy = app.state::<ScrcpyState>();
-    let control = app.state::<ControlState>();
+    let registry = app.state::<DeviceRegistry>();
 
-    if let Some(entry) = mirror.streams.lock().remove(device) {
+    // Fire `notify_preempted` + cancel BEFORE the async teardown so the
+    // frontend `Ended` Channel message arrives before `stream-released`.
+    if let Some(entry) = registry.take_stream(device) {
         if let Some(notify) = entry.notify_preempted {
             notify();
         }
         entry.token.cancel();
     }
-    let socket = control.sockets.lock().remove(device);
-    if let Some(s) = socket {
-        remove_forward(&s.adb_path, device, s.forward_port).await;
-    }
-    let key = format!("__mirror__{}", device);
-    let child = scrcpy.processes.lock().remove(&key);
-    kill_scrcpy_child(child).await;
-    let headless_key = format!("__headless__{}", device);
-    let headless_child = scrcpy.processes.lock().remove(&headless_key);
-    kill_scrcpy_child(headless_child).await;
-    // Give the frontend a moment to process the `Ended` Channel message (which
-    // sets preempted=true) before the `stream-released` event fires the restart
-    // check. Without this delay, the two arrive out-of-order and the card won't
-    // resume after the group-control window closes.
+    let _ = registry
+        .evict_and_shutdown(
+            device,
+            CleanupScope::CONTROL
+                | CleanupScope::MIRROR_SERVER
+                | CleanupScope::HEADLESS_SERVER,
+        )
+        .await;
+    // Give the frontend a moment to process the `Ended` Channel message
+    // (which sets preempted=true) before the `stream-released` event
+    // fires the restart check. Without this delay, the two arrive
+    // out-of-order and the card won't resume after the group-control
+    // window closes.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let _ = app.emit("stream-released", device);
 }

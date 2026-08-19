@@ -31,10 +31,10 @@ use tokio::time::Duration;
 use crate::commands::input::{get_control_tx, send_hid_swipe, send_hid_tap, send_key, send_text};
 use crate::commands::mirror::ensure_control_alive_with_app;
 use crate::commands::script::run_control_op;
+use crate::domain::registry::DeviceRegistry;
 use crate::domain::scripts::engine::with_run_ctx;
 use crate::domain::scripts::util::{rand_f64, resolve_coord};
 use crate::scrcpy::control_msg::ScrcpyControlMsg;
-use crate::ControlState;
 
 pub fn register(engine: &mut Engine) {
     // ── tap(x, y) ───────────────────────────────────────────────────────
@@ -43,8 +43,8 @@ pub fn register(engine: &mut Engine) {
         move |x: i64, y: i64| -> Result<(), Box<rhai::EvalAltResult>> {
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
-                let state = app.state::<ControlState>();
-                send_hid_tap(&state, &device, x as i32, y as i32).await
+                let registry = app.state::<DeviceRegistry>();
+                send_hid_tap(&registry, &device, x as i32, y as i32).await
             })
         },
     );
@@ -56,8 +56,8 @@ pub fn register(engine: &mut Engine) {
             let (x, y) = xy_from_array(&arr, "tap")?;
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
-                let state = app.state::<ControlState>();
-                send_hid_tap(&state, &device, x as i32, y as i32).await
+                let registry = app.state::<DeviceRegistry>();
+                send_hid_tap(&registry, &device, x as i32, y as i32).await
             })
         },
     );
@@ -68,10 +68,10 @@ pub fn register(engine: &mut Engine) {
         move |x: i64, y: i64| -> Result<(), Box<rhai::EvalAltResult>> {
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
-                let state = app.state::<ControlState>();
+                let registry = app.state::<DeviceRegistry>();
                 let jx = (rand_f64() * 6.0 - 3.0) as i32;
                 let jy = (rand_f64() * 6.0 - 3.0) as i32;
-                send_hid_tap(&state, &device, x as i32 + jx, y as i32 + jy).await
+                send_hid_tap(&registry, &device, x as i32 + jx, y as i32 + jy).await
             })
         },
     );
@@ -83,10 +83,10 @@ pub fn register(engine: &mut Engine) {
             let (x, y) = xy_from_array(&arr, "human_tap")?;
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
-                let state = app.state::<ControlState>();
+                let registry = app.state::<DeviceRegistry>();
                 let jx = (rand_f64() * 6.0 - 3.0) as i32;
                 let jy = (rand_f64() * 6.0 - 3.0) as i32;
-                send_hid_tap(&state, &device, x as i32 + jx, y as i32 + jy).await
+                send_hid_tap(&registry, &device, x as i32 + jx, y as i32 + jy).await
             })
         },
     );
@@ -107,8 +107,8 @@ pub fn register(engine: &mut Engine) {
                 .block_on(async move {
                     use tauri::Manager;
                     ensure_control_alive_with_app(&app, &device).await?;
-                    let state = app.state::<ControlState>();
-                    send_hid_tap(&state, &device, x as i32, y as i32).await
+                    let registry = app.state::<DeviceRegistry>();
+                    send_hid_tap(&registry, &device, x as i32, y as i32).await
                 })
                 .map_err(|e| e.into())
         },
@@ -120,8 +120,8 @@ pub fn register(engine: &mut Engine) {
         move |x1: i64, y1: i64, x2: i64, y2: i64| -> Result<(), Box<rhai::EvalAltResult>> {
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
-                let state = app.state::<ControlState>();
-                send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300)
+                let registry = app.state::<DeviceRegistry>();
+                send_hid_swipe(&registry, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300)
                     .await
             })
         },
@@ -132,9 +132,9 @@ pub fn register(engine: &mut Engine) {
               -> Result<(), Box<rhai::EvalAltResult>> {
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
-                let state = app.state::<ControlState>();
+                let registry = app.state::<DeviceRegistry>();
                 send_hid_swipe(
-                    &state,
+                    &registry,
                     &device,
                     x1 as i32,
                     y1 as i32,
@@ -164,9 +164,9 @@ pub fn register(engine: &mut Engine) {
                 .block_on(async move {
                     use tauri::Manager;
                     ensure_control_alive_with_app(&app, &device).await?;
-                    let state = app.state::<ControlState>();
+                    let registry = app.state::<DeviceRegistry>();
                     send_hid_swipe(
-                        &state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300,
+                        &registry, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300,
                     )
                     .await
                 })
@@ -187,9 +187,9 @@ pub fn register(engine: &mut Engine) {
                 .block_on(async move {
                     use tauri::Manager;
                     ensure_control_alive_with_app(&app, &device).await?;
-                    let state = app.state::<ControlState>();
+                    let registry = app.state::<DeviceRegistry>();
                     send_hid_swipe(
-                        &state,
+                        &registry,
                         &device,
                         x1 as i32,
                         y1 as i32,
@@ -211,8 +211,8 @@ pub fn register(engine: &mut Engine) {
             let (x2, y2) = xy_from_array(&a2, "swipe: to")?;
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
-                let state = app.state::<ControlState>();
-                send_hid_swipe(&state, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300)
+                let registry = app.state::<DeviceRegistry>();
+                send_hid_swipe(&registry, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300)
                     .await
             })
         },
@@ -225,9 +225,9 @@ pub fn register(engine: &mut Engine) {
             let (x2, y2) = xy_from_array(&a2, "swipe: to")?;
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
-                let state = app.state::<ControlState>();
+                let registry = app.state::<DeviceRegistry>();
                 send_hid_swipe(
-                    &state,
+                    &registry,
                     &device,
                     x1 as i32,
                     y1 as i32,
@@ -247,8 +247,8 @@ pub fn register(engine: &mut Engine) {
             let key = key.to_string();
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
-                let state = app.state::<ControlState>();
-                send_key(state, device, key).await
+                let registry = app.state::<DeviceRegistry>();
+                send_key(registry, device, key).await
             })
         },
     );
@@ -260,11 +260,11 @@ pub fn register(engine: &mut Engine) {
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
                 let is_ascii = text.is_ascii();
-                let state = app.state::<ControlState>();
+                let registry = app.state::<DeviceRegistry>();
                 if is_ascii {
-                    send_text(state, device, text).await
+                    send_text(registry, device, text).await
                 } else {
-                    let (tx, _, _) = get_control_tx(&state, &device)?;
+                    let (tx, _, _) = get_control_tx(&registry, &device)?;
                     tx.send(ScrcpyControlMsg::SetClipboard {
                         sequence: 0,
                         paste: true,
@@ -285,9 +285,9 @@ pub fn register(engine: &mut Engine) {
             run_control_op(move |app, device| async move {
                 use crate::scrcpy::constant::HID_ID_KEYBOARD;
                 use tauri::Manager;
-                let state = app.state::<ControlState>();
+                let registry = app.state::<DeviceRegistry>();
                 // Ctrl+A
-                let (tx, _, _) = get_control_tx(&state, &device)?;
+                let (tx, _, _) = get_control_tx(&registry, &device)?;
                 let mut report = [0u8; 8];
                 report[0] = 0x01; // LCtrl
                 report[2] = 0x04; // A
@@ -297,7 +297,7 @@ pub fn register(engine: &mut Engine) {
                 })
                 .map_err(|e| e.to_string())?;
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                let (tx2, _, _) = get_control_tx(&state, &device)?;
+                let (tx2, _, _) = get_control_tx(&registry, &device)?;
                 tx2.send(ScrcpyControlMsg::UhidInput {
                     id: HID_ID_KEYBOARD,
                     data: vec![0u8; 8],
@@ -305,7 +305,7 @@ pub fn register(engine: &mut Engine) {
                 .map_err(|e| e.to_string())?;
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 // Backspace
-                let (tx3, _, _) = get_control_tx(&state, &device)?;
+                let (tx3, _, _) = get_control_tx(&registry, &device)?;
                 let mut del = [0u8; 8];
                 del[2] = 0x2a;
                 tx3.send(ScrcpyControlMsg::UhidInput {
@@ -314,7 +314,7 @@ pub fn register(engine: &mut Engine) {
                 })
                 .map_err(|e| e.to_string())?;
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                let (tx4, _, _) = get_control_tx(&state, &device)?;
+                let (tx4, _, _) = get_control_tx(&registry, &device)?;
                 tx4.send(ScrcpyControlMsg::UhidInput {
                     id: HID_ID_KEYBOARD,
                     data: vec![0u8; 8],
@@ -324,9 +324,9 @@ pub fn register(engine: &mut Engine) {
                 // Now type the text
                 let is_ascii = text.is_ascii();
                 if is_ascii {
-                    send_text(state, device, text).await
+                    send_text(registry, device, text).await
                 } else {
-                    let (tx5, _, _) = get_control_tx(&state, &device)?;
+                    let (tx5, _, _) = get_control_tx(&registry, &device)?;
                     tx5.send(ScrcpyControlMsg::SetClipboard {
                         sequence: 0,
                         paste: true,

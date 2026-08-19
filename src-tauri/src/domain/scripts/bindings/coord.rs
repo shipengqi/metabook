@@ -15,9 +15,9 @@ use rhai::{Dynamic, Engine};
 
 use crate::commands::input::send_hid_swipe;
 use crate::commands::script::run_control_op;
+use crate::domain::registry::DeviceRegistry;
 use crate::domain::scripts::engine::with_run_ctx;
 use crate::domain::scripts::util::resolve_coord;
-use crate::ControlState;
 
 pub fn register(engine: &mut Engine) {
     // ── coord(key) → [x, y] ────────────────────────────────────────────
@@ -34,24 +34,18 @@ pub fn register(engine: &mut Engine) {
 
     // ── scroll_down / scroll_up ─────────────────────────────────────────
     // Scroll from the screen centre (falls back to 540×1200 when the
-    // device dimensions aren't known yet). The `(cx, cy)` compute reads
-    // `ControlState.sockets` — safe outside `ensure_control_alive`
-    // because `run_control_op`'s own preflight populates it if missing.
+    // device dimensions aren't known yet). PR-14c/d migrated both the
+    // centre lookup and the swipe emit through `DeviceRegistry`.
     engine.register_fn(
         "scroll_down",
         move |dist: i64| -> Result<(), Box<rhai::EvalAltResult>> {
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
-                let (cx, cy) = {
-                    let state = app.state::<ControlState>();
-                    let sockets = state.sockets.lock();
-                    sockets
-                        .get(&device)
-                        .map(|s| (s.width as i32 / 2, s.height as i32 / 2))
-                        .unwrap_or((540, 1200))
-                };
-                let state = app.state::<ControlState>();
-                send_hid_swipe(&state, &device, cx, cy, cx, cy - dist as i32, 400).await
+                let registry = app.state::<DeviceRegistry>();
+                let (cx, cy) = registry
+                    .with_control(&device, |s| (s.width as i32 / 2, s.height as i32 / 2))
+                    .unwrap_or((540, 1200));
+                send_hid_swipe(&registry, &device, cx, cy, cx, cy - dist as i32, 400).await
             })
         },
     );
@@ -60,16 +54,11 @@ pub fn register(engine: &mut Engine) {
         move |dist: i64| -> Result<(), Box<rhai::EvalAltResult>> {
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
-                let (cx, cy) = {
-                    let state = app.state::<ControlState>();
-                    let sockets = state.sockets.lock();
-                    sockets
-                        .get(&device)
-                        .map(|s| (s.width as i32 / 2, s.height as i32 / 2))
-                        .unwrap_or((540, 1200))
-                };
-                let state = app.state::<ControlState>();
-                send_hid_swipe(&state, &device, cx, cy, cx, cy + dist as i32, 400).await
+                let registry = app.state::<DeviceRegistry>();
+                let (cx, cy) = registry
+                    .with_control(&device, |s| (s.width as i32 / 2, s.height as i32 / 2))
+                    .unwrap_or((540, 1200));
+                send_hid_swipe(&registry, &device, cx, cy, cx, cy + dist as i32, 400).await
             })
         },
     );

@@ -67,3 +67,25 @@ pub(crate) fn create_command<S: AsRef<std::ffi::OsStr>>(program: S) -> TokioComm
     #[cfg(not(target_os = "windows"))]
     cmd
 }
+
+/// Sibling of {@link create_command} that returns a **synchronous**
+/// `std::process::Command`. Sets `CREATE_NO_WINDOW` on Windows so
+/// blocking-context callers (Rhai script bindings inside
+/// `tokio::task::spawn_blocking`) don't flash a console window.
+///
+/// PR-14c: introduced to close the CREATE_NO_WINDOW hazard in
+/// `domain/scripts/bindings/device.rs` (start_app + shell) and
+/// `domain/scripts/util.rs::resolve_coord`, all of which previously
+/// used bare `std::process::Command::new`.
+pub(crate) fn create_std_command<S: AsRef<std::ffi::OsStr>>(
+    program: S,
+) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}

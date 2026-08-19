@@ -3,8 +3,8 @@
 //! These sit outside the `bindings/*` semantic groups because they're
 //! shared plumbing. Each has a small, independently testable interface.
 
-use crate::ControlState;
-use crate::commands::get_binary_path;
+use crate::commands::{create_std_command, get_binary_path};
+use crate::domain::registry::DeviceRegistry;
 
 // ─── Rhai ↔ JSON ──────────────────────────────────────────────────────────────
 
@@ -96,12 +96,16 @@ pub fn rand_f64() -> f64 {
 ///
 /// # Boundary note
 ///
-/// Takes `&tauri::AppHandle` to reach `ControlState` — this is a
-/// deliberate `domain → tauri::State` coupling. Untangling it needs
-/// `DeviceRegistry` (deferred, ADR-004). Blocking `adb` spawn ×1 for
-/// the model probe is acceptable here — `capture_burst`, `screen_size`
-/// and coord-using `tap`/`swipe` all live inside `spawn_blocking`
-/// already.
+/// Takes `&tauri::AppHandle` to reach `DeviceRegistry` — this is a
+/// deliberate `domain → tauri::State` coupling that's acceptable
+/// because `DeviceRegistry` itself lives in this same `domain::`
+/// tree (PR-14c). Blocking `adb` spawn ×1 for the model probe is
+/// acceptable here — `capture_burst`, `screen_size` and coord-using
+/// `tap`/`swipe` all live inside `spawn_blocking` already.
+///
+/// PR-14c also swaps the model-probe spawn to `create_std_command`
+/// so the previous CREATE_NO_WINDOW hazard (console flashing on every
+/// coord-key input on Windows) is closed.
 pub fn resolve_coord(
     scripts_dir: &str,
     app: &tauri::AppHandle,
@@ -120,19 +124,14 @@ pub fn resolve_coord(
 
     // Get screen size from the live control socket (fallback to
     // 1080×2400 when no session is active yet).
-    let control_state = app.state::<ControlState>();
-    let (w, h) = {
-        let sockets = control_state.sockets.lock();
-        if let Some(sock) = sockets.get(device) {
-            (sock.width as f64, sock.height as f64)
-        } else {
-            (1080.0, 2400.0)
-        }
-    };
+    let registry = app.state::<DeviceRegistry>();
+    let (w, h) = registry
+        .with_control(device, |s| (s.width as f64, s.height as f64))
+        .unwrap_or((1080.0, 2400.0));
 
     // Resolve model + resolution.
     let adb_path = get_binary_path("adb", None);
-    let model = std::process::Command::new(&adb_path)
+    let model = create_std_command(&adb_path)
         .args(["-s", device, "shell", "getprop", "ro.product.model"])
         .output()
         .ok()
@@ -167,7 +166,9 @@ mod tests {
     fn json_to_rhai_and_back_round_trips_primitives() {
         let cases = [
             serde_json::json!(42),
-            serde_json::json!(3.14),
+            // A float far from π so `clippy::approx_constant` doesn't
+            // flag this as an accidental use of `std::f64::consts::PI`.
+            serde_json::json!(3.5),
             serde_json::json!("hello"),
             serde_json::json!(true),
             serde_json::json!(null),

@@ -17,10 +17,10 @@
 
 use rhai::{Dynamic, Engine};
 
-use crate::commands::get_binary_path;
+use crate::commands::{create_std_command, get_binary_path};
+use crate::domain::registry::DeviceRegistry;
 use crate::domain::scripts::engine::with_run_ctx;
 use crate::domain::scripts::util::{json_to_rhai, rand_f64};
-use crate::ControlState;
 
 pub fn register(engine: &mut Engine) {
     // ── device_serial() ─────────────────────────────────────────────────
@@ -69,7 +69,11 @@ pub fn register(engine: &mut Engine) {
                 "monkey -p {} -c android.intent.category.LAUNCHER 1",
                 package
             );
-            std::process::Command::new(&adb_path)
+            // PR-14c: `create_std_command` sets CREATE_NO_WINDOW on
+            // Windows so scripts calling `start_app` don't flash a
+            // console per call. Same fix at `shell` below and
+            // `util.rs::resolve_coord`.
+            create_std_command(&adb_path)
                 .args(["-s", &device, "shell", &cmd])
                 .output()
                 .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
@@ -86,7 +90,7 @@ pub fn register(engine: &mut Engine) {
         |cmd: &str| -> Result<String, Box<rhai::EvalAltResult>> {
             let device = with_run_ctx(|ctx| ctx.device.clone());
             let adb_path = get_binary_path("adb", None);
-            let out = std::process::Command::new(&adb_path)
+            let out = create_std_command(&adb_path)
                 .args(["-s", &device, "shell", cmd])
                 .output()
                 .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
@@ -100,11 +104,9 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn("screen_size", || -> rhai::Array {
         use tauri::Manager;
         with_run_ctx(|ctx| {
-            let state = ctx.app.state::<ControlState>();
-            let sockets = state.sockets.lock();
-            let (w, h) = sockets
-                .get(&ctx.device)
-                .map(|s| (s.width as i64, s.height as i64))
+            let registry = ctx.app.state::<DeviceRegistry>();
+            let (w, h) = registry
+                .with_control(&ctx.device, |s| (s.width as i64, s.height as i64))
                 .unwrap_or((1080, 2400));
             vec![Dynamic::from(w), Dynamic::from(h)]
         })
