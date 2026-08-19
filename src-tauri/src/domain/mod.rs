@@ -37,7 +37,9 @@
 pub mod adb;
 pub mod binary;
 pub mod control_cleanup;
-#[allow(dead_code)] // PR-14a: dormant; wired in PR-14b+
+// PR-14b: registered via `app.manage(DeviceRegistry::new())` in lib.rs.
+// Methods stay `#[allow(dead_code)]` at the call site until PR-14c
+// migrates the first command file (mirror.rs).
 pub mod registry;
 pub mod scrcpy_installer;
 pub mod scrcpy_server;

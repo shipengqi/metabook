@@ -14,6 +14,7 @@ use parking_lot::Mutex;
 use tauri::Manager;
 use tokio::process::Child;
 use tokio_util::sync::CancellationToken;
+use crate::domain::registry::DeviceRegistry;
 use crate::scrcpy::control_socket::ControlSocket;
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
@@ -111,6 +112,11 @@ pub fn run() {
             app.manage(MirrorState {
                 streams: Mutex::new(HashMap::new()),
             });
+            // PR-14b: register `DeviceRegistry` alongside the four legacy
+            // states. It stays EMPTY throughout PR-14b — nothing writes
+            // to it yet. The `on_window_event` shadow drain below asserts
+            // this in debug builds. Commands migrate to it in PR-14c..e.
+            app.manage(DeviceRegistry::new());
             // Build the Rhai engine ONCE at startup (§2.3) — every script
             // run reuses this Arc<Engine>, no re-registration per run.
             app.manage(RhaiEngineState {
@@ -186,6 +192,21 @@ pub fn run() {
                     let state = app.state::<ScrcpyState>();
                     let mut procs = state.processes.lock();
                     for (_, mut child) in procs.drain() {
+                        let _ = child.start_kill();
+                    }
+                    // PR-14b shadow drain: assert `DeviceRegistry` is
+                    // still empty at teardown. In PR-14b nothing has
+                    // migrated yet, so this MUST be empty. In PR-14c
+                    // (mirror.rs migrated) it may hold children; then
+                    // this call replaces the ScrcpyState drain above.
+                    let registry = app.state::<DeviceRegistry>();
+                    let mut extra = registry.drain_all_children_sync();
+                    debug_assert!(
+                        extra.is_empty(),
+                        "PR-14b: DeviceRegistry unexpectedly non-empty ({} extra children) — a migrated call site is writing to it before PR-14c",
+                        extra.len(),
+                    );
+                    for child in &mut extra {
                         let _ = child.start_kill();
                     }
                 }
