@@ -333,6 +333,194 @@ fn no_domain_reverse_deps_on_adb_command_helpers() {
     }
 }
 
+/// PR-18: enforces the AppError migration. Every `#[tauri::command]`
+/// in `src-tauri/src/` must return `AppResult<T>` (or a Style-N
+/// signature without an error component — `String`, `()`, `(u32,u32)`).
+/// The legacy stringly-typed / raw-`Value` return types are banned.
+///
+/// This test walks each `#[tauri::command]` attribute and checks the
+/// signature line that follows. Legitimate exemptions:
+///
+/// - `String` — infallible return (`greet`, `get_app_version`).
+/// - `()` unit — infallible fire-and-forget (`close_splashscreen`).
+/// - `(u32, u32)` — tuple return (`get_stream_size`, treats missing
+///   device as a `(0, 0)` sentinel rather than an error).
+///
+/// Any other non-`AppResult` return type — `serde_json::Value`,
+/// `Result<T, String>`, `Result<serde_json::Value, String>` — is a
+/// legacy envelope that PR-18 was supposed to eliminate.
+#[test]
+fn every_tauri_command_returns_appresult_or_style_n() {
+    let src_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+
+    // Style-N exemptions: infallible or tuple-return commands.
+    // Match the FULL return-type substring so we don't accidentally
+    // pass `-> Stringly` etc.
+    let style_n_return_types = &[
+        "-> String",
+        "-> (u32, u32)",
+        // The two `lib.rs` inline commands: `get_app_version` returns
+        // `String` (already covered above); `close_splashscreen` has no
+        // `->` (unit return). Match by the fn header instead.
+    ];
+
+    // Commands with no `->` at all (unit return). Match by fn name.
+    let unit_return_commands = &["close_splashscreen"];
+
+    let mut violations: Vec<(String, u32, String)> = Vec::new();
+
+    walk_rust_sources(&src_root, &mut |path, source| {
+        let path_str = path.to_string_lossy().replace('\\', "/");
+        // Only scan files under commands/ or lib.rs itself.
+        if !path_str.contains("/commands/") && !path_str.ends_with("/lib.rs") {
+            return;
+        }
+
+        let lines: Vec<&str> = source.lines().collect();
+        for (idx, line) in lines.iter().enumerate() {
+            if line.trim() != "#[tauri::command]" {
+                continue;
+            }
+            // Find the `pub ... fn NAME(...) -> ...` signature. It may span
+            // multiple lines when args wrap. Concatenate until we hit a
+            // `{` or `;`.
+            let mut sig = String::new();
+            let mut j = idx + 1;
+            while j < lines.len() {
+                sig.push_str(lines[j]);
+                sig.push(' ');
+                if lines[j].contains('{') || lines[j].contains(';') {
+                    break;
+                }
+                j += 1;
+            }
+
+            // Unit-return commands: check the fn name and pass if listed.
+            let is_unit_return = unit_return_commands
+                .iter()
+                .any(|name| sig.contains(&format!("fn {}(", name)));
+
+            let has_appresult = sig.contains("-> AppResult<");
+            let has_style_n = style_n_return_types.iter().any(|ret| sig.contains(ret));
+
+            if !has_appresult && !has_style_n && !is_unit_return {
+                let name_start = sig.find("fn ").map(|i| i + 3).unwrap_or(0);
+                let name_end = sig[name_start..].find('(').map(|i| name_start + i).unwrap_or(name_start);
+                let fn_name = sig[name_start..name_end].trim().to_string();
+                violations.push((
+                    path.to_string_lossy().into_owned(),
+                    (idx + 1) as u32,
+                    format!("{}: {}", fn_name, sig.trim()),
+                ));
+            }
+        }
+    });
+
+    if !violations.is_empty() {
+        let mut msg = String::from(
+            "PR-18 drift: `#[tauri::command]` functions that don't return\n`AppResult<T>` (or a Style-N exemption).\n\nAll IPC commands must return `AppResult<T>` where `T` is a domain\ntype (typically a struct in `commands/wire.rs`). Err = AppError,\nserialised as `{kind, message}` — see docs/adr/ADR-005 with the\nPR-18 Amendment.\n\n",
+        );
+        for (path, line, sig) in &violations {
+            msg.push_str(&format!("  {path}:{line}\n    {sig}\n"));
+        }
+        panic!("{msg}");
+    }
+}
+
+/// PR-18: `.map_err(|e| e.to_string())` was the sentinel of legacy
+/// stringly-typed error propagation. After the migration, no
+/// `#[tauri::command]` body should contain it — every `?` in a
+/// command body should either route through a `From<E> for AppError`
+/// impl or use `.map_err(AppError::X)` with a specific variant.
+///
+/// # Scope
+///
+/// This lint is scoped to `#[tauri::command]` function bodies only.
+/// Private helpers under `commands/*.rs` that return `Result<T, String>`
+/// for Rhai-boundary reasons (Rhai's `Box<rhai::EvalAltResult>`
+/// implements `From<String>`) are exempt:
+///
+/// - `commands/input.rs`: `find_free_port`, `send_hid_tap`,
+///   `send_hid_swipe`, `get_control_tx`
+/// - `commands/mirror.rs`: `find_free_port`, `start_server_and_connect`,
+///   `ensure_control_alive_with_app`
+/// - `commands/script.rs`: `run_control_op`
+///
+/// These are called from Rhai bindings under `domain/scripts/bindings/`
+/// and forcing them to `AppResult` would ripple across ~30 binding
+/// closures. The command-layer wrappers convert at the seam.
+#[test]
+fn no_stringly_error_erasure_in_command_bodies() {
+    let commands_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("commands");
+
+    // Match the canonical erasure pattern only. Anything more exotic
+    // (`.map_err(|e| format!("...: {}", e))`) is not banned here —
+    // those are often intentional context-adding wrappers that should
+    // migrate to specific AppError variants as follow-up work.
+    let banned = ".map_err(|e| e.to_string())";
+
+    let mut hits: Vec<(String, u32, String)> = Vec::new();
+    walk_rust_sources(&commands_root, &mut |path, source| {
+        // Track whether we're currently inside a #[tauri::command] fn.
+        // Simple brace-depth tracker: enter on `{` following the fn
+        // signature after a `#[tauri::command]` attribute; exit when
+        // the depth returns to zero.
+        let lines: Vec<&str> = source.lines().collect();
+        let mut i = 0;
+        while i < lines.len() {
+            if lines[i].trim() != "#[tauri::command]" {
+                i += 1;
+                continue;
+            }
+            // Skip forward to the opening `{`.
+            let mut j = i + 1;
+            while j < lines.len() && !lines[j].contains('{') {
+                j += 1;
+            }
+            if j >= lines.len() {
+                break;
+            }
+            // Now scan from `j` until brace depth returns to 0.
+            let mut depth: i32 = 0;
+            let mut k = j;
+            while k < lines.len() {
+                for ch in lines[k].chars() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                }
+                let trimmed = lines[k].trim_start();
+                if !trimmed.starts_with("//") && lines[k].contains(banned) {
+                    hits.push((
+                        path.to_string_lossy().into_owned(),
+                        (k + 1) as u32,
+                        lines[k].to_string(),
+                    ));
+                }
+                if depth <= 0 {
+                    break;
+                }
+                k += 1;
+            }
+            i = k + 1;
+        }
+    });
+
+    if !hits.is_empty() {
+        let mut msg = String::from(
+            "PR-18 drift: `.map_err(|e| e.to_string())` inside a\n`#[tauri::command]` body.\n\nEvery `?` in a command body must route through a `From<E> for AppError`\nimpl (io / reqwest / zip / broadcast / tokio-timeout / tauri) or use\n`.map_err(AppError::X)` with a specific variant. Private helpers can\nkeep the String surface for Rhai-boundary reasons — see this test's\ndocstring for the exempted names.\n\n",
+        );
+        for (path, line, text) in &hits {
+            msg.push_str(&format!("  {path}:{line}\n    {}\n", text.trim()));
+        }
+        panic!("{msg}");
+    }
+}
+
 /// Recursively walk `.rs` files under `root`, calling `f(path, source)`.
 fn walk_rust_sources(root: &std::path::Path, f: &mut dyn FnMut(&std::path::Path, &str)) {
     let Ok(entries) = std::fs::read_dir(root) else {

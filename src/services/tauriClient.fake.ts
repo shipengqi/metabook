@@ -45,13 +45,20 @@ import type {
 import type { BatchOperationResult } from '../types/multiDevice';
 
 const OK_ADB: AdbResult = { success: true, message: '' };
-const OK_ADB_CMD: AdbCommandResult = { success: true, message: '' };
-const OK_TERMINAL: TerminalCommandResult = { success: true, stdout: '', stderr: '' };
+const OK_ADB_CMD: AdbCommandResult = { success: true, output: '' };
+const OK_TERMINAL: TerminalCommandResult = {
+    success: true,
+    binary: 'adb',
+    stdout: '',
+    stderr: '',
+};
 const OK_BINARY: BinaryStatus = { found: true, message: 'scrcpy (fake)' };
 const OK_RENDER: RenderDriverSupport = {
     hostOs: 'fake',
     supportsRenderDriver: false,
+    detectedDrivers: [],
     supportedDrivers: [],
+    diagnostics: 'fake',
 };
 
 export class FakeTauriClient implements TauriClient {
@@ -72,7 +79,7 @@ export class FakeTauriClient implements TauriClient {
         return { devices: [], offline_devices: [] };
     }
     async getMdnsDevices(_customPath?: string): Promise<MdnsResponse> {
-        return { error: false, services: [] };
+        return { services: [] };
     }
     async adbConnect(_ip: string, _customPath?: string): Promise<AdbResult> {
         return OK_ADB;
@@ -86,11 +93,11 @@ export class FakeTauriClient implements TauriClient {
     async adbShell(_device: string, _command: string, _customPath?: string): Promise<AdbCommandResult> {
         return OK_ADB_CMD;
     }
-    async pushFile(_device: string, _filePath: string, _customPath?: string): Promise<AdbCommandResult> {
-        return OK_ADB_CMD;
+    async pushFile(_device: string, _filePath: string, _customPath?: string): Promise<AdbResult> {
+        return OK_ADB;
     }
-    async installApk(_device: string, _filePath: string, _customPath?: string): Promise<AdbCommandResult> {
-        return OK_ADB_CMD;
+    async installApk(_device: string, _filePath: string, _customPath?: string): Promise<AdbResult> {
+        return OK_ADB;
     }
     async killAdb(_customPath?: string): Promise<AdbResult> {
         return OK_ADB;
@@ -140,7 +147,11 @@ export class FakeTauriClient implements TauriClient {
         return '/fake/scrcpy-bin';
     }
     async checkScrcpyUpdate(_customPath?: string): Promise<ScrcpyUpdateInfo> {
-        return { update_available: false };
+        return {
+            update_available: false,
+            local_version: null,
+            latest_version: null,
+        };
     }
 
     // ── Mirror / video session ──────────────────────────────────────────

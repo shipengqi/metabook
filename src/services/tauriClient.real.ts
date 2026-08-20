@@ -71,11 +71,11 @@ export class RealTauriClient implements TauriClient {
     adbShell(device: string, command: string, customPath?: string): Promise<AdbCommandResult> {
         return invoke<AdbCommandResult>('adb_shell', { device, command, customPath });
     }
-    pushFile(device: string, filePath: string, customPath?: string): Promise<AdbCommandResult> {
-        return invoke<AdbCommandResult>('push_file', { device, filePath, customPath });
+    pushFile(device: string, filePath: string, customPath?: string): Promise<AdbResult> {
+        return invoke<AdbResult>('push_file', { device, filePath, customPath });
     }
-    installApk(device: string, filePath: string, customPath?: string): Promise<AdbCommandResult> {
-        return invoke<AdbCommandResult>('install_apk', { device, filePath, customPath });
+    installApk(device: string, filePath: string, customPath?: string): Promise<AdbResult> {
+        return invoke<AdbResult>('install_apk', { device, filePath, customPath });
     }
     killAdb(customPath?: string): Promise<AdbResult> {
         return invoke<AdbResult>('kill_adb', { customPath });

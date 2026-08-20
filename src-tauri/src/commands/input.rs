@@ -1,9 +1,25 @@
 use tauri::State;
 use crate::domain::registry::DeviceRegistry;
+use crate::error::{AppError, AppResult};
 use crate::scrcpy::control_msg::ScrcpyControlMsg;
 use crate::scrcpy::constant::{MotionEventAction, MotionEventButtons, Keycode, KeyEventAction, MetaState};
 use tokio::sync::broadcast;
 use tokio::time::Duration;
+
+// `get_control_tx` and the `send_hid_*` helpers below are called from
+// `domain::scripts::bindings::input` (Rhai bindings), which expects
+// `Result<_, String>` so it can `.map_err(|e| e.into())` into
+// `Box<rhai::EvalAltResult>` (`From<String>` is provided by rhai).
+// Keep those helpers on the legacy String surface — the Rhai side is
+// a different contract than the IPC boundary. The `#[tauri::command]`
+// wrappers below convert the String into a specific `AppError`
+// variant at the seam.
+
+/// Convenience: convert the "Device not connected" String returned
+/// from `get_control_tx` into a specific AppError variant.
+fn device_not_connected(msg: String) -> AppError {
+    AppError::DeviceNotConnected(msg)
+}
 
 /// Look up the broadcast sender + dims for `device`.
 ///
@@ -114,9 +130,11 @@ pub async fn send_touch(
     device: String,
     x: i32,
     y: i32,
-) -> Result<(), String> {
-    let (tx, w, h) = get_control_tx(&registry, &device)?;
+) -> AppResult<()> {
+    let (tx, w, h) = get_control_tx(&registry, &device).map_err(device_not_connected)?;
     let pressure = half::f16::from_f32(1.0);
+    // `?` on `tx.send(...)` routes through
+    // `From<broadcast::SendError<_>>` → AppError::DeviceNotConnected.
     tx.send(ScrcpyControlMsg::InjectTouchEvent {
         action: MotionEventAction::Down,
         pointer_id: u64::MAX, // SC_POINTER_ID_MOUSE
@@ -125,7 +143,7 @@ pub async fn send_touch(
         pressure,
         action_button: MotionEventButtons::PRIMARY,
         buttons: MotionEventButtons::PRIMARY,
-    }).map_err(|e| e.to_string())?;
+    })?;
     tokio::time::sleep(Duration::from_millis(50)).await;
     tx.send(ScrcpyControlMsg::InjectTouchEvent {
         action: MotionEventAction::Up,
@@ -135,7 +153,7 @@ pub async fn send_touch(
         pressure: half::f16::ZERO,
         action_button: MotionEventButtons::PRIMARY,
         buttons: MotionEventButtons::empty(),
-    }).map_err(|e| e.to_string())?;
+    })?;
     Ok(())
 }
 
@@ -147,8 +165,8 @@ pub async fn send_swipe(
     x1: i32, y1: i32,
     x2: i32, y2: i32,
     duration_ms: u32,
-) -> Result<(), String> {
-    let (tx, w, h) = get_control_tx(&registry, &device)?;
+) -> AppResult<()> {
+    let (tx, w, h) = get_control_tx(&registry, &device).map_err(device_not_connected)?;
     let steps = (duration_ms / 10).max(2) as i32;
     let pressure = half::f16::from_f32(1.0);
 
@@ -161,7 +179,7 @@ pub async fn send_swipe(
         pressure,
         action_button: MotionEventButtons::PRIMARY,
         buttons: MotionEventButtons::PRIMARY,
-    }).map_err(|e| e.to_string())?;
+    })?;
 
     // MOVE steps
     for i in 1..steps {
@@ -176,7 +194,7 @@ pub async fn send_swipe(
             pressure,
             action_button: MotionEventButtons::empty(),
             buttons: MotionEventButtons::PRIMARY,
-        }).map_err(|e| e.to_string())?;
+        })?;
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
@@ -189,7 +207,7 @@ pub async fn send_swipe(
         pressure: half::f16::ZERO,
         action_button: MotionEventButtons::PRIMARY,
         buttons: MotionEventButtons::empty(),
-    }).map_err(|e| e.to_string())?;
+    })?;
     Ok(())
 }
 
@@ -199,10 +217,9 @@ pub async fn send_text(
     registry: State<'_, DeviceRegistry>,
     device: String,
     text: String,
-) -> Result<(), String> {
-    let (tx, _, _) = get_control_tx(&registry, &device)?;
-    tx.send(ScrcpyControlMsg::InjectText { text })
-        .map_err(|e| e.to_string())?;
+) -> AppResult<()> {
+    let (tx, _, _) = get_control_tx(&registry, &device).map_err(device_not_connected)?;
+    tx.send(ScrcpyControlMsg::InjectText { text })?;
     Ok(())
 }
 
@@ -212,8 +229,8 @@ pub async fn send_key(
     registry: State<'_, DeviceRegistry>,
     device: String,
     keycode: String,
-) -> Result<(), String> {
-    let (tx, _, _) = get_control_tx(&registry, &device)?;
+) -> AppResult<()> {
+    let (tx, _, _) = get_control_tx(&registry, &device).map_err(device_not_connected)?;
     let kc = match keycode.to_uppercase().as_str() {
         "HOME"   => Keycode::Home,
         "BACK"   => Keycode::Back,
@@ -222,20 +239,25 @@ pub async fn send_key(
         "VOLUME_UP"   => Keycode::VolumeUp,
         "VOLUME_DOWN" => Keycode::VolumeDown,
         "ENTER"  => Keycode::Enter,
-        other => return Err(format!("Unknown keycode: {}", other)),
+        other => {
+            return Err(AppError::InvalidConfig(format!(
+                "Unknown keycode: {}",
+                other
+            )))
+        }
     };
     tx.send(ScrcpyControlMsg::InjectKeycode {
         action: KeyEventAction::Down,
         keycode: kc.clone(),
         repeat: 0,
         metastate: MetaState::NONE,
-    }).map_err(|e| e.to_string())?;
+    })?;
     tokio::time::sleep(Duration::from_millis(50)).await;
     tx.send(ScrcpyControlMsg::InjectKeycode {
         action: KeyEventAction::Up,
         keycode: kc,
         repeat: 0,
         metastate: MetaState::NONE,
-    }).map_err(|e| e.to_string())?;
+    })?;
     Ok(())
 }

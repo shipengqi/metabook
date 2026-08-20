@@ -1,5 +1,6 @@
 use tauri::State;
 use crate::domain::scripts::state::ScriptRuns;
+use crate::error::{AppError, AppResult};
 
 // ─── Rhai per-run context (§2.3) ──────────────────────────────────────────────
 //
@@ -52,7 +53,7 @@ where
         .map_err(|e| e.into())
 }
 #[tauri::command]
-pub async fn check_runtime() -> Result<String, String> {
+pub async fn check_runtime() -> AppResult<String> {
     Ok("Rhai built-in".to_string())
 }
 
@@ -60,10 +61,11 @@ pub async fn check_runtime() -> Result<String, String> {
 /// Skips lib/, __pycache__, configs/, and hidden directories.
 /// Returns paths relative to scripts_dir, e.g. "dy/full_comment.rhai".
 #[tauri::command]
-pub async fn list_scripts(scripts_dir: String) -> Result<Vec<String>, String> {
+pub async fn list_scripts(scripts_dir: String) -> AppResult<Vec<String>> {
     let root = std::path::Path::new(&scripts_dir);
     if !root.exists() {
-        std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        // `?` uses `From<io::Error> for AppError` (→ AppError::Io).
+        std::fs::create_dir_all(root)?;
         return Ok(vec![]);
     }
     let mut scripts = vec![];
@@ -121,8 +123,14 @@ pub async fn run_script(
     devices: Vec<String>,
     scripts_dir: String,
     app_handle: tauri::AppHandle,
-) -> Result<String, String> {
-    crate::domain::scripts::runner::launch(&app_handle, script_path, devices, scripts_dir).await
+) -> AppResult<String> {
+    // `runner::launch` returns `Result<String, String>`. Anything it
+    // failed with was authored as a script-engine error message, so
+    // route those through `AppError::Script` (not the deprecated
+    // `Other`).
+    crate::domain::scripts::runner::launch(&app_handle, script_path, devices, scripts_dir)
+        .await
+        .map_err(AppError::Script)
 }
 
 /// Stop all device tasks for a run_id by cancelling the shared token.
@@ -130,7 +138,7 @@ pub async fn run_script(
 pub async fn stop_script(
     script_runs: State<'_, ScriptRuns>,
     script_id: String,
-) -> Result<(), String> {
+) -> AppResult<()> {
     if let Some(token) = script_runs.runs.lock().get(&script_id) {
         token.cancel();
     }
@@ -139,27 +147,30 @@ pub async fn stop_script(
 
 
 #[tauri::command]
-pub async fn open_in_finder(path: String) -> Result<(), String> {
+pub async fn open_in_finder(path: String) -> AppResult<()> {
+    // Spawning the OS "reveal in file manager" tool. A failure here
+    // is process-spawn territory, not io-read-a-file.
+    let spawn_err = |e: std::io::Error| AppError::SpawnFailed(e.to_string());
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
             .arg(&path)
             .spawn()
-            .map_err(|e| e.to_string())?;
+            .map_err(spawn_err)?;
     }
     #[cfg(target_os = "windows")]
     {
         std::process::Command::new("explorer")
             .arg(&path)
             .spawn()
-            .map_err(|e| e.to_string())?;
+            .map_err(spawn_err)?;
     }
     #[cfg(target_os = "linux")]
     {
         std::process::Command::new("xdg-open")
             .arg(&path)
             .spawn()
-            .map_err(|e| e.to_string())?;
+            .map_err(spawn_err)?;
     }
     Ok(())
 }

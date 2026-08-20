@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { ScriptRun, ScriptLogLine } from '../types/scriptEngine';
 import { useTauriClient } from '../services/TauriClientContext';
+import { appErrorMessage } from '../services/appError';
 
 interface UseScriptEngineParams {
   scriptsDir: string;
@@ -62,13 +63,13 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
         status: 'running',
         logs: [],
       });
-    } catch (e: any) {
+    } catch (e: unknown) {
       setCurrentRun({
         id: 'error',
         scriptName: selectedScript,
         devices,
         status: 'error',
-        logs: [{ id: '0', line: String(e), stream: 'stderr', timestamp: Date.now() }],
+        logs: [{ id: '0', line: appErrorMessage(e), stream: 'stderr', timestamp: Date.now() }],
       });
     }
   }, [selectedScript, scriptsDir, tauri]);

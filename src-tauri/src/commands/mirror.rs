@@ -5,11 +5,40 @@ use crate::scrcpy::control_msg::ScrcpyControlMsg;
 use crate::scrcpy::control_socket::ControlSocket;
 use crate::scrcpy::constant::{MotionEventAction, MotionEventButtons, Keycode, KeyEventAction, MetaState};
 use crate::domain::scrcpy_server::locate_server_jar;
+use crate::error::{AppError, AppResult};
 use tokio::net::TcpStream;
 use tokio::time::{timeout, Duration};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use super::get_binary_path;
+
+// Route the various `Result<T, String>` failure strings from
+// `start_server_and_connect` / `find_free_port` into a specific
+// AppError variant. These strings are all shaped like:
+//   "adb push failed: <stderr>"
+//   "Timed out waiting for scrcpy-server on port <port>"
+//   "Failed to connect control socket: <io>"
+//   "Failed to start scrcpy-server: <io>"
+// We match a prefix to pick the closest variant; a genuine unknown
+// falls into the deprecated `Other` slot so the migration is visible
+// in diffs when it happens.
+#[allow(deprecated)]
+fn classify_mirror_error(msg: String) -> AppError {
+    if msg.contains("Timed out") || msg.contains("timed out") || msg.starts_with("Timeout") {
+        AppError::Timeout(msg)
+    } else if msg.starts_with("adb push failed") || msg.starts_with("adb forward failed") {
+        AppError::AdbCli(msg)
+    } else if msg.starts_with("Failed to start scrcpy-server") {
+        AppError::SpawnFailed(msg)
+    } else if msg.starts_with("Failed to connect control socket")
+        || msg.starts_with("Failed to read")
+        || msg.starts_with("Expected session header")
+    {
+        AppError::ScrcpyProtocol(msg)
+    } else {
+        AppError::Other(msg)
+    }
+}
 
 /// Find a free local TCP port.
 fn find_free_port() -> Result<u16, String> {
@@ -258,7 +287,7 @@ pub async fn disconnect_control(
     adb: State<'_, crate::domain::adb::AdbState>,
     device: String,
     custom_path: Option<String>,
-) -> Result<(), String> {
+) -> AppResult<()> {
     // PR-11a: `custom_path` is now definitively unused — the
     // registry-managed bridge owns the adb path. Kept in the IPC
     // signature (frozen surface) so the frontend contract doesn't
@@ -315,8 +344,13 @@ pub(crate) async fn ensure_control_alive_with_app(
 pub async fn ensure_control_socket(
     app: tauri::AppHandle,
     device: String,
-) -> Result<(), String> {
-    ensure_control_alive_with_app(&app, &device).await
+) -> AppResult<()> {
+    // `ensure_control_alive_with_app` remains on the String surface
+    // because Rhai bindings also call it via `run_control_op` (see
+    // `commands/script.rs`). Convert at the seam here.
+    ensure_control_alive_with_app(&app, &device)
+        .await
+        .map_err(classify_mirror_error)
 }
 
 #[derive(serde::Deserialize, Clone, Default)]
@@ -378,8 +412,29 @@ pub enum GroupInputEvent {
 /// Video frames are pushed to the frontend over the caller-provided
 /// `on_frame` Channel as `FramePayload` values — binary IPC, no base64 or
 /// JSON serialization on the hot path (Phase 2 §2.1 in the perf plan).
+///
+/// # Error variants
+///
+/// PR-18 note: this command's ~13 internal `return Err(format!(...))`
+/// sites are wrapped by `start_mirror_stream_inner` (below) and then
+/// classified into `AppError::{Timeout, AdbCli, SpawnFailed, ScrcpyProtocol, Other}`
+/// via `classify_mirror_error`. A future refactor should push the
+/// classification down into `start_server_and_connect` so each error
+/// site chooses its own variant directly.
 #[tauri::command]
 pub async fn start_mirror_stream(
+    app: tauri::AppHandle,
+    registry: State<'_, DeviceRegistry>,
+    device: String,
+    config: DeviceStreamConfig,
+    on_frame: tauri::ipc::Channel<FramePayload>,
+) -> AppResult<(u32, u32)> {
+    start_mirror_stream_inner(app, registry, device, config, on_frame)
+        .await
+        .map_err(classify_mirror_error)
+}
+
+async fn start_mirror_stream_inner(
     app: tauri::AppHandle,
     registry: State<'_, DeviceRegistry>,
     device: String,
@@ -797,7 +852,7 @@ pub async fn stop_mirror_stream(
     registry: State<'_, DeviceRegistry>,
     adb: State<'_, crate::domain::adb::AdbState>,
     device: String,
-) -> Result<(), String> {
+) -> AppResult<()> {
     if let Some(entry) = registry.take_stream(&device) {
         entry.token.cancel();
     }
@@ -824,7 +879,7 @@ pub async fn stop_device_stream(
     // `open_device_window`, which has no `State` context).
     _registry: State<'_, DeviceRegistry>,
     device: String,
-) -> Result<(), String> {
+) -> AppResult<()> {
     cleanup_device_stream(&app, &device).await;
     Ok(())
 }
@@ -835,7 +890,7 @@ pub async fn broadcast_input(
     registry: State<'_, DeviceRegistry>,
     devices: Vec<String>,
     event: GroupInputEvent,
-) -> Result<(), String> {
+) -> AppResult<()> {
     // Snapshot (tx, w, h) for each device that has an active control
     // socket. Missing devices are logged. Each `with_control` call is a
     // short critical section — atomicity across devices is NOT
@@ -944,7 +999,7 @@ pub fn get_stream_size(
 pub fn reset_device_video(
     registry: State<'_, DeviceRegistry>,
     device: String,
-) -> Result<(), String> {
+) -> AppResult<()> {
     registry.with_control(&device, |s| {
         let _ = s.tx.send(ScrcpyControlMsg::ResetVideo);
     });
@@ -959,7 +1014,7 @@ pub async fn open_device_window(
     app: tauri::AppHandle,
     master: String,
     targets: Vec<String>,
-) -> Result<(), String> {
+) -> AppResult<()> {
     let label = format!("device-{}", master.replace([':', '.'], "-"));
     let targets_param = targets.join(",");
     let url = format!("/device-window?master={}&targets={}", master, targets_param);
@@ -975,13 +1030,16 @@ pub async fn open_device_window(
         return Ok(());
     }
 
+    // `?` uses `From<tauri::Error> for AppError` → currently
+    // `AppError::Other` (transitional). A future PR should promote
+    // window-init errors to a dedicated variant if this becomes
+    // a common source of user-visible failures.
     let window = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
         .title(format!("Control — {}", master))
         .inner_size(540.0, 960.0)
         .min_inner_size(270.0, 480.0)
         .resizable(true)
-        .build()
-        .map_err(|e| e.to_string())?;
+        .build()?;
 
     // Clean up ALL target streams when the standalone window is closed —
     // the webview JS environment is torn down before React can run its

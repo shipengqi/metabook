@@ -4,9 +4,11 @@ use serde_json::json;
 use flate2::read::GzDecoder;
 use tar::Archive;
 use super::{get_binary_path, create_command};
+use super::wire::{DriverEntry, RenderDriversOk, ScrcpyOptionsOk, UpdateCheckOk};
 use crate::domain::scrcpy_installer::{
     compare_versions, fetch_latest_tag, platform_tags,
 };
+use crate::error::{AppError, AppResult};
 
 fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<()> {
     let src_ref = src.as_ref();
@@ -59,23 +61,30 @@ fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result
     Ok(())
 }
 #[tauri::command]
-pub async fn list_scrcpy_options(device: String, arg: String, custom_path: Option<String>) -> serde_json::Value {
+pub async fn list_scrcpy_options(
+    device: String,
+    arg: String,
+    custom_path: Option<String>,
+) -> AppResult<ScrcpyOptionsOk> {
     let exe_path = get_binary_path("scrcpy", custom_path);
-    
+
     let mut command = create_command(&exe_path);
     command.arg("-s").arg(&device).arg(&arg);
-    
-    let output = command.output().await;
 
-    match output {
-        Ok(o) => {
-             let out_text = String::from_utf8_lossy(&o.stdout);
-             let err_text = String::from_utf8_lossy(&o.stderr); // scrcpy often prints lists to stderr
-             let combined = format!("{}{}", out_text, err_text);
-             json!({ "success": o.status.success(), "output": combined })
-        },
-        Err(e) => json!({ "success": false, "message": e.to_string() })
-    }
+    // Spawn failure (missing scrcpy binary, permission denied) is
+    // now an IPC-layer error rather than an inlined success:false.
+    let o = command
+        .output()
+        .await
+        .map_err(|e| AppError::SpawnFailed(e.to_string()))?;
+
+    let out_text = String::from_utf8_lossy(&o.stdout);
+    let err_text = String::from_utf8_lossy(&o.stderr); // scrcpy often prints lists to stderr
+    let combined = format!("{}{}", out_text, err_text);
+    Ok(ScrcpyOptionsOk {
+        success: o.status.success(),
+        output: combined,
+    })
 }
 
 fn detect_host_os() -> &'static str {
@@ -143,70 +152,66 @@ fn detect_render_drivers_from_help(help_output: &str) -> Vec<String> {
 }
 
 #[tauri::command]
-pub async fn get_render_drivers(custom_path: Option<String>) -> serde_json::Value {
+pub async fn get_render_drivers(custom_path: Option<String>) -> AppResult<RenderDriversOk> {
     let exe_path = get_binary_path("scrcpy", custom_path);
-    let host_os = detect_host_os();
+    let host_os = detect_host_os().to_string();
 
-    let output = create_command(&exe_path).arg("--help").output().await;
+    // Spawn failure is an IPC error post-PR-18. Note the pre-PR-18
+    // behaviour rendered `success:false` inline with an empty
+    // driver list; that carrier collapsed into `Err(SpawnFailed(...))`
+    // and the frontend's catch synthesises the empty-list fallback.
+    let o = create_command(&exe_path)
+        .arg("--help")
+        .output()
+        .await
+        .map_err(|e| AppError::SpawnFailed(e.to_string()))?;
 
-    match output {
-        Ok(o) => {
-            let out_text = String::from_utf8_lossy(&o.stdout);
-            let err_text = String::from_utf8_lossy(&o.stderr);
-            let combined = format!("{}{}", out_text, err_text);
-            let lower = combined.to_lowercase();
+    let out_text = String::from_utf8_lossy(&o.stdout);
+    let err_text = String::from_utf8_lossy(&o.stderr);
+    let combined = format!("{}{}", out_text, err_text);
+    let lower = combined.to_lowercase();
 
-            let supports_render_driver = lower.contains("--render-driver");
-            if !supports_render_driver {
-                return json!({
-                    "success": true,
-                    "hostOs": host_os,
-                    "supportsRenderDriver": false,
-                    "detectedDrivers": [],
-                    "supportedDrivers": [],
-                    "diagnostics": "scrcpy does not advertise --render-driver in --help output"
-                });
-            }
-
-            let detected_drivers = detect_render_drivers_from_help(&combined);
-            let supported_drivers: Vec<serde_json::Value> = detected_drivers
-                .iter()
-                .filter(|driver| is_driver_allowed_on_os(driver, host_os))
-                .map(|driver| {
-                    json!({
-                        "id": driver,
-                        "label": render_driver_label(driver)
-                    })
-                })
-                .collect();
-
-            json!({
-                "success": o.status.success(),
-                "hostOs": host_os,
-                "supportsRenderDriver": true,
-                "detectedDrivers": detected_drivers,
-                "supportedDrivers": supported_drivers,
-                "diagnostics": "render drivers parsed from scrcpy --help"
-            })
-        }
-        Err(e) => json!({
-            "success": false,
-            "hostOs": host_os,
-            "supportsRenderDriver": false,
-            "detectedDrivers": [],
-            "supportedDrivers": [],
-            "message": e.to_string()
-        }),
+    let supports_render_driver = lower.contains("--render-driver");
+    if !supports_render_driver {
+        return Ok(RenderDriversOk {
+            host_os,
+            supports_render_driver: false,
+            detected_drivers: vec![],
+            supported_drivers: vec![],
+            diagnostics: "scrcpy does not advertise --render-driver in --help output"
+                .to_string(),
+        });
     }
+
+    let detected_drivers = detect_render_drivers_from_help(&combined);
+    let supported_drivers: Vec<DriverEntry> = detected_drivers
+        .iter()
+        .filter(|driver| is_driver_allowed_on_os(driver, &host_os))
+        .map(|driver| DriverEntry {
+            id: driver.clone(),
+            label: render_driver_label(driver).to_string(),
+        })
+        .collect();
+
+    Ok(RenderDriversOk {
+        host_os,
+        supports_render_driver: true,
+        detected_drivers,
+        supported_drivers,
+        diagnostics: "render drivers parsed from scrcpy --help".to_string(),
+    })
 }
 
 
 #[tauri::command]
-pub async fn download_scrcpy(window: Window) -> Result<(), String> {
+pub async fn download_scrcpy(window: Window) -> AppResult<()> {
     use std::io::Write;
 
-    // Platform-specific archive naming.
-    let tags = platform_tags()?;
+    // Platform-specific archive naming. `platform_tags()` still
+    // returns `Result<_, String>` at the domain layer; route into
+    // `AppError::InvalidConfig` because the failure mode is
+    // "unrecognised OS/arch".
+    let tags = platform_tags().map_err(AppError::InvalidConfig)?;
     let os_tag = tags.os_tag;
     let arch_tag = tags.arch_tag;
     let extension = tags.extension;
@@ -214,16 +219,14 @@ pub async fn download_scrcpy(window: Window) -> Result<(), String> {
     window.emit("scrcpy-log", format!("[SYSTEM] Detecting platform: {} ({})", os_tag, arch_tag)).unwrap();
     window.emit("scrcpy-status", json!({ "type": "downloading", "success": true, "message": format!("Fetching latest {} release...", arch_tag) })).unwrap();
 
-    let client = reqwest::Client::builder().user_agent("metabook-Downloader").build().map_err(|e| e.to_string())?;
+    // `?` uses `From<reqwest::Error> for AppError` (→ Network).
+    let client = reqwest::Client::builder()
+        .user_agent("metabook-Downloader")
+        .build()?;
 
-    // Ask GitHub which release is latest. `fetch_latest_tag` handles
-    // the API + redirect-fallback dance in one place — see
-    // `domain::scrcpy_installer`.
-    let tag_version = fetch_latest_tag()
-        .await
-        .map_err(|e| format!("Could not find {} binary. ({})", arch_tag, e))?;
-    // `fetch_latest_tag` strips the leading `v`; GitHub download URLs
-    // keep it, so put it back for the URL segment.
+    let tag_version = fetch_latest_tag().await.map_err(|e| {
+        AppError::Network(format!("Could not find {} binary. ({})", arch_tag, e))
+    })?;
     let tag = format!("v{}", tag_version);
     let filename = format!("scrcpy-{}-{}{}", arch_tag, tag, extension);
     let download_url = format!(
@@ -233,64 +236,74 @@ pub async fn download_scrcpy(window: Window) -> Result<(), String> {
 
     window.emit("scrcpy-log", format!("[SYSTEM] Resolved latest tag: {}", tag)).unwrap();
     window.emit("scrcpy-log", format!("[SYSTEM] Found asset: {}", filename)).unwrap();
-    
+
     let current_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| std::env::current_dir().unwrap());
-        
+
     let temp_archive_path = current_dir.join(format!("scrcpy_temp{}", extension));
     let extract_path = current_dir.join("scrcpy-bin");
-    
+
     {
-        let mut file = std::fs::File::create(&temp_archive_path).map_err(|e| format!("Failed to create archive file: {}", e))?;
-        let mut download_resp = client.get(&download_url).send().await.map_err(|e| format!("Failed to connect to download URL: {}", e))?;
+        // All three bubbles below use `?` — io::Error → AppError::Io,
+        // reqwest::Error → AppError::Network. The old "Failed to X:"
+        // context strings are gone; the frontend can now discriminate
+        // on `kind` and localise its own message.
+        let mut file = std::fs::File::create(&temp_archive_path)?;
+        let mut download_resp = client.get(&download_url).send().await?;
         let total_size = download_resp.content_length().unwrap_or(0);
-        
-        window.emit("scrcpy-log", format!("[SYSTEM] Downloading: {} MB", total_size / 1024 / 1024)).unwrap();
+
+        window
+            .emit(
+                "scrcpy-log",
+                format!("[SYSTEM] Downloading: {} MB", total_size / 1024 / 1024),
+            )
+            .unwrap();
 
         let mut downloaded: u64 = 0;
-        while let Some(chunk) = download_resp.chunk().await.map_err(|e| e.to_string())? {
-            file.write_all(&chunk).map_err(|e| format!("Failed to write chunk: {}", e))?;
+        while let Some(chunk) = download_resp.chunk().await? {
+            file.write_all(&chunk)?;
             downloaded += chunk.len() as u64;
             if let Some(percent) = (downloaded * 100).checked_div(total_size) {
                 let _ = window.emit("download-progress", json!({ "percent": percent }));
             }
         }
     }
-    
+
     window.emit("scrcpy-log", "[SYSTEM] Download finished. Starting extraction...").unwrap();
     window.emit("scrcpy-status", json!({ "type": "downloading", "success": true, "message": "Extracting binaries..." })).unwrap();
 
     if extract_path.exists() {
         let _ = std::fs::remove_dir_all(&extract_path);
     }
-    
+
     let temp_extract_dir = current_dir.join("temp_extract");
     if temp_extract_dir.exists() {
         let _ = std::fs::remove_dir_all(&temp_extract_dir);
     }
-    std::fs::create_dir_all(&temp_extract_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&temp_extract_dir)?;
 
     if extension == ".zip" {
         window.emit("scrcpy-log", "[SYSTEM] Decompressing ZIP archive...").unwrap();
-        let file = std::fs::File::open(&temp_archive_path).map_err(|e| format!("Failed to open zip: {}", e))?;
-        let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Failed to read zip archive: {}", e))?;
-        archive.extract(&temp_extract_dir).map_err(|e| format!("Failed to extract: {}", e))?;
+        // `?` → From<zip::result::ZipError> for AppError → AppError::Io.
+        let file = std::fs::File::open(&temp_archive_path)?;
+        let mut archive = zip::ZipArchive::new(file)?;
+        archive.extract(&temp_extract_dir)?;
     } else {
         window.emit("scrcpy-log", "[SYSTEM] Decompressing TAR.GZ archive...").unwrap();
-        let file = std::fs::File::open(&temp_archive_path).map_err(|e| format!("Failed to open tar.gz: {}", e))?;
+        let file = std::fs::File::open(&temp_archive_path)?;
         let tar = GzDecoder::new(file);
         let mut archive = Archive::new(tar);
-        archive.unpack(&temp_extract_dir).map_err(|e| format!("Failed to extract tar: {}", e))?;
+        archive.unpack(&temp_extract_dir)?;
     }
-    
+
     // Verify entries and move to scrcpy-bin
-    let mut entries = std::fs::read_dir(&temp_extract_dir).map_err(|e| e.to_string())?;
+    let mut entries = std::fs::read_dir(&temp_extract_dir)?;
     if let Some(entry) = entries.next() {
-        let entry = entry.map_err(|e| e.to_string())?;
+        let entry = entry?;
         let path = entry.path();
-        
+
         if path.is_dir() {
             // Usually scrcpy archives contain a single root folder
             let _ = std::fs::rename(&path, &extract_path).or_else(|_| {
@@ -303,7 +316,7 @@ pub async fn download_scrcpy(window: Window) -> Result<(), String> {
             });
         }
     }
-    
+
     // Cleanup
     if temp_extract_dir.exists() { let _ = std::fs::remove_dir_all(&temp_extract_dir); }
     if temp_archive_path.exists() { let _ = std::fs::remove_file(&temp_archive_path); }
@@ -313,29 +326,36 @@ pub async fn download_scrcpy(window: Window) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn get_videos_dir(app_handle: tauri::AppHandle) -> Result<String, String> {
+pub async fn get_videos_dir(app_handle: tauri::AppHandle) -> AppResult<String> {
     use tauri::Manager;
-    app_handle.path().video_dir()
-        .map(|p| p.to_string_lossy().to_string())
-        .map_err(|e| e.to_string())
+    // `From<tauri::Error> for AppError` routes into the deprecated
+    // `Other` slot; that's acceptable transitionally — a future PR
+    // can promote a proper `AppError::Path` variant if this becomes
+    // common.
+    let dir = app_handle.path().video_dir()?;
+    Ok(dir.to_string_lossy().to_string())
 }
 
 #[tauri::command]
-pub async fn save_report(app_handle: tauri::AppHandle, content: String, name: String) -> Result<String, String> {
+pub async fn save_report(
+    app_handle: tauri::AppHandle,
+    content: String,
+    name: String,
+) -> AppResult<String> {
     use std::fs;
     use tauri::Manager;
 
-    let downloads = app_handle.path().download_dir()
-        .map_err(|e| e.to_string())?;
-    
+    let downloads = app_handle.path().download_dir()?;
+
     let path = downloads.join(&name);
-    fs::write(&path, content).map_err(|e| e.to_string())?;
-    
+    // `?` uses `From<io::Error>` → AppError::Io.
+    fs::write(&path, content)?;
+
     Ok(path.to_string_lossy().to_string())
 }
 
 #[tauri::command]
-pub async fn get_scrcpy_bin_dir() -> Result<String, String> {
+pub async fn get_scrcpy_bin_dir() -> AppResult<String> {
     let current_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
@@ -376,25 +396,45 @@ pub fn get_local_scrcpy_version(custom_path: Option<String>) -> Option<String> {
 }
 
 #[tauri::command]
-pub async fn check_scrcpy_update(custom_path: Option<String>) -> serde_json::Value {
+pub async fn check_scrcpy_update(custom_path: Option<String>) -> AppResult<UpdateCheckOk> {
+    // Two "not really an error" branches survive as `Ok(UpdateCheckOk{ update_available: false, message: Some(...) })`:
+    //   - local scrcpy not installed
+    //   - the version-check API couldn't be reached
+    // These are informational to the UI (they populate the "check again later" banner),
+    // not IPC-layer failures. Genuine IPC-side errors are absent here — the command
+    // is `Ok` on every branch it can reach.
     let local_version = match get_local_scrcpy_version(custom_path.clone()) {
         Some(v) => v,
-        None => return json!({ "update_available": false, "local_version": null, "latest_version": null, "message": "Scrcpy not installed or not working" })
+        None => {
+            return Ok(UpdateCheckOk {
+                update_available: false,
+                local_version: None,
+                latest_version: None,
+                message: Some("Scrcpy not installed or not working".to_string()),
+            });
+        }
     };
 
     // Uses the same `fetch_latest_tag` probe as `download_scrcpy` —
     // see `domain::scrcpy_installer` for the API + redirect fallback.
     let latest_version = match fetch_latest_tag().await {
         Ok(v) => v,
-        Err(e) => return json!({ "update_available": false, "local_version": local_version, "latest_version": null, "message": format!("Could not fetch latest release: {}", e) })
+        Err(e) => {
+            return Ok(UpdateCheckOk {
+                update_available: false,
+                local_version: Some(local_version),
+                latest_version: None,
+                message: Some(format!("Could not fetch latest release: {}", e)),
+            });
+        }
     };
 
     let update_available = compare_versions(&local_version, &latest_version);
-
-    json!({
-        "update_available": update_available,
-        "local_version": local_version,
-        "latest_version": latest_version
+    Ok(UpdateCheckOk {
+        update_available,
+        local_version: Some(local_version),
+        latest_version: Some(latest_version),
+        message: None,
     })
 }
 

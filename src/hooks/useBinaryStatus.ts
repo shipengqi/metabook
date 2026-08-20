@@ -30,6 +30,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { useI18n } from '../i18n';
 import { useTauriClient } from '../services/TauriClientContext';
+import { appErrorMessage } from '../services/appError';
 
 export interface RenderDriverOption {
     id: string;
@@ -105,8 +106,15 @@ export function useBinaryStatus({ onDownloadComplete, appendLog }: UseBinaryStat
                 }
 
                 return res.found;
-            } catch (e: any) {
-                setScrcpyStatus({ found: false, message: t('logs.genericError', { error: String(e) }) });
+            } catch (e: unknown) {
+                // PR-18: `checkScrcpy` never rejects on the Rust side
+                // ("binary not found" is Ok+found:false). This catch
+                // remains as a defensive net for genuine IPC-layer
+                // failures (Tauri host down, etc.).
+                setScrcpyStatus({
+                    found: false,
+                    message: t('logs.genericError', { error: appErrorMessage(e) }),
+                });
                 return false;
             }
         },
@@ -117,9 +125,9 @@ export function useBinaryStatus({ onDownloadComplete, appendLog }: UseBinaryStat
         try {
             setIsDownloading(true);
             await tauri.downloadScrcpy();
-        } catch (e: any) {
+        } catch (e: unknown) {
             setIsDownloading(false);
-            appendLog?.(t('logs.downloadError', { error: String(e) }));
+            appendLog?.(t('logs.downloadError', { error: appErrorMessage(e) }));
         }
     }, [tauri, t, appendLog]);
 

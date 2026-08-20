@@ -1,9 +1,9 @@
 mod commands;
 mod scrcpy;
-// PR-7: typed error surface. Added but not yet consumed by legacy
-// commands — each command migrates individually while preserving the
-// existing wire envelopes. See src/error.rs.
-#[allow(dead_code)]
+// PR-7: typed error surface. PR-18 completed the full command-layer
+// migration — every `#[tauri::command]` now returns `AppResult<T>`
+// with `Err` serialising to `{kind, message}`. See src/error.rs and
+// docs/adr/ADR-005 (with PR-18 Amendment).
 pub mod error;
 // PR-8: pure-Rust domain layer for logic that doesn't need Tauri
 // state. `commands/` are the thin adapters on top.

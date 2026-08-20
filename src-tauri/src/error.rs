@@ -17,20 +17,17 @@
 //!
 //! # Contract with the IPC surface
 //!
-//! **This PR does not migrate any command.** The types below are
-//! introduced additively:
-//!
-//! - Callers that don't care about types keep returning `Value` or
-//!   `Result<T, String>`.
-//! - New code (and gradual migrations that follow this PR) return
-//!   `AppResult<T>`; the `Serialize` impl below decides the wire
-//!   shape.
-//!
-//! When a subsequent PR converts a legacy `Result<Value, String>`
-//! command to `AppResult<T>`, it MUST verify that the JSON diff
-//! against `docs/ipc-surface.md` remains empty. The Rust test
-//! `tests/command_surface.rs` (Phase 0) checks command *names*; a
-//! future test can extend to error-shape snapshots.
+//! **Since PR-18, every `#[tauri::command]` returns `AppResult<T>`**
+//! with `T` a domain type (struct in `commands/wire.rs` or a
+//! primitive). Tauri serialises `Err(AppError::X)` as
+//! `{ kind, message }` — the frontend `services/appError.ts`
+//! discriminates on `.kind`. The old "resolve-with-flag" envelopes
+//! (`{success, message}` / `{error, ...}`) no longer wrap IPC-layer
+//! errors; success-flag fields survive only where they encode
+//! *business* success/failure of a completed command (e.g.
+//! `AdbConnectOk.success` for "adb said cannot connect" as distinct
+//! from "adb crashed"). See docs/ipc-surface.md for the current
+//! authoritative shape catalogue.
 //!
 //! # Wire format
 //!
@@ -50,6 +47,7 @@ use std::io;
 
 use serde::Serialize;
 use thiserror::Error;
+use tokio::sync::broadcast;
 
 /// The unified error type for the Metabook backend.
 ///
@@ -77,6 +75,20 @@ pub enum AppError {
     /// A control socket / stream started but did not become ready in time.
     #[error("Scrcpy server timed out on port {0}")]
     ScrcpyStartTimeout(u16),
+
+    /// A generic wall-clock timeout (adb-connect 5s, control-socket
+    /// connect, session-header read, …). Distinct from
+    /// `ScrcpyStartTimeout` which is scrcpy-server-specific and
+    /// carries a port number.
+    #[error("timed out: {0}")]
+    Timeout(String),
+
+    /// Failed to spawn an external process (before it produced any
+    /// exit status). Contrast with `AdbCli`, which carries stderr
+    /// from a non-zero exit — this variant means the process never
+    /// started (missing binary on PATH, permission denied, etc.).
+    #[error("spawn failed: {0}")]
+    SpawnFailed(String),
 
     /// The ADB CLI returned a non-zero exit status. Carries the
     /// captured stderr for the frontend to display.
@@ -110,6 +122,14 @@ pub enum AppError {
     /// Catch-all for legacy call sites we haven't given a better
     /// variant yet. Prefer adding a specific variant when this
     /// starts appearing in more than one place.
+    ///
+    /// Since PR-18 all commands migrated to `AppResult<T>` and this
+    /// variant is now a deprecated escape hatch — its presence in a
+    /// diff is a signal that a proper variant should be added.
+    #[deprecated(
+        since = "PR-18",
+        note = "add a specific variant instead — Other should not appear in new code"
+    )]
     #[error("{0}")]
     Other(String),
 }
@@ -117,23 +137,28 @@ pub enum AppError {
 /// Convenience type alias for `Result<T, AppError>`.
 pub type AppResult<T> = Result<T, AppError>;
 
-// ── Interop with legacy `Result<T, String>` ─────────────────────────
+// ── `?`-friendly conversions ────────────────────────────────────────
 //
-// Every legacy command uses `.map_err(|e| e.to_string())`. Once a
-// command is converted to `AppResult<T>`, the migration is one line:
+// After PR-18, `commands/*.rs` should not contain
+// `.map_err(|e| e.to_string())` at all — the `From` impls below let
+// `?` bubble every common external-crate error into a specific
+// `AppError` variant:
 //
-//     let s = do_thing()?;              // AppResult<T>
-//     let s = do_thing().map_err(...)?; // Result<T, String> legacy
-//
-// The `From<String>` and `From<&str>` impls below let a caller keep
-// stringly-typed error bubbling during the transition:
-//
-//     let path = std::fs::read_to_string(p)?;   // io::Error → AppError::Io
-//     let raw  = raw.parse::<u32>().map_err(|_| AppError::InvalidConfig("port".into()))?;
+//     let path = std::fs::read_to_string(p)?;     // io::Error → AppError::Io
+//     let resp = reqwest::get(url).await?;        // reqwest    → AppError::Network
+//     let cfg  = serde_json::from_str::<Cfg>(s)?; // serde_json → AppError::InvalidConfig
+//     tx.send(msg)?;                              // broadcast  → AppError::DeviceNotConnected
+//     let win = builder.build()?;                 // tauri      → AppError::Other (transitional)
+//     tokio::time::timeout(dur, fut).await??;     // Elapsed    → AppError::Timeout
 //
 // A blanket `From<E: Display>` was intentionally NOT added — it would
 // swallow real types into `Other(...)` and undo the discriminability
 // this whole module exists to provide.
+//
+// The `From<String>` / `From<&str>` impls land in the deprecated
+// `Other` variant so that legacy sites can still bubble raw strings
+// during the transition; new code should build a specific variant
+// directly.
 
 impl From<io::Error> for AppError {
     fn from(err: io::Error) -> Self {
@@ -153,19 +178,66 @@ impl From<serde_json::Error> for AppError {
     }
 }
 
+// The `From<String>` / `From<&str>` impls below intentionally land in
+// the deprecated `Other` variant — they exist so legacy `?` sites and
+// `format!("…: {}", e)` bubbles can keep compiling during a
+// transition. New code should not lean on them; add a specific
+// `AppError::X` variant instead.
+#[allow(deprecated)]
 impl From<String> for AppError {
     fn from(msg: String) -> Self {
         AppError::Other(msg)
     }
 }
 
+#[allow(deprecated)]
 impl From<&str> for AppError {
     fn from(msg: &str) -> Self {
         AppError::Other(msg.to_string())
     }
 }
 
+// zip failures during scrcpy binary extraction. Treated as IO
+// because they're always disk-shaped ("bad archive", "extract
+// failed") from the caller's perspective.
+impl From<zip::result::ZipError> for AppError {
+    fn from(err: zip::result::ZipError) -> Self {
+        AppError::Io(err.to_string())
+    }
+}
+
+// Broadcast channel send failures on the scrcpy control socket
+// (commands/input.rs). A send-error means every receiver has been
+// dropped — i.e. no live control-socket task for this device.
+impl<T> From<broadcast::error::SendError<T>> for AppError {
+    fn from(_: broadcast::error::SendError<T>) -> Self {
+        AppError::DeviceNotConnected("control socket closed".to_string())
+    }
+}
+
+// Tauri-side plumbing errors (`WebviewWindowBuilder::build`,
+// `Manager::path`, etc.). These are typically host-environment
+// failures rather than any of our domain classes, so they land in
+// the deprecated `Other` slot for now. If a specific class emerges
+// (e.g. window-init) it should get its own variant.
+#[allow(deprecated)]
+impl From<tauri::Error> for AppError {
+    fn from(err: tauri::Error) -> Self {
+        AppError::Other(err.to_string())
+    }
+}
+
+// tokio timeout elapsed → generic `Timeout`. Call sites that need
+// a port-tagged timeout should construct `ScrcpyStartTimeout(port)`
+// explicitly instead of relying on this impl.
+impl From<tokio::time::error::Elapsed> for AppError {
+    fn from(_: tokio::time::error::Elapsed) -> Self {
+        AppError::Timeout("operation timed out".to_string())
+    }
+}
+
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 
@@ -188,6 +260,8 @@ mod tests {
             (AppError::DeviceNotConnected("x".into()), "deviceNotConnected"),
             (AppError::BinaryNotFound("adb".into()), "binaryNotFound"),
             (AppError::ScrcpyStartTimeout(27183), "scrcpyStartTimeout"),
+            (AppError::Timeout("adb connect".into()), "timeout"),
+            (AppError::SpawnFailed("scrcpy".into()), "spawnFailed"),
             (AppError::AdbCli("no devices".into()), "adbCli"),
             (AppError::ScrcpyProtocol("bad packet".into()), "scrcpyProtocol"),
             (AppError::Script("panic".into()), "script"),
@@ -213,6 +287,62 @@ mod tests {
         let value = serde_json::to_value(&err).unwrap();
         assert_eq!(value.get("kind").and_then(|v| v.as_str()), Some("scrcpyStartTimeout"));
         assert_eq!(value.get("message").and_then(|v| v.as_u64()), Some(1234));
+    }
+
+    #[test]
+    fn timeout_variant_serialises_message_as_string() {
+        let err = AppError::Timeout("adb connect".into());
+        let value = serde_json::to_value(&err).unwrap();
+        assert_eq!(value.get("kind").and_then(|v| v.as_str()), Some("timeout"));
+        assert_eq!(
+            value.get("message").and_then(|v| v.as_str()),
+            Some("adb connect")
+        );
+    }
+
+    #[test]
+    fn spawn_failed_variant_serialises() {
+        let err = AppError::SpawnFailed("scrcpy binary missing".into());
+        let value = serde_json::to_value(&err).unwrap();
+        assert_eq!(value.get("kind").and_then(|v| v.as_str()), Some("spawnFailed"));
+        assert_eq!(
+            value.get("message").and_then(|v| v.as_str()),
+            Some("scrcpy binary missing")
+        );
+    }
+
+    #[test]
+    fn elapsed_conversion_lands_in_timeout() {
+        // Cannot directly construct `tokio::time::error::Elapsed`
+        // (private ctor). Exercise the impl indirectly via a live
+        // 1ms tokio timeout instead.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let outcome: AppResult<()> = rt.block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_millis(1),
+                std::future::pending::<()>(),
+            )
+            .await?;
+            Ok(())
+        });
+        match outcome {
+            Err(AppError::Timeout(_)) => {}
+            other => panic!("expected Timeout, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn broadcast_send_error_lands_in_device_not_connected() {
+        let (tx, rx) = tokio::sync::broadcast::channel::<u32>(4);
+        drop(rx); // no receivers → send fails
+        let err: AppError = tx.send(1).unwrap_err().into();
+        match err {
+            AppError::DeviceNotConnected(_) => {}
+            other => panic!("expected DeviceNotConnected, got {other:?}"),
+        }
     }
 
     #[test]

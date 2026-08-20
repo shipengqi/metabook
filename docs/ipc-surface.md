@@ -3,15 +3,25 @@
 > **Contract**. Every entry below is registered in
 > [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) via
 > `tauri::generate_handler![...]` and is invoked from TypeScript via
-> `invoke("<name>", { ... })`. This file is authoritative — the runtime test
-> at `src-tauri/tests/command_surface.rs` cross-checks the handler table
-> against the names catalogued here.
+> `invoke("<name>", { ... })`. This file is authoritative — the runtime tests
+> at `src-tauri/tests/command_surface.rs` cross-check the handler table,
+> return-type shapes, and error-erasure rules against what's catalogued here.
 >
-> **Frozen surface**. Every refactor commit must leave this file's diff
-> empty. Adding or removing a command, changing a parameter name, or
-> changing a return type is a **breaking change** and requires a coordinated
-> frontend update. Reorganising module locations while keeping the same
-> public command names is a refactor and is fine.
+> **PR-18 fully migrated this surface to `AppResult<T>`.** Every command's
+> Rust signature returns `AppResult<T>` where `T` is a struct in
+> `src-tauri/src/commands/wire.rs` (or a primitive / tuple / unit for Style-N
+> commands). Rejection carries an `AppError { kind, message }` on the wire —
+> see [ADR-005](adr/ADR-005-app-error-with-ipc-freeze.md) with the PR-18
+> Amendment. The frontend catches errors via `services/appError.ts`.
+>
+> **What "frozen" means now**. Adding or removing a command, changing a
+> parameter name, or changing the *Ok payload* shape of any command below is
+> a breaking change and requires a coordinated frontend update. Adding a new
+> `AppError` variant is additive on the wire (`{kind, message}` shape is
+> preserved) but should still land in the same PR as the frontend
+> `AppErrorKind` union entry — the tests
+> `error_wire.rs::kind_values_are_stable_camel_case` on the Rust side and
+> `appError.test.ts` on the TS side pin the vocabulary.
 
 Total commands registered: **44** (42 under `commands::*`, 2 inline in
 `lib.rs`).
@@ -27,270 +37,316 @@ optional user-selected scrcpy install folder. Parameter names use
 ### `get_app_version`
 - **Module**: `src-tauri/src/lib.rs` (inline)
 - **Params**: `(app: AppHandle)` — Tauri-injected, no JS args.
-- **Returns**: `String` — e.g. `"5.6.2"`.
+- **Returns**: `String` — e.g. `"5.6.2"`. Style-N (infallible).
 
 ### `close_splashscreen`
 - **Module**: `src-tauri/src/lib.rs` (inline)
 - **Params**: `(app: AppHandle)` — no JS args.
-- **Returns**: `void`. Idempotent; safe to retry.
+- **Returns**: `void`. Idempotent; safe to retry. Style-N.
 
 ### `check_runtime`
 - **Module**: `src-tauri/src/commands/script.rs`
 - **Params**: none.
-- **Returns**: `Result<String, String>` — currently `Ok("Rhai built-in")`.
+- **Returns**: `AppResult<String>` — currently `Ok("Rhai built-in")`.
 
 ### `greet`
 - **Module**: `src-tauri/src/commands/mod.rs`
 - **Params**: `(name: string)`
-- **Returns**: `String` — `"Hello, {name}! You've been greeted from Rust!"`.
+- **Returns**: `String` — `"Hello, {name}! You've been greeted from Rust!"`. Style-N.
 - **Status**: legacy Tauri scaffolding — retained for IPC-surface stability.
-  Not called by the current frontend. Safe to remove in a future breaking-change
-  release; do NOT remove during pure-refactor PRs.
 
 ---
 
 ## ADB / device management
 
+Ok payload structs live in `src-tauri/src/commands/wire.rs`.
+
 ### `check_scrcpy`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `custom_path?: string`
-- **Returns**: `serde_json::Value` — `{ found: bool, message: string }`.
+- **Params**: `customPath?: string`
+- **Returns**: `AppResult<BinaryStatus>` — `{ found: bool, message: string }`.
+- **Notes**: `found: false` is Ok, not Err — it means scrcpy isn't installed
+  or `--version` exited non-zero. IPC-layer failures never occur here.
 
 ### `get_devices`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `custom_path?: string`
-- **Returns**: `serde_json::Value` — `{ devices: string[], offline_devices: string[] }` or `{ error: string }`.
+- **Params**: `customPath?: string`
+- **Returns**: `AppResult<DevicesOk>` — `{ devices: string[], offline_devices: string[] }`.
+  Note the `offline_devices` key stays **snake_case** on the wire for
+  historical frontend compatibility.
+- **Err**: `AppError::SpawnFailed` (adb missing), `AppError::AdbCli` (non-zero exit).
 
 ### `get_mdns_devices`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `custom_path?: string`
-- **Returns**: `serde_json::Value` — mdns service list (deduped).
+- **Params**: `customPath?: string`
+- **Returns**: `AppResult<MdnsOk>` — `{ services: MdnsService[] }` where
+  `MdnsService = { name: string, service: string, address: string }`.
+- **Err**: `AppError::SpawnFailed`, `AppError::AdbCli`.
 
 ### `adb_connect`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(window: Window, ip: string, custom_path?: string)`
-- **Returns**: `Result<serde_json::Value, string>` — `{ success: bool, message: string }`.
-- Emits: `scrcpy-log`.
-- 5s timeout on the underlying `adb connect`.
+- **Params**: `(window: Window, ip: string, customPath?: string)`
+- **Returns**: `AppResult<AdbOk>` — `{ success: bool, message: string }`.
+- **Ok semantics**: `success: true` = device connected; `success: false` = adb
+  ran but the device refused (`res.message` contains the adb stderr string
+  used by `useDeviceRegistry`'s retry heuristic).
+- **Err**: `AppError::Timeout` (5s adb-connect timeout — triggers retry),
+  `AppError::SpawnFailed`.
+- **Emits**: `scrcpy-log`.
 
 ### `adb_disconnect`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(ip: string, custom_path?: string)`
-- **Returns**: `Result<serde_json::Value, string>` — `{ success: bool, message: string }`.
+- **Params**: `(ip: string, customPath?: string)`
+- **Returns**: `AppResult<AdbOk>`.
+- **Err**: `AppError::SpawnFailed`.
 
 ### `adb_pair`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(window: Window, ip: string, code: string, custom_path?: string)`
-- **Returns**: `Result<serde_json::Value, string>` — `{ success: bool, message: string }`.
+- **Params**: `(window: Window, ip: string, code: string, customPath?: string)`
+- **Returns**: `AppResult<AdbOk>` — `success: true` iff adb reported "Successfully paired".
+- **Err**: `AppError::SpawnFailed`.
+- **Emits**: `scrcpy-log`.
 
 ### `adb_shell`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(device: string, command: string, custom_path?: string)`
-- **Returns**: `serde_json::Value` — `{ success: bool, output?: string, error?: string }`.
+- **Params**: `(device: string, command: string, customPath?: string)`
+- **Returns**: `AppResult<AdbShellOk>` — `{ success: bool, output: string }`.
+- **Err**: `AppError::SpawnFailed`.
 
 ### `push_file`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(device: string, file_path: string, custom_path?: string)`
-- **Returns**: `serde_json::Value` — `{ success: bool, message: string }`.
-- Destination is `/sdcard/Download/`.
+- **Params**: `(device: string, filePath: string, customPath?: string)`
+- **Returns**: `AppResult<AdbOk>` — `{ success: bool, message: string }`.
+  `success: true` uses `message: "File pushed to Downloads"`; failures carry
+  adb stderr in `message`.
+- **Destination**: `/sdcard/Download/`.
 
 ### `install_apk`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(device: string, file_path: string, custom_path?: string)`
-- **Returns**: `serde_json::Value` — `{ success: bool, message: string }`.
+- **Params**: `(device: string, filePath: string, customPath?: string)`
+- **Returns**: `AppResult<AdbOk>` — `success: true` uses `message: "Installed"`.
 
 ### `kill_adb`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(window: Window, custom_path?: string)`
-- **Returns**: `Result<serde_json::Value, string>`.
-- Runs `adb kill-server` plus OS-specific taskkill/pkill fallback.
+- **Params**: `(window: Window, customPath?: string)`
+- **Returns**: `AppResult<AdbOk>` — `success: true` uses `message: "ADB Stack Terminated"`.
+- **Err**: `AppError::SpawnFailed` (adb kill-server failed to spawn).
+- **Notes**: Runs `adb kill-server` then a taskkill/pkill fallback (OS-specific).
 
 ### `run_terminal_command`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(device?: string, cmd: string, custom_path?: string)`
-- **Returns**: `serde_json::Value` — `{ output?: string, error?: string }`.
-- Free-form adb/scrcpy invocation with a POSIX-ish argv splitter and
-  automatic `-s <serial>` injection when `device` is provided.
+- **Params**: `(device?: string, cmd: string, customPath?: string)`
+- **Returns**: `AppResult<TerminalOk>` — `{ success: bool, binary: string, stdout: string, stderr: string }`.
+- **Err**: `AppError::InvalidConfig` (empty command), `AppError::SpawnFailed`.
 
 ### `validate_api_key`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(api_key: string, url: string)`
-- **Returns**: `serde_json::Value` — `{ valid: bool, message?: string }`.
-- HTTP GET with the `X-API-Key` header.
+- **Params**: `(apiKey: string, url: string)`
+- **Returns**: `AppResult<ApiKeyOk>` — `{ valid: bool, status: u16, message: string }`.
+  `valid: true` iff HTTP 2xx.
+- **Err**: `AppError::Network` (reqwest build or send failure).
 
 ### `screencap_device`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(device: string, custom_path?: string)`
-- **Returns**: `Result<Uint8Array, string>` — raw PNG bytes from `adb exec-out screencap -p`.
+- **Params**: `(device: string, customPath?: string)`
+- **Returns**: `AppResult<Uint8Array>` — raw PNG bytes.
+- **Err**: `AppError::AdbCli`.
 
 ### `batch_push_file`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(devices: string[], file_path: string, custom_path?: string)`
-- **Returns**: `Result<BatchResult[], string>`.
+- **Params**: `(devices: string[], filePath: string, customPath?: string)`
+- **Returns**: `AppResult<BatchResult[]>` — per-device `{ device, success, error? }`.
+- **Notes**: Per-device failures are Ok (surface in `error` field);
+  the outer Result is always Ok in the current implementation.
 
 ### `batch_install_apk`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(devices: string[], file_path: string, custom_path?: string)`
-- **Returns**: `Result<BatchResult[], string>`.
+- **Params**: `(devices: string[], filePath: string, customPath?: string)`
+- **Returns**: `AppResult<BatchResult[]>`.
 
 ### `batch_adb_command`
-- **Module**: `src-tauri/src/commands/adb.rs`
-- **Params**: `(devices: string[], cmd: string, custom_path?: string)`
-- **Returns**: `Result<BatchResult[], string>`.
+- **Params**: `(devices: string[], cmd: string, customPath?: string)`
+- **Returns**: `AppResult<BatchResult[]>`.
 
 ---
 
 ## scrcpy setup / update
 
 ### `list_scrcpy_options`
-- **Module**: `src-tauri/src/commands/setup.rs`
-- **Params**: `(device: string, arg: string, custom_path?: string)`
-- **Returns**: `serde_json::Value` — `{ output?: string, error?: string }`.
-- E.g. `arg = "--list-encoders"`, `--list-cameras`.
+- **Params**: `(device: string, arg: string, customPath?: string)`
+- **Returns**: `AppResult<ScrcpyOptionsOk>` — `{ success: bool, output: string }`.
+- **Err**: `AppError::SpawnFailed`.
 
 ### `get_render_drivers`
-- **Module**: `src-tauri/src/commands/setup.rs`
-- **Params**: `custom_path?: string`
-- **Returns**: `serde_json::Value` — `{ hostOs, supportsRenderDriver, supportedDrivers }`.
+- **Params**: `customPath?: string`
+- **Returns**: `AppResult<RenderDriversOk>` — camelCase over the wire:
+  `{ hostOs, supportsRenderDriver, detectedDrivers[], supportedDrivers[{id,label}], diagnostics }`.
+- **Err**: `AppError::SpawnFailed`.
 
 ### `download_scrcpy`
-- **Module**: `src-tauri/src/commands/setup.rs`
 - **Params**: `(window: Window)`
-- **Returns**: `Result<(), string>`.
-- Emits: `scrcpy-status` events with `type: "downloading" | "download-progress" | "download-complete"`.
+- **Returns**: `AppResult<()>`.
+- **Err**: `AppError::InvalidConfig` (unknown OS/arch), `AppError::Network`,
+  `AppError::Io` (from zip / tar / fs).
+- **Emits**: `scrcpy-status` events with `type: "downloading" | "download-progress" | "download-complete"`.
 
 ### `get_videos_dir`
-- **Module**: `src-tauri/src/commands/setup.rs`
 - **Params**: `(app_handle: AppHandle)`
-- **Returns**: `Result<string, string>` — resolved Tauri Videos directory.
+- **Returns**: `AppResult<String>` — resolved Tauri Videos directory.
 
 ### `save_report`
-- **Module**: `src-tauri/src/commands/setup.rs`
 - **Params**: `(app_handle: AppHandle, content: string, name: string)`
-- **Returns**: `Result<string, string>` — final path written under Downloads/.
+- **Returns**: `AppResult<String>` — final path written under Downloads/.
+- **Err**: `AppError::Io` (write failure), `AppError::Other` (path resolver).
 
 ### `get_scrcpy_bin_dir`
-- **Module**: `src-tauri/src/commands/setup.rs`
 - **Params**: none.
-- **Returns**: `Result<string, string>` — resolved `<exe_dir>/scrcpy-bin` (or the exe dir itself).
+- **Returns**: `AppResult<String>` — resolved `<exe_dir>/scrcpy-bin` (or the exe dir itself).
 
 ### `check_scrcpy_update`
-- **Module**: `src-tauri/src/commands/setup.rs`
-- **Params**: `custom_path?: string`
-- **Returns**: `serde_json::Value` — `{ update_available: bool, local_version?, latest_version? }`.
+- **Params**: `customPath?: string`
+- **Returns**: `AppResult<UpdateCheckOk>` — snake_case over the wire:
+  `{ update_available: bool, local_version: string | null, latest_version: string | null, message?: string }`.
+  The optional `message` is populated only on informational branches
+  ("Scrcpy not installed or not working", "Could not fetch latest release: ...").
+  Genuine network failures still resolve here — the command never rejects.
 
 ---
 
 ## Mirror / video session
 
 ### `disconnect_control`
-- **Module**: `src-tauri/src/commands/mirror.rs`
-- **Params**: `(state: ControlState, scrcpy_state: ScrcpyState, device: string, custom_path?: string)`
-- **Returns**: `Result<(), string>`.
-- Removes control socket, kills headless server, `adb forward --remove`.
+- **Params**: `(device: string, customPath?: string)`
+- **Returns**: `AppResult<()>`.
+- **Notes**: Removes control socket, kills headless server, `adb forward --remove`.
 
 ### `ensure_control_socket`
-- **Module**: `src-tauri/src/commands/mirror.rs`
 - **Params**: `(app: AppHandle, device: string)`
-- **Returns**: `Result<(), string>`. Idempotent.
+- **Returns**: `AppResult<()>`. Idempotent.
+- **Err**: `AppError::Timeout`, `AppError::AdbCli`, `AppError::SpawnFailed`,
+  `AppError::ScrcpyProtocol`.
 
 ### `start_mirror_stream`
-- **Module**: `src-tauri/src/commands/mirror.rs`
-- **Params**: `(app, control_state, scrcpy_state, mirror_state, device: string, config: DeviceStreamConfig, on_frame: Channel<FramePayload>)`
-- **Returns**: `Result<[width: u32, height: u32], string>`.
-- Preempts any existing stream for the same device.
+- **Params**: `(app, device: string, config: DeviceStreamConfig, on_frame: Channel<FramePayload>)`
+- **Returns**: `AppResult<[u32, u32]>` — `(width, height)` from the session header.
+- **Err**: `AppError::Timeout`, `AppError::AdbCli`, `AppError::SpawnFailed`,
+  `AppError::ScrcpyProtocol` (classified from internal `Result<_, String>`
+  via `classify_mirror_error` — see the source comment for the mapping table).
+- **Preempts** any existing stream for the same device.
 - `DeviceStreamConfig` (camelCase JSON):
   ```
   { customPath?, maxSize?, maxFps?, bitrate?, rotation?, ... }
   ```
-- `FramePayload` variants: `Meta { width, height }`, `Frame { ... }`, `Released`, ...
+- `FramePayload` variants: `Meta { width, height }`, `Frame { data, keyframe }`, `Ended`.
 
 ### `stop_mirror_stream`
-- **Module**: `src-tauri/src/commands/mirror.rs`
-- **Params**: `(mirror_state, scrcpy_state, control_state, device: string)`
-- **Returns**: `Result<(), string>`.
+- **Params**: `(device: string)`
+- **Returns**: `AppResult<()>`.
 
 ### `stop_device_stream`
-- **Module**: `src-tauri/src/commands/mirror.rs`
-- **Params**: `(app, _mirror, _scrcpy, _control, device: string)` — three State args unused (kept for backwards-compat).
-- **Returns**: `Result<(), string>`.
+- **Params**: `(app, device: string)`
+- **Returns**: `AppResult<()>`.
 
 ### `broadcast_input`
-- **Module**: `src-tauri/src/commands/mirror.rs`
-- **Params**: `(state: ControlState, devices: string[], event: GroupInputEvent)`
-- **Returns**: `Result<(), string>`.
+- **Params**: `(devices: string[], event: GroupInputEvent)`
+- **Returns**: `AppResult<()>`.
 
 ### `get_stream_size`
-- **Module**: `src-tauri/src/commands/mirror.rs`
-- **Params**: `(state: ControlState, device: string)`
-- **Returns**: `[width: u32, height: u32]` — `[0, 0]` when no active stream.
+- **Params**: `(device: string)`
+- **Returns**: `[u32, u32]` — Style-N; `[0, 0]` when no active stream.
 
 ### `reset_device_video`
-- **Module**: `src-tauri/src/commands/mirror.rs`
-- **Params**: `(state: ControlState, device: string)`
-- **Returns**: `Result<(), string>`.
-- Sends `ScrcpyControlMsg::ResetVideo` so a re-attached listener gets a fresh keyframe.
+- **Params**: `(device: string)`
+- **Returns**: `AppResult<()>`.
 
 ### `open_device_window`
-- **Module**: `src-tauri/src/commands/mirror.rs`
 - **Params**: `(app: AppHandle, master: string, targets: string[])`
-- **Returns**: `Result<(), string>`.
-- Opens a `WebviewWindow` at `/device-window?master=<...>&targets=<csv>`.
+- **Returns**: `AppResult<()>`.
+- **Err**: `AppError::Other` (transitional — `From<tauri::Error>`).
+- **Notes**: Opens a `WebviewWindow` at `/device-window?master=<...>&targets=<csv>`.
 
 ---
 
 ## Direct input (single device)
 
 ### `send_touch`
-- **Module**: `src-tauri/src/commands/input.rs`
-- **Params**: `(state: ControlState, device: string, x: i32, y: i32)`
-- **Returns**: `Result<(), string>`. Down then Up 50ms apart.
+- **Params**: `(device: string, x: i32, y: i32)`
+- **Returns**: `AppResult<()>`. Down then Up 50ms apart.
+- **Err**: `AppError::DeviceNotConnected`.
 
 ### `send_swipe`
-- **Module**: `src-tauri/src/commands/input.rs`
-- **Params**: `(state: ControlState, device: string, x1, y1, x2, y2, duration_ms: u32)`
-- **Returns**: `Result<(), string>`. Move events every 10ms.
+- **Params**: `(device: string, x1, y1, x2, y2, durationMs: u32)`
+- **Returns**: `AppResult<()>`. Move events every 10ms.
+- **Err**: `AppError::DeviceNotConnected`.
 
 ### `send_text`
-- **Module**: `src-tauri/src/commands/input.rs`
-- **Params**: `(state: ControlState, device: string, text: string)`
-- **Returns**: `Result<(), string>`.
+- **Params**: `(device: string, text: string)`
+- **Returns**: `AppResult<()>`.
+- **Err**: `AppError::DeviceNotConnected`.
 
 ### `send_key`
-- **Module**: `src-tauri/src/commands/input.rs`
-- **Params**: `(state: ControlState, device: string, keycode: string)`
-- **Returns**: `Result<(), string>`. Accepts `"HOME"`, `"BACK"`, `"RECENT"`, `"POWER"`, ...
+- **Params**: `(device: string, keycode: string)`
+- **Returns**: `AppResult<()>`. Accepts `"HOME"`, `"BACK"`, `"RECENT"`, `"POWER"`, ...
+- **Err**: `AppError::DeviceNotConnected`, `AppError::InvalidConfig` (unknown keycode).
 
 ---
 
 ## Rhai script engine
 
 ### `list_scripts`
-- **Module**: `src-tauri/src/commands/script.rs`
-- **Params**: `(scripts_dir: string)`
-- **Returns**: `Result<string[], string>` — paths relative to `scripts_dir`, e.g. `"dy/full_comment.rhai"`. Skips `lib/`, `configs/`, hidden dirs, `__pycache__`.
+- **Params**: `(scriptsDir: string)`
+- **Returns**: `AppResult<string[]>` — paths relative to `scripts_dir`.
+- **Err**: `AppError::Io`.
 
 ### `run_script`
-- **Module**: `src-tauri/src/commands/script.rs`
-- **Params**: `(script_state, script_path: string, devices: string[], scripts_dir: string, app_handle)`
-- **Returns**: `Result<string, string>` — a `run_id` shared by all device tasks.
-- Emits: `script-log`.
+- **Params**: `(scriptPath: string, devices: string[], scriptsDir: string, app_handle)`
+- **Returns**: `AppResult<String>` — a `run_id` shared by all device tasks.
+- **Err**: `AppError::Script`.
+- **Emits**: `script-log`.
 
 ### `stop_script`
-- **Module**: `src-tauri/src/commands/script.rs`
-- **Params**: `(script_state, script_id: string)`
-- **Returns**: `Result<(), string>`. Cancels the shared token.
+- **Params**: `(scriptId: string)`
+- **Returns**: `AppResult<()>`. Idempotent — unknown ids are silently ignored.
 
 ### `open_in_finder`
-- **Module**: `src-tauri/src/commands/script.rs`
 - **Params**: `(path: string)`
-- **Returns**: `Result<(), string>`. Per-OS reveal in file manager.
+- **Returns**: `AppResult<()>`. Per-OS reveal in file manager.
+- **Err**: `AppError::SpawnFailed`.
+
+---
+
+## Error contract (post-PR-18)
+
+Every command returning `AppResult<T>` rejects the JS `Promise` with an
+`AppError`-shaped object on the wire:
+
+```json
+{ "kind": "adbCli", "message": "adb: no devices found" }
+```
+
+The `kind` vocabulary (locked by
+`src-tauri/tests/error_wire.rs::kind_values_are_stable_camel_case`
+and mirrored in `src/services/appError.ts::AppErrorKind`):
+
+| kind | Rust variant | Typical origin |
+|---|---|---|
+| `deviceNotConnected` | `AppError::DeviceNotConnected(String)` | control socket closed / no scrcpy-server on device |
+| `binaryNotFound` | `AppError::BinaryNotFound(String)` | (currently unused at IPC layer; reserved) |
+| `scrcpyStartTimeout` | `AppError::ScrcpyStartTimeout(u16)` | scrcpy-server didn't accept connections on port — payload is the port number |
+| `timeout` | `AppError::Timeout(String)` | adb-connect 5s timeout, control socket read timeout, etc. |
+| `spawnFailed` | `AppError::SpawnFailed(String)` | external process (adb / scrcpy / open) never started |
+| `adbCli` | `AppError::AdbCli(String)` | adb ran but returned non-zero exit; payload is stderr |
+| `scrcpyProtocol` | `AppError::ScrcpyProtocol(String)` | scrcpy control-socket protocol violation |
+| `script` | `AppError::Script(String)` | Rhai runtime error surfaced by `run_script` |
+| `invalidConfig` | `AppError::InvalidConfig(String)` | malformed input (unknown keycode, empty command, unrecognised OS) |
+| `io` | `AppError::Io(String)` | filesystem / zip / tar extraction |
+| `network` | `AppError::Network(String)` | reqwest send/build error |
+| `other` | `AppError::Other(String)` | **deprecated** — transitional catch-all; presence in new code should trigger a variant-promotion PR |
+
+Ok-branch `success: bool` fields (survivors of the pre-PR-18 envelopes) do
+**not** encode IPC failure — they encode *business* failure:
+
+- `AdbOk.success: false` on `adb_connect` = "adb ran but the device refused".
+  IPC-layer failures are `Err(AppError::*)` instead.
+- Similarly for `adb_pair`, `push_file`, `install_apk`, `kill_adb`.
+- `BinaryStatus.found: false` on `check_scrcpy` = "scrcpy isn't installed".
+
+The `useDeviceRegistry` retry heuristic depends on this distinction: it
+inspects `AdbOk.message` for `"failed to connect"` / `"cannot connect"`
+substrings (business failure) AND catches `AppError::Timeout` (IPC failure)
+to trigger the disconnect-and-reconnect retry.
 
 ---
 
 ## Emitted events (Rust → frontend)
 
-For completeness — these are `app.emit(...)` targets, not `#[tauri::command]`s, but the frontend contract depends on them:
+For completeness — these are `app.emit(...)` targets, not `#[tauri::command]`s,
+but the frontend contract depends on them:
 
 | Event                    | Payload shape                                                | Emitted from                                    |
 |--------------------------|--------------------------------------------------------------|-------------------------------------------------|
@@ -304,22 +360,15 @@ For completeness — these are `app.emit(...)` targets, not `#[tauri::command]`s
 
 ---
 
-## Return-envelope styles in current code
-
-Three legacy styles coexist. New commands must not introduce a fourth.
-
-1. **`serde_json::Value` with success envelope**: `{ success: bool, message: string }` — most legacy ADB commands. From Tauri's perspective the call never fails.
-2. **`Result<T, String>`**: modern commands (mirror, input, script, batch, save_report, get_videos_dir, download_scrcpy). Rejection surfaces as a JS-side `Promise` reject with the string.
-3. **`Result<serde_json::Value, String>`**: hybrid — `adb_connect`, `adb_pair`, `adb_disconnect`, `kill_adb`, `batch_*`.
-
-**Frozen contract**: once `AppError` is introduced by PR-7 of the refactor plan, its `Serialize` impl must reproduce whichever legacy envelope each command currently emits. A per-command "typical success shape" and "typical error shape" pair should be pinned here.
-
----
-
 ## Verification checklist
 
 Before merging any refactor PR:
 
-- [ ] `git diff docs/ipc-surface.md` prints nothing.
-- [ ] `cargo test --manifest-path src-tauri/Cargo.toml --test command_surface` passes.
-- [ ] Manual smoke: launch the app, connect a device (USB or wireless), start a mirror stream, run one `.rhai` script. See CLAUDE.md for the full three-pillar walkthrough.
+- [ ] `cargo test --manifest-path src-tauri/Cargo.toml` passes. In particular:
+  - [ ] `tests/command_surface.rs::ipc_surface_matches_handler_table` (names in this doc match lib.rs)
+  - [ ] `tests/command_surface.rs::every_tauri_command_returns_appresult_or_style_n` (return-type lint)
+  - [ ] `tests/command_surface.rs::no_stringly_error_erasure_in_command_bodies` (no `.map_err(|e| e.to_string())` inside command bodies)
+  - [ ] `tests/error_wire.rs` (kind vocabulary + JSON shape)
+- [ ] `npm run lint` (tsc --noEmit) passes.
+- [ ] `npm test` passes, including `services/__tests__/appError.test.ts` and the `checkScrcpyUpdate` default shape.
+- [ ] Manual smoke: launch the app, connect a device (USB or wireless), start a mirror stream, run one `.rhai` script. Trigger an `adb connect` to a non-responsive IP and confirm the retry logic still fires (indicates `kind === 'timeout'` catch is reached).

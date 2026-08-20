@@ -35,6 +35,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { useTauriClient } from '../services/TauriClientContext';
+import { appErrorMessage } from '../services/appError';
 
 export interface ScrcpyConfig {
     device: string;
@@ -177,9 +178,16 @@ export function useScrcpyConfig({
                     }
                 }
                 return res;
-            } catch (e: any) {
-                appendLog?.(t('logs.genericError', { error: String(e) }));
-                return { success: false, message: String(e) };
+            } catch (e: unknown) {
+                // PR-18: pushFile / installApk / listScrcpyOptions used to
+                // encode IPC failure as `{success:false, message}` inside
+                // the resolved Value. Now IPC failures reject with an
+                // AppError. We keep the *return* shape stable for existing
+                // callers by synthesising a matching envelope from the
+                // caught error.
+                const message = appErrorMessage(e);
+                appendLog?.(t('logs.genericError', { error: message }));
+                return { success: false, output: message };
             }
         },
         [tauri, t, appendLog],
@@ -196,9 +204,10 @@ export function useScrcpyConfig({
                 );
                 appendLog?.(t('logs.adbPrefix', { message: String(res.message) }));
                 return res;
-            } catch (e: any) {
-                appendLog?.(t('logs.genericError', { error: String(e) }));
-                return { success: false, message: String(e) };
+            } catch (e: unknown) {
+                const message = appErrorMessage(e);
+                appendLog?.(t('logs.genericError', { error: message }));
+                return { success: false, message };
             }
         },
         [tauri, t, appendLog],
@@ -215,9 +224,10 @@ export function useScrcpyConfig({
                 );
                 appendLog?.(t('logs.adbPrefix', { message: String(res.message) }));
                 return res;
-            } catch (e: any) {
-                appendLog?.(t('logs.genericError', { error: String(e) }));
-                return { success: false, message: String(e) };
+            } catch (e: unknown) {
+                const message = appErrorMessage(e);
+                appendLog?.(t('logs.genericError', { error: message }));
+                return { success: false, message };
             }
         },
         [tauri, t, appendLog],
@@ -250,9 +260,17 @@ export function useScrcpyConfig({
                     );
                 }
                 return res;
-            } catch (e: any) {
-                appendLog?.(t('logs.commandFailed', { error: String(e) }));
-                return { success: false, message: String(e) };
+            } catch (e: unknown) {
+                // Synthesise a `TerminalCommandResult`-shaped envelope so
+                // callers that inspect `.success` / `.stderr` still work.
+                const message = appErrorMessage(e);
+                appendLog?.(t('logs.commandFailed', { error: message }));
+                return {
+                    success: false,
+                    binary: '',
+                    stdout: '',
+                    stderr: message,
+                };
             }
         },
         [tauri, t, appendLog],

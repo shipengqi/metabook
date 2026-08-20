@@ -250,7 +250,10 @@ pub fn register(engine: &mut Engine) {
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
                 let registry = app.state::<DeviceRegistry>();
-                send_key(registry, device, key).await
+                // PR-18: `send_key` now returns `AppResult<()>`; the
+                // Rhai boundary here still wants `Result<_, String>`
+                // (that's what `run_control_op`'s inner `f` returns).
+                send_key(registry, device, key).await.map_err(|e| e.to_string())
             })
         },
     );
@@ -264,7 +267,8 @@ pub fn register(engine: &mut Engine) {
                 let is_ascii = text.is_ascii();
                 let registry = app.state::<DeviceRegistry>();
                 if is_ascii {
-                    send_text(registry, device, text).await
+                    // PR-18: same as `send_key` above.
+                    send_text(registry, device, text).await.map_err(|e| e.to_string())
                 } else {
                     let (tx, _, _) = get_control_tx(&registry, &device)?;
                     tx.send(ScrcpyControlMsg::SetClipboard {
@@ -326,7 +330,8 @@ pub fn register(engine: &mut Engine) {
                 // Now type the text
                 let is_ascii = text.is_ascii();
                 if is_ascii {
-                    send_text(registry, device, text).await
+                    // PR-18: `send_text` now returns `AppResult<()>`.
+                    send_text(registry, device, text).await.map_err(|e| e.to_string())
                 } else {
                     let (tx5, _, _) = get_control_tx(&registry, &device)?;
                     tx5.send(ScrcpyControlMsg::SetClipboard {

@@ -3,6 +3,7 @@ import { CloudUpload, Package, Terminal, CirclePlus, PowerOff, CheckCircle, XCir
 import { open } from '@tauri-apps/plugin-dialog';
 import { useI18n } from '../../i18n';
 import ThemedModal from '../ThemedModal';
+import { appErrorMessage } from '../../services/appError';
 
 interface MultiToolbarProps {
   selectedCount: number;
@@ -56,9 +57,10 @@ export default function MultiToolbar({
         const errMsg = failed.map((r: any) => `${r.device}: ${r.error || 'failed'}`).join(', ');
         setOpStatus({ state: 'done', ok: false, msg: errMsg });
       }
-    } catch (e: any) {
-      const msg = `[${label}] 错误: ${String(e)}`;
-      setOpStatus({ state: 'done', ok: false, msg: String(e) });
+    } catch (e: unknown) {
+      const errMsg = appErrorMessage(e);
+      const msg = `[${label}] 错误: ${errMsg}`;
+      setOpStatus({ state: 'done', ok: false, msg: errMsg });
       onLog(msg);
     }
     setTimeout(() => setOpStatus({ state: 'idle' }), 3000);

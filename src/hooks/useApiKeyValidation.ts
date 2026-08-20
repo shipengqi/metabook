@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useTauriClient } from '../services/TauriClientContext';
+import { appErrorMessage } from '../services/appError';
 
 const API_KEY = import.meta.env.VITE_API_KEY as string;
 const VALIDATE_URL = import.meta.env.VITE_VALIDATE_URL as string;
@@ -16,8 +17,8 @@ export function useApiKeyValidation(onLog?: (msg: string) => void): { apiKeyVali
         const result = await tauri.validateApiKey(API_KEY, VALIDATE_URL);
         onLog?.(`[API] Validation response: ${result.status} — ${result.message}`);
         setApiKeyValid(result.valid);
-      } catch (e) {
-        onLog?.(`[API] Validation failed: ${e}`);
+      } catch (e: unknown) {
+        onLog?.(`[API] Validation failed: ${appErrorMessage(e)}`);
         setApiKeyValid(false);
       }
     };

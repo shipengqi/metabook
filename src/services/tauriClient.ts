@@ -27,18 +27,27 @@
  * - This file: the **interface** and the **shared types** it uses.
  * - `tauriClient.real.ts`: the production adapter that actually calls
  *   `invoke()`. This is the ONLY module in the codebase that should import
- *   from `@tauri-apps/api/core#invoke` — enforcement is by convention
- *   during PR-2 migration; a lint rule may follow.
+ *   from `@tauri-apps/api/core#invoke`.
  * - `tauriClient.fake.ts`: the in-memory adapter used by tests. Returns
  *   plausible defaults for every method; each method is overridable.
  *
- * # Return-shape philosophy
+ * # Return-shape philosophy — post PR-18
  *
- * The Rust side still emits three different envelope styles (see
- * `docs/ipc-surface.md`). This client does NOT unify them — that would be
- * a breaking IPC change. Methods keep the exact return shape that
- * `invoke()` produces. When PR-7 introduces `AppError` on the Rust side,
- * this file's types can tighten without touching call sites.
+ * Every method here mirrors `AppResult<T>` on the Rust side:
+ *
+ * - **Resolve** → structural `Ok` payload (a `wire.rs` struct or a
+ *   primitive). Fields here are named exactly as they serialise from
+ *   Rust; see `src-tauri/src/commands/wire.rs`.
+ * - **Reject** → an {@link AppError} object shaped `{ kind, message }`.
+ *   Use `isAppError(e)` / `appErrorMessage(e)` from `./appError` at
+ *   catch sites; never inspect `res.error` / `res.success` for
+ *   IPC-layer failures.
+ *
+ * A handful of `Ok` payloads still carry a `success: boolean` field —
+ * those encode **business** success (e.g. "adb ran but the device
+ * refused" for `adb_connect`) rather than IPC-layer success. When you
+ * see `success: false` in a resolved value, the command completed but
+ * the operation it attempted didn't.
  *
  * # Contract with `docs/ipc-surface.md`
  *
@@ -50,12 +59,20 @@
  */
 import type { BatchOperationResult } from '../types/multiDevice';
 
-// ── Shared return types (mirror the Rust structs; keep in sync) ──────────
+// ── Shared return types (mirror the Rust `commands/wire.rs` structs) ────
+//
+// PR-18: these were previously either union-with-error-branch (Style A)
+// or optional-field envelopes that let the Ok / Err shape be
+// distinguished at the same value site. The Rust migration flipped Err
+// onto the `Promise` reject path (as an `AppError`), so these types now
+// describe **only the Ok payload**. Never inspect these values for
+// error state — catch the rejected `AppError` instead.
 
-/** Payload from `get_devices`. */
-export type DevicesResponse =
-    | { devices: string[]; offline_devices: string[]; error?: undefined }
-    | { error: string; devices?: undefined; offline_devices?: undefined };
+/** Ok payload from `get_devices`. Errors reject with an {@link AppError}. */
+export interface DevicesResponse {
+    devices: string[];
+    offline_devices: string[];
+}
 
 /** One entry from `get_mdns_devices`. Backend parses `adb mdns services` stdout. */
 export interface MdnsService {
@@ -64,73 +81,98 @@ export interface MdnsService {
     address: string;
 }
 
-/**
- * Payload from `get_mdns_devices`. PR-11b: this type previously
- * aliased `DevicesResponse`, which was a mismatch — the Rust handler
- * returns `{ error, services }`. Fixed here to match runtime shape.
- * No live consumer destructures `services`, so this is a type-only
- * correction with zero runtime effect.
- */
-export type MdnsResponse =
-    | { error: false; services: MdnsService[] }
-    | { error: true; message: string };
+/** Ok payload from `get_mdns_devices`. */
+export interface MdnsResponse {
+    services: MdnsService[];
+}
 
-/** Payload from `check_scrcpy`. */
+/**
+ * Ok payload from `check_scrcpy`. `found: false` means scrcpy is not
+ * installed (or exited non-zero on `--version`) — NOT an IPC error;
+ * the command intentionally never rejects.
+ */
 export interface BinaryStatus {
     found: boolean;
     message: string;
 }
 
-/** Payload from `get_render_drivers`. camelCase in the JSON (matches Rust `#[serde(rename_all = "camelCase")]`). */
+/** One driver-select entry inside `RenderDriverSupport`. Matches Rust `DriverEntry`. */
+export interface RenderDriverEntry {
+    id: string;
+    label: string;
+}
+
+/**
+ * Ok payload from `get_render_drivers`. camelCase in the JSON
+ * (Rust struct uses `#[serde(rename_all = "camelCase")]`).
+ */
 export interface RenderDriverSupport {
     hostOs: string;
     supportsRenderDriver: boolean;
-    supportedDrivers: Array<{ value: string; label?: string }>;
+    detectedDrivers: string[];
+    supportedDrivers: RenderDriverEntry[];
+    diagnostics: string;
 }
 
-/** Envelope shared by adb_connect / adb_pair / adb_disconnect. */
+/**
+ * Ok payload shared by `adb_connect` / `adb_pair` / `adb_disconnect`
+ * / `kill_adb` / `push_file` / `install_apk`.
+ *
+ * `success: false` here is **business** failure (e.g. "cannot connect
+ * to 192.168.1.10" from adb) — the command completed and adb ran.
+ * IPC-layer failures (spawn, timeout) reject with an {@link AppError}
+ * instead. See `useDeviceRegistry.ts` for the retry logic that
+ * discriminates the two.
+ */
 export interface AdbResult {
     success: boolean;
     message: string;
 }
 
-/** Envelope from adb_shell / push_file / install_apk. */
+/** Ok payload from `adb_shell`. */
 export interface AdbCommandResult {
     success: boolean;
-    message?: string;
-    output?: string;
-    error?: string;
+    output: string;
 }
 
-/** Envelope from run_terminal_command. */
+/** Ok payload from `run_terminal_command`. */
 export interface TerminalCommandResult {
     success: boolean;
-    binary?: 'adb' | 'scrcpy' | string;
-    stdout?: string;
-    stderr?: string;
-    message?: string;
+    binary: 'adb' | 'scrcpy' | string;
+    stdout: string;
+    stderr: string;
 }
 
-/** Envelope from list_scrcpy_options. */
+/**
+ * Ok payload from `list_scrcpy_options`. `output` is stdout + stderr
+ * concatenated (scrcpy prints its `--list-*` payloads to stderr).
+ * `success: false` means non-zero exit; the caller may still parse
+ * `output` for partial results.
+ */
 export interface ScrcpyOptionsResult {
-    success?: boolean;
-    output?: string;
-    error?: string;
-    message?: string;
+    success: boolean;
+    output: string;
 }
 
-/** Envelope from validate_api_key. */
+/** Ok payload from `validate_api_key`. */
 export interface ApiKeyValidationResult {
     valid: boolean;
     status: number;
     message: string;
 }
 
-/** Envelope from check_scrcpy_update. Field names as-emitted by Rust. */
+/**
+ * Ok payload from `check_scrcpy_update`. Field names are snake_case on
+ * the wire (unchanged from pre-PR-18 for frontend-consumer stability).
+ *
+ * `message` is populated only on informational branches (e.g.
+ * "Scrcpy not installed or not working" or a version-check network
+ * failure that we render as a banner rather than an alert).
+ */
 export interface ScrcpyUpdateInfo {
     update_available: boolean;
-    local_version?: string;
-    latest_version?: string;
+    local_version: string | null;
+    latest_version: string | null;
     message?: string;
 }
 
@@ -187,9 +229,12 @@ export interface TauriClient {
     adbConnect(ip: string, customPath?: string): Promise<AdbResult>;
     adbDisconnect(ip: string, customPath?: string): Promise<AdbResult>;
     adbPair(ip: string, code: string, customPath?: string): Promise<AdbResult>;
+    // `adbShell` returns `AdbCommandResult { success, output }`.
     adbShell(device: string, command: string, customPath?: string): Promise<AdbCommandResult>;
-    pushFile(device: string, filePath: string, customPath?: string): Promise<AdbCommandResult>;
-    installApk(device: string, filePath: string, customPath?: string): Promise<AdbCommandResult>;
+    // `pushFile` / `installApk` return `AdbResult { success, message }`
+    // (business success/failure, with a human-readable message).
+    pushFile(device: string, filePath: string, customPath?: string): Promise<AdbResult>;
+    installApk(device: string, filePath: string, customPath?: string): Promise<AdbResult>;
     killAdb(customPath?: string): Promise<AdbResult>;
     runTerminalCommand(cmd: string, device?: string, customPath?: string): Promise<TerminalCommandResult>;
     validateApiKey(apiKey: string, url: string): Promise<ApiKeyValidationResult>;

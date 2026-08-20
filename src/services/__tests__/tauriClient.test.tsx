@@ -80,7 +80,17 @@ describe('FakeTauriClient defaults', () => {
     });
 
     it('reports no update available by default', async () => {
-        await expect(client.checkScrcpyUpdate()).resolves.toEqual({ update_available: false });
+        // PR-18: `ScrcpyUpdateInfo` now carries explicit `local_version`
+        // / `latest_version: null` on the "unknown" default branch —
+        // the Rust wire type uses `Option<String>` with
+        // `#[serde(skip_serializing_if = "Option::is_none")]` only on
+        // `message`, so the version fields serialise as `null` even
+        // when absent.
+        await expect(client.checkScrcpyUpdate()).resolves.toEqual({
+            update_available: false,
+            local_version: null,
+            latest_version: null,
+        });
     });
 
     it('resolves silently for void commands', async () => {

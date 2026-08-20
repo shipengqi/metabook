@@ -31,6 +31,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { useI18n } from '../i18n';
 import { useTauriClient } from '../services/TauriClientContext';
+import { appErrorMessage, isAppErrorOfKind } from '../services/appError';
 
 const LS_AUTO_CONNECT = 'scrcpy_auto_connect';
 const LS_HISTORY = 'scrcpy_history';
@@ -111,38 +112,39 @@ export function useDeviceRegistry({ scrcpyPath, appendLog }: UseDeviceRegistryOp
             setIsRefreshing(true);
             const path = customPath ?? scrcpyPathRef.current;
             try {
+                // PR-18: `getDevices` now resolves with the Ok payload
+                // directly (no `{error, ...}` discriminant) or rejects
+                // with an AppError. The old "if (!res.error)" branch
+                // collapsed into the try/catch shape.
                 const res = await tauri.getDevices(path);
+                const newDevices = res.devices;
+                const newOfflineDevices = res.offline_devices;
+                const prevDevices = prevDevicesRef.current;
 
-                if (!res.error) {
-                    // TS narrowing: the `!error` branch of the discriminated
-                    // union carries `devices`/`offline_devices`.
-                    const newDevices = res.devices ?? [];
-                    const newOfflineDevices = res.offline_devices ?? [];
-                    const prevDevices = prevDevicesRef.current;
+                const added = newDevices.filter((d) => !prevDevices.includes(d));
+                const removed = prevDevices.filter((d) => !newDevices.includes(d));
 
-                    const added = newDevices.filter((d) => !prevDevices.includes(d));
-                    const removed = prevDevices.filter((d) => !newDevices.includes(d));
+                added.forEach((device) => appendLog?.(t('logs.newDeviceDiscovered', { device })));
+                removed.forEach((device) => appendLog?.(t('logs.deviceDisconnected', { device })));
 
-                    added.forEach((device) => appendLog?.(t('logs.newDeviceDiscovered', { device })));
-                    removed.forEach((device) => appendLog?.(t('logs.deviceDisconnected', { device })));
+                setDevices(newDevices);
+                setOfflineDevices(newOfflineDevices);
+                prevDevicesRef.current = newDevices;
 
-                    setDevices(newDevices);
-                    setOfflineDevices(newOfflineDevices);
-                    prevDevicesRef.current = newDevices;
-
-                    if (!silent && added.length === 0 && removed.length === 0) {
-                        appendLog?.(t('logs.discoveryActive', { count: newDevices.length }));
-                    }
-
-                    if (newDevices.length > 0 && !activeDeviceRef.current) {
-                        setActiveDevice(newDevices[0]);
-                    }
-                } else {
-                    appendLog?.(t('logs.discoveryError', { error: res.error }));
+                if (!silent && added.length === 0 && removed.length === 0) {
+                    appendLog?.(t('logs.discoveryActive', { count: newDevices.length }));
                 }
-            } catch (e) {
+
+                if (newDevices.length > 0 && !activeDeviceRef.current) {
+                    setActiveDevice(newDevices[0]);
+                }
+            } catch (e: unknown) {
+                // AdbCli / SpawnFailed / other AppError all land here.
+                // The old code distinguished `{error:true, message:"..."}`
+                // from thrown errors; PR-18 unifies them.
+                const message = appErrorMessage(e);
                 console.error(e);
-                appendLog?.(t('logs.errorRefreshingDevices', { error: String(e) }));
+                appendLog?.(t('logs.discoveryError', { error: message }));
             } finally {
                 setIsRefreshing(false);
             }
@@ -159,15 +161,22 @@ export function useDeviceRegistry({ scrcpyPath, appendLog }: UseDeviceRegistryOp
                     appendLog?.(t('logs.successfullyPaired', { ip }));
                     await refreshDevices(path, true);
                 } else {
-                    appendLog?.(t('logs.pairingFailed', { message: String(res.message) }));
-                    if (typeof res.message === 'string' && res.message.includes('protocol fault')) {
+                    // Business failure: adb ran but told us the pairing
+                    // was rejected. `res.message` is the adb output —
+                    // still a String post-PR-18.
+                    appendLog?.(t('logs.pairingFailed', { message: res.message }));
+                    if (res.message.includes('protocol fault')) {
                         appendLog?.(t('logs.pairingProtocolFault'));
                     }
                 }
                 return res;
-            } catch (e: any) {
-                appendLog?.(t('logs.pairingError', { error: String(e) }));
-                return { success: false, message: String(e) };
+            } catch (e: unknown) {
+                // IPC-layer failure: spawn / timeout / io. Surface the
+                // AppError message to the log and synthesise a
+                // business-failure envelope for the caller.
+                const message = appErrorMessage(e);
+                appendLog?.(t('logs.pairingError', { error: message }));
+                return { success: false, message };
             }
         },
         [tauri, t, appendLog, refreshDevices],
@@ -177,19 +186,47 @@ export function useDeviceRegistry({ scrcpyPath, appendLog }: UseDeviceRegistryOp
         async (ip: string, customPath?: string) => {
             setIsRefreshing(true);
             const path = customPath ?? scrcpyPathRef.current;
+
+            /**
+             * Substring predicate on adb's business-failure message.
+             * Rust keeps `AdbOk.message` byte-identical to adb's own
+             * stdout/stderr text, so the "failed to connect" /
+             * "cannot connect" strings still surface here for the
+             * retry heuristic. This is intentionally the ONE
+             * substring predicate that survived PR-18 — every other
+             * `String(e).includes(...)` was retired in favour of
+             * `kind`-based catches.
+             */
+            const isBusinessConnectFailure = (message: string) =>
+                message.includes('failed to connect') || message.includes('cannot connect');
+
+            const tryConnectOnce = async () => {
+                try {
+                    // Ok — adb ran (success may be true or false depending
+                    // on whether the device accepted).
+                    return await tauri.adbConnect(ip, path);
+                } catch (e: unknown) {
+                    // IPC-layer failure. Timeout on adb-connect is
+                    // recoverable by the retry path, so we surface it
+                    // as a business-failure envelope so the retry logic
+                    // below can trigger uniformly.
+                    if (isAppErrorOfKind(e, 'timeout')) {
+                        return { success: false, message: 'failed to connect (timeout)' };
+                    }
+                    throw e;
+                }
+            };
+
             try {
-                let res = await tauri.adbConnect(ip, path);
+                let res = await tryConnectOnce();
 
                 // Retry: force-disconnect stale state, then reconnect.
-                if (
-                    !res.success &&
-                    typeof res.message === 'string' &&
-                    (res.message.includes('failed to connect') || res.message.includes('cannot connect'))
-                ) {
+                if (!res.success && isBusinessConnectFailure(res.message)) {
                     appendLog?.(t('logs.connectionFailedRetrying'));
-                    await tauri.runTerminalCommand(`adb disconnect ${ip}`, undefined, path);
+                    await tauri.runTerminalCommand(`adb disconnect ${ip}`, undefined, path)
+                        .catch(() => {});
                     await new Promise((r) => setTimeout(r, 500));
-                    res = await tauri.adbConnect(ip, path);
+                    res = await tryConnectOnce();
                 }
 
                 if (res.success) {
@@ -199,18 +236,19 @@ export function useDeviceRegistry({ scrcpyPath, appendLog }: UseDeviceRegistryOp
                     setIsRefreshing(false); // Let refreshDevices below run.
                     await refreshDevices(path, true);
                 } else {
-                    appendLog?.(t('logs.connectionFailed', { message: String(res.message) }));
-                    if (
-                        typeof res.message === 'string' &&
-                        (res.message.includes('failed to connect') || res.message.includes('cannot connect'))
-                    ) {
+                    appendLog?.(t('logs.connectionFailed', { message: res.message }));
+                    if (isBusinessConnectFailure(res.message)) {
                         appendLog?.(t('logs.connectionStaleTip'));
                     }
                 }
                 return res;
-            } catch (e: any) {
-                appendLog?.(t('logs.connectionError', { error: String(e) }));
-                return { success: false, message: String(e) };
+            } catch (e: unknown) {
+                // IPC failures that we did NOT convert into business
+                // envelopes above (spawn, io, etc.). Report and
+                // synthesise an envelope for the caller.
+                const message = appErrorMessage(e);
+                appendLog?.(t('logs.connectionError', { error: message }));
+                return { success: false, message };
             } finally {
                 setIsRefreshing(false);
             }

@@ -9,6 +9,10 @@ pub(crate) mod setup;
 pub(crate) mod mirror;
 pub(crate) mod input;
 pub(crate) mod script;
+// PR-18: shared wire structs for every migrated `#[tauri::command]`'s
+// Ok branch. Err = AppError. See src-tauri/src/error.rs and the
+// module docstring.
+pub(crate) mod wire;
 
 pub use adb::*;
 pub use setup::*;

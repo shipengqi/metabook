@@ -31,16 +31,35 @@ The Rust crate `tauri` and the npm packages `@tauri-apps/api` /
 Dependabot is deliberately restricted on `@tauri-apps/*` in
 `.github/dependabot.yml` — do not "fix" that restriction.
 
-### 3. IPC surface is frozen
+### 3. IPC surface is frozen (post-PR-18)
 
-Every `#[tauri::command]` name, parameter list, and return-value shape is a
+Every `#[tauri::command]` name, parameter list, and Ok-payload shape is a
 contract with the frontend. The catalogue lives at `docs/ipc-surface.md`.
 **A refactor commit whose `docs/ipc-surface.md` diff is non-empty must be
-reviewed as a breaking change, not a refactor.** Rust-side `AppError`
-serialization (once introduced) must preserve legacy envelope shapes such as
-`{success: bool, message: string}` and `{error: string}`. The Rust test
-`src-tauri/tests/command_surface.rs` cross-checks the doc against the runtime
-handler table.
+reviewed as a breaking change, not a refactor.**
+
+Since PR-18 (see [ADR-005](docs/adr/ADR-005-app-error-with-ipc-freeze.md)
+with the PR-18 Amendment), the contract is uniform:
+
+- **Every command returns `AppResult<T>`** where `T` is a struct in
+  `src-tauri/src/commands/wire.rs` (or a Style-N primitive: `String`, `()`,
+  `(u32,u32)`, `Vec<u8>`, `Vec<BatchResult>`).
+- **Err serialises to `{ kind, message }`** via `AppError`. The `kind`
+  vocabulary is locked by `tests/error_wire.rs` on the Rust side and
+  `src/services/appError.ts::AppErrorKind` on the TS side — changing one
+  without the other breaks the frontend discriminator.
+- **`.success: bool` in an Ok payload encodes business-success**, not
+  IPC-success. `adb_connect` returning `AdbOk { success: false, message: "cannot connect ..." }`
+  is Ok (adb ran, device refused); a spawn failure or 5s timeout rejects with
+  `AppError::SpawnFailed` / `AppError::Timeout` instead. `useDeviceRegistry`'s
+  retry heuristic depends on this distinction.
+
+Enforcement — every commit must pass:
+
+- `tests/command_surface.rs::ipc_surface_matches_handler_table` (doc ↔ handler names)
+- `tests/command_surface.rs::every_tauri_command_returns_appresult_or_style_n`
+- `tests/command_surface.rs::no_stringly_error_erasure_in_command_bodies`
+- `tests/error_wire.rs` (kind vocabulary + `{kind, message}` shape)
 
 ### 4. Vite 8 / rolldown / oxc quirks (don't revert)
 
@@ -141,14 +160,23 @@ users point the app at this directory (or a copy) via `scriptsDir`.
 ### Rust
 
 - **Every `#[tauri::command]` is a thin adapter.** Business logic belongs in
-  `src-tauri/src/domain/` (to be introduced by PR-8..PR-16). Commands should
-  be 5–15 lines: parse args, call one domain method, wrap the result.
-- **Errors are typed.** New code returns `AppResult<T>` (once `error.rs`
-  lands). Legacy commands still returning `{success, message}` envelopes must
-  keep that shape at the IPC boundary — see Invariant #3.
-- **No `.unwrap()` in command paths.** Use `?` with `AppError` (or
-  `.map_err(|e| e.to_string())` for legacy code paths that already return
-  `Result<T, String>`).
+  `src-tauri/src/domain/`. Commands should be 5–15 lines: parse args, call
+  one domain method, wrap the result.
+- **Errors are typed.** Every `#[tauri::command]` returns `AppResult<T>`
+  (enforced by `tests/command_surface.rs`). Choose the most specific
+  `AppError` variant available; if none fits and the failure recurs, add a
+  new variant rather than reaching for `AppError::Other` (which is
+  `#[deprecated]`).
+- **No `.map_err(|e| e.to_string())` in command bodies.** The `From<E> for
+  AppError` impls cover `io::Error`, `reqwest::Error`, `serde_json::Error`,
+  `zip::result::ZipError`, `broadcast::SendError<T>`, `tauri::Error`, and
+  `tokio::time::error::Elapsed` — `?` should just work. When it doesn't, use
+  `.map_err(AppError::X)` with a specific variant. The private helpers
+  called from Rhai bindings (`send_hid_*`, `run_control_op`, etc.) keep the
+  `Result<_, String>` surface because `Box<rhai::EvalAltResult>: From<String>`;
+  see `tests/command_surface.rs::no_stringly_error_erasure_in_command_bodies`
+  for the exempted set.
+- **No `.unwrap()` in command paths.**
 - **Locks are short.** Never hold a `parking_lot::Mutex` across an `.await`.
   Clippy will yell (`clippy::await_holding_lock`) once enabled.
 - **Windows subprocess flag** `CREATE_NO_WINDOW` must be set on every
