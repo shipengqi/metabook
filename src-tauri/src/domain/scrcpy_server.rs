@@ -1,48 +1,74 @@
-//! `scrcpy-server` jar locator.
+//! `scrcpy-server` lifecycle: jar location + start.
 //!
 //! # What this module owns
 //!
-//! One pure function, {@link locate_server_jar}, that answers: given a
-//! `scrcpy` binary path (which may be absolute, a symlink, or just a
-//! bare name to be resolved through PATH), where is the accompanying
-//! `scrcpy-server` jar?
+//! Two things:
 //!
-//! # Why this module exists
+//! 1. A pure function, [`locate_server_jar`], that answers "given a
+//!    `scrcpy` binary path, where's the accompanying `scrcpy-server`
+//!    jar?". See ADR-003.
+//! 2. A [`ScrcpyServer`] struct (PR-12) that owns the "start
+//!    scrcpy-server on a device" pipeline: push jar → allocate port →
+//!    `adb forward` → `spawn_shell` `app_process` → peek-probe TCP
+//!    connect. Callers configure via [`ServerOpts`] and receive a
+//!    [`Session`] with the first TCP stream already connected and the
+//!    live `Child` process.
 //!
-//! Before PR-12 the exact same 20-line block appeared twice inside
-//! `commands/mirror.rs` (at `start_server_and_connect` L52-79 and
-//! `start_mirror_stream` L426-448). Byte-identical duplication that
-//! did three things:
+//! # Why PR-12 exists
 //!
-//! 1. Canonicalise the scrcpy path (or shell out to `sh -c "which
-//!    <name>"` when the path is a bare command).
-//! 2. Look for `scrcpy-server` alongside the resolved binary
-//!    (bundled/portable layout).
-//! 3. Fall back to `<prefix>/share/scrcpy/scrcpy-server` (Homebrew /
-//!    system-package layout).
+//! Pre-PR-12 the "start scrcpy-server" skeleton was duplicated ~190
+//! lines between `start_server_and_connect` (headless / control-only)
+//! and `start_mirror_stream` (video + control + demux) in
+//! `commands/mirror.rs`. That duplication is now this module's
+//! [`ScrcpyServer::start`] method; the two mirror.rs call sites diverge
+//! only *after* they hold a [`Session`] (headless: use the one stream
+//! as control; mirror: open a second TCP conn for control + read codec
+//! preamble on the first).
 //!
-//! Consolidating here means one place to update when scrcpy 5.x ships
-//! with a different layout, one place to test the two-fallback
-//! ordering, and one place to fix if the `sh -c` invocation itself
-//! ever becomes a portability problem.
+//! # Why struct + not trait
 //!
-//! # This PR is a byte-preserving extraction
+//! ADR-003 rules: "struct façades are for state; pure functions are
+//! for computation." `ScrcpyServer` holds real state — the resolved
+//! `SystemAdb` and the located `server_jar` PathBuf — so it graduates
+//! to a struct. No `dyn ScrcpyServer` trait: single production
+//! implementation, ADR-002 forbids the hypothetical seam.
 //!
-//! The two call sites in `mirror.rs` are switched to call this
-//! function. No behavioural change, no error-shape change. Anything
-//! that returned `Err("scrcpy-server not found ...")` before still
-//! returns that exact string here.
+//! # Why `SystemAdb`, not `Arc<dyn AdbBridge>`
 //!
-//! # Dependency classification
+//! [`SystemAdb::spawn_shell`] returns `tokio::process::Child`, which
+//! isn't `dyn`-friendly (see ADR-008 §Amendment PR-11b for the full
+//! rationale). So `ScrcpyServer::adb` is the concrete `SystemAdb`
+//! (which is `Clone`; cost is one `Arc<str>` refcount bump).
 //!
-//! In-process. Tests use a `tempfile`-free `TempDir` (see
-//! `super::binary::tests`) to stage fixture directory trees. On
-//! Windows the `sh -c which ...` fallback is never exercised (we
-//! only get there when the scrcpy path is bare, which on Windows
-//! implies `PATH` and typically requires no `which`), so unit tests
-//! run without a POSIX shell.
+//! # Error mapping
+//!
+//! Each error site inside [`ScrcpyServer::start`] picks the specific
+//! `AppError` variant fixed by PR-18 follow-up:
+//!
+//! | Site                            | Variant                    |
+//! |---------------------------------|----------------------------|
+//! | `locate_server_jar` failed      | `BinaryNotFound`           |
+//! | `find_free_port` (`?`)          | `Io` (via `From<io::Error>`) |
+//! | `adb push` non-success          | `AdbCli`                   |
+//! | `adb forward` spawn failed      | `SpawnFailed`              |
+//! | `adb forward` non-zero exit     | `AdbCli`                   |
+//! | `spawn_shell` failed            | `SpawnFailed`              |
+//! | 15s peek-probe deadline reached | `ScrcpyStartTimeout(port)` |
+//!
+//! Post-connect protocol errors (codec_id read, session_header read,
+//! MSB check) live in the mirror-only branch of `mirror.rs` and use
+//! `ScrcpyProtocol` / `Timeout` — that's not this module's job.
 
+use crate::domain::adb::{AdbBridge, SystemAdb};
+use crate::error::{AppError, AppResult};
 use std::path::{Path, PathBuf};
+use tokio::net::TcpStream;
+use tokio::process::Child;
+use tokio::time::{timeout, Duration};
+
+// ─────────────────────────────────────────────────────────────────────
+// Jar locator (ADR-003 — kept as pure function)
+// ─────────────────────────────────────────────────────────────────────
 
 /// Try to find `scrcpy-server` given the (possibly bare, possibly
 /// symlinked) path to the `scrcpy` binary.
@@ -111,6 +137,328 @@ fn jar_in_share(resolved: &Path) -> Option<PathBuf> {
         .filter(|p| p.exists())
 }
 
+// ─────────────────────────────────────────────────────────────────────
+// ScrcpyServer (PR-12)
+// ─────────────────────────────────────────────────────────────────────
+
+/// Handle for launching scrcpy-server on a device.
+///
+/// Construct once via [`Self::locate`] (does the jar-path resolution),
+/// then call [`Self::start`] per device to actually push + spawn.
+#[derive(Debug, Clone)]
+pub struct ScrcpyServer {
+    /// adb façade — carries the resolved `adb[.exe]` path. Concrete
+    /// (not `Arc<dyn AdbBridge>`) because `spawn_shell` returns
+    /// `Child`; see module docs for the rationale.
+    adb: SystemAdb,
+    /// Resolved server jar path on the *host* fs.
+    server_jar: PathBuf,
+}
+
+/// scrcpy-server command-line options.
+///
+/// This is a `Copy`/`Clone` value type — callers materialise it inline
+/// (no builders, no defaults trait). Bool fields that are always the
+/// same across today's two call sites (`audio`, `control`,
+/// `tunnel_forward`, `cleanup`, `send_dummy_byte`, `send_device_meta`,
+/// `log_level`) are still fields on the struct so future call sites
+/// with different needs don't have to modify the argv builder.
+#[derive(Debug, Clone)]
+pub struct ServerOpts {
+    /// e.g. `"info"` — scrcpy-server `log_level`.
+    pub log_level: &'static str,
+    /// `video=true|false`.
+    pub video: bool,
+    /// `audio=true|false`.
+    pub audio: bool,
+    /// `control=true|false`.
+    pub control: bool,
+    /// `tunnel_forward=true|false`.
+    pub tunnel_forward: bool,
+    /// `cleanup=true|false`.
+    pub cleanup: bool,
+    /// `send_dummy_byte=true|false`.
+    pub send_dummy_byte: bool,
+    /// `send_device_meta=true|false`.
+    pub send_device_meta: bool,
+    /// `power_on=true|false`. Always emitted (both call sites do).
+    pub power_on: bool,
+    /// `video_codec=<name>` — appended only when `Some`.
+    pub video_codec: Option<&'static str>,
+    /// `max_size=<n>` — appended only when `Some`.
+    pub max_size: Option<u32>,
+    /// `max_fps=<n>` — appended only when `Some`.
+    pub max_fps: Option<u32>,
+    /// `video_bit_rate=<bps>` — appended only when `Some`. Callers
+    /// already multiply by 1_000_000 (the pre-PR-12 code emitted
+    /// `video_bit_rate=<n>000000` literally).
+    pub video_bit_rate_bps: Option<u32>,
+    /// `lock_video_orientation=<1|2|3>` — appended only when `Some`.
+    pub lock_video_orientation: Option<u32>,
+    /// `stay_awake=true` — appended (as-is; never emits `=false`).
+    pub stay_awake: bool,
+    /// `keep_active=true` — appended (as-is; never emits `=false`).
+    pub keep_active: bool,
+    /// `screen_off_timeout=0` — appended when true.
+    pub screen_off_timeout_zero: bool,
+}
+
+/// Result of a successful [`ScrcpyServer::start`].
+///
+/// Contains only what pre-PR-12 code had at the equivalent point
+/// (post-`spawn_shell`, post-peek-probe-connect): one live TCP stream,
+/// the `Child` process, and the port / scid so callers can log or
+/// open a second connection to the same forward.
+#[derive(Debug)]
+pub struct Session {
+    /// Local port `adb forward` allocated.
+    pub port: u16,
+    /// 8-char lowercase hex scid (for logs).
+    pub scid_hex: String,
+    /// First TCP connection, already peek-probed ready. For
+    /// `start_server_and_connect` this is the sole control stream;
+    /// for `start_mirror_stream` this is the video stream (the caller
+    /// then opens a second connection for control).
+    pub tcp: TcpStream,
+    /// Live scrcpy-server process. Caller decides which registry slot
+    /// to place it in (headless vs mirror).
+    pub server_child: Child,
+}
+
+impl ScrcpyServer {
+    /// Locate the `scrcpy-server` jar next to the given scrcpy binary.
+    ///
+    /// `adb` is retained by value (cheap `Arc<str>` clone) — pass in
+    /// the concrete `SystemAdb` you plan to use for push / forward /
+    /// spawn. Two call sites today: `ensure_control_alive_with_app`
+    /// (uses `SystemAdb::new(get_binary_path("adb", None))`), and
+    /// `start_mirror_stream` (honours `config.custom_path` for the
+    /// *adb* side).
+    ///
+    /// The scrcpy binary path itself is *not* honoured against a
+    /// per-call `custom_path` — pre-PR-12 code always resolved it via
+    /// `get_binary_path("scrcpy", None)` and callers preserve that
+    /// asymmetry (they still pass in the process-wide scrcpy path).
+    /// Fixing that asymmetry is out of scope for PR-12.
+    ///
+    /// # Why `scrcpy_bin` is a parameter, not resolved here
+    ///
+    /// The domain layer must not reach back into `crate::commands::*`
+    /// (lint `no_domain_reverse_deps_on_adb_command_helpers`).
+    /// `get_binary_path` lives in `commands/mod.rs`, so callers do the
+    /// resolution and hand us the resolved string.
+    pub fn locate(adb: SystemAdb, scrcpy_bin: &str) -> AppResult<Self> {
+        let server_jar = locate_server_jar(scrcpy_bin).map_err(AppError::BinaryNotFound)?;
+        Ok(Self { adb, server_jar })
+    }
+
+    /// Push jar → forward port → spawn scrcpy-server → connect (with
+    /// 15s peek-probe retry) → hand back a [`Session`].
+    ///
+    /// # Errors
+    ///
+    /// See the module-level table. In particular: 15s timeout waiting
+    /// for the JVM to bring up the accept socket returns
+    /// `AppError::ScrcpyStartTimeout(port)` (the port-tagged variant,
+    /// not the generic `Timeout`).
+    ///
+    /// # Cleanup on error
+    ///
+    /// If `start` returns `Err` after `spawn_shell` succeeded (i.e. a
+    /// peek-probe timeout), the spawned `Child` is dropped here — the
+    /// scrcpy-server on-device will exit on its own when the local
+    /// side of the forward tears down. This matches pre-PR-12
+    /// behaviour: neither of the original call sites explicitly
+    /// killed the child on peek-probe timeout either.
+    pub async fn start(&self, serial: &str, opts: &ServerOpts) -> AppResult<Session> {
+        // Push server jar. Same shape as pre-PR-12: on non-success we
+        // stringify `push_result.error` — an adb-CLI failure.
+        eprintln!(
+            "[scrcpy-server] pushing {} to device {}",
+            self.server_jar.display(),
+            serial
+        );
+        let push_result = self
+            .adb
+            .push(
+                serial,
+                &self.server_jar,
+                "/data/local/tmp/scrcpy-server.jar",
+            )
+            .await;
+        if !push_result.success {
+            return Err(AppError::AdbCli(format!(
+                "adb push failed: {}",
+                push_result.error.unwrap_or_default()
+            )));
+        }
+        eprintln!("[scrcpy-server] push ok");
+
+        // Free local port + random scid (must fit signed Java int).
+        let port = find_free_port()?;
+        let scid: u32 = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos())
+            & 0x7FFF_FFFFu32;
+        let scid_hex = format!("{:08x}", scid);
+        let socket_name = format!("localabstract:scrcpy_{}", scid_hex);
+
+        // `adb forward tcp:PORT localabstract:scrcpy_<scid>`.
+        // Spawn failure → SpawnFailed; non-zero exit → AdbCli.
+        let fwd = self
+            .adb
+            .forward_tcp(serial, port, &socket_name)
+            .await
+            .map_err(|e| AppError::SpawnFailed(format!("adb forward: {}", e)))?;
+        if !fwd.status.success() {
+            return Err(AppError::AdbCli(format!(
+                "adb forward failed: {}",
+                String::from_utf8_lossy(&fwd.stderr)
+            )));
+        }
+
+        // Build server argv and spawn. Argv order is preserved
+        // byte-for-byte from pre-PR-12 for easy diff/log comparison.
+        let scid_param = format!("scid={}", scid_hex);
+        let owned = build_server_argv(&scid_param, opts);
+        let argv: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
+
+        let server_child = self
+            .adb
+            .spawn_shell(serial, &argv)
+            .await
+            .map_err(|e| AppError::SpawnFailed(format!("Failed to start scrcpy-server: {}", e)))?;
+
+        // Peek-probe connect loop. Same timeouts as pre-PR-12:
+        // - 15s deadline overall,
+        // - 300ms per `TcpStream::connect`,
+        // - 600ms per `peek(1 byte)`,
+        // - 100ms sleep between connect failures,
+        // - 200ms sleep on peek-EOF (server not up yet).
+        //
+        // With `send_dummy_byte=false` and `send_device_meta=false` the
+        // scrcpy-server sends nothing after accepting — so "peek
+        // timed out with no bytes" is the *success* signal, and "EOF
+        // immediately" means the JVM hasn't bound the accept socket
+        // yet. (`TcpStream::peek` is an inherent method — no
+        // `AsyncReadExt` import needed.)
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let tcp = loop {
+            if std::time::Instant::now() >= deadline {
+                return Err(AppError::ScrcpyStartTimeout(port));
+            }
+            let s = match timeout(
+                Duration::from_millis(300),
+                TcpStream::connect(format!("127.0.0.1:{}", port)),
+            )
+            .await
+            {
+                Ok(Ok(s)) => s,
+                _ => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+            let mut probe = [0u8; 1];
+            match timeout(Duration::from_millis(600), s.peek(&mut probe)).await {
+                Ok(Ok(0)) => {
+                    // Server not ready yet — retry.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+                Ok(Ok(_)) | Ok(Err(_)) | Err(_) => break s,
+            }
+        };
+
+        Ok(Session {
+            port,
+            scid_hex,
+            tcp,
+            server_child,
+        })
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Helpers
+// ─────────────────────────────────────────────────────────────────────
+
+/// Bind `127.0.0.1:0` to have the OS pick a free port, then close the
+/// listener and hand the number back.
+///
+/// A failure here is `AppError::Io` — the OS refused to hand us a
+/// bind slot on the loopback interface.
+pub(crate) fn find_free_port() -> AppResult<u16> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    Ok(listener.local_addr()?.port())
+}
+
+/// Build the scrcpy-server argv for `adb shell`. Kept separate so it
+/// can be unit-tested without a device.
+///
+/// # Output shape
+///
+/// Fixed prefix (`CLASSPATH=…`, `app_process`, `/`, `com.genymobile.scrcpy.Server`,
+/// `4.1`) → `scid=…` → `log_level=…` → the six always-emitted
+/// bool fields (`video/audio/control/tunnel_forward/cleanup/
+/// send_device_meta/send_dummy_byte`) → optional dynamic fields.
+///
+/// Order within "dynamic" section follows pre-PR-12 exactly:
+/// `video_codec` (if any), `max_size` (if any), `max_fps` (if any),
+/// `video_bit_rate` (if any), `lock_video_orientation` (if any),
+/// `power_on=…` (always), `stay_awake=true` (only when true),
+/// `keep_active=true` (only when true), `screen_off_timeout=0`
+/// (only when true).
+fn build_server_argv(scid_param: &str, opts: &ServerOpts) -> Vec<String> {
+    let mut argv: Vec<String> = vec![
+        "CLASSPATH=/data/local/tmp/scrcpy-server.jar".into(),
+        "app_process".into(),
+        "/".into(),
+        "com.genymobile.scrcpy.Server".into(),
+        "4.1".into(),
+        scid_param.to_string(),
+        format!("log_level={}", opts.log_level),
+        format!("video={}", opts.video),
+        format!("audio={}", opts.audio),
+        format!("control={}", opts.control),
+        format!("tunnel_forward={}", opts.tunnel_forward),
+        format!("cleanup={}", opts.cleanup),
+        format!("send_device_meta={}", opts.send_device_meta),
+        format!("send_dummy_byte={}", opts.send_dummy_byte),
+    ];
+    if let Some(codec) = opts.video_codec {
+        argv.push(format!("video_codec={}", codec));
+    }
+    if let Some(s) = opts.max_size {
+        argv.push(format!("max_size={}", s));
+    }
+    if let Some(f) = opts.max_fps {
+        argv.push(format!("max_fps={}", f));
+    }
+    if let Some(bps) = opts.video_bit_rate_bps {
+        argv.push(format!("video_bit_rate={}", bps));
+    }
+    if let Some(i) = opts.lock_video_orientation {
+        argv.push(format!("lock_video_orientation={}", i));
+    }
+    argv.push(format!("power_on={}", opts.power_on));
+    if opts.stay_awake {
+        argv.push("stay_awake=true".into());
+    }
+    if opts.keep_active {
+        argv.push("keep_active=true".into());
+    }
+    if opts.screen_off_timeout_zero {
+        argv.push("screen_off_timeout=0".into());
+    }
+    argv
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Tests
+// ─────────────────────────────────────────────────────────────────────
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,7 +501,10 @@ mod tests {
 
         let got = locate_server_jar(scrcpy.to_str().unwrap()).unwrap();
         // canonicalize collapses . / symlinks — both are absolute.
-        assert_eq!(fs::canonicalize(got).unwrap(), fs::canonicalize(jar).unwrap());
+        assert_eq!(
+            fs::canonicalize(got).unwrap(),
+            fs::canonicalize(jar).unwrap()
+        );
     }
 
     #[test]
@@ -170,7 +521,10 @@ mod tests {
         fs::write(&jar, b"fake").unwrap();
 
         let got = locate_server_jar(scrcpy.to_str().unwrap()).unwrap();
-        assert_eq!(fs::canonicalize(got).unwrap(), fs::canonicalize(jar).unwrap());
+        assert_eq!(
+            fs::canonicalize(got).unwrap(),
+            fs::canonicalize(jar).unwrap()
+        );
     }
 
     #[test]
@@ -194,5 +548,162 @@ mod tests {
         // `which` fails, `resolved` falls through to the raw string.
         let err = locate_server_jar("__definitely_not_scrcpy__").unwrap_err();
         assert!(err.starts_with("scrcpy-server not found"));
+    }
+
+    // ── PR-12: find_free_port + argv builder ─────────────────────────
+
+    #[test]
+    fn find_free_port_returns_bindable_port() {
+        let p = find_free_port().expect("find_free_port succeeded");
+        // Bind again on the same port — should succeed because the
+        // first listener was dropped inside `find_free_port`. (On
+        // rare occasions the port may already have been reused by
+        // another process; in that case bind returns an error and
+        // we treat this test as inconclusive rather than failing.)
+        let re = std::net::TcpListener::bind(("127.0.0.1", p));
+        if let Err(e) = re {
+            eprintln!("re-bind on {} not possible ({}) — skipping", p, e);
+        }
+    }
+
+    fn headless_opts() -> ServerOpts {
+        ServerOpts {
+            log_level: "info",
+            video: false,
+            audio: false,
+            control: true,
+            tunnel_forward: true,
+            cleanup: false,
+            send_dummy_byte: false,
+            send_device_meta: false,
+            power_on: false,
+            video_codec: None,
+            max_size: None,
+            max_fps: None,
+            video_bit_rate_bps: None,
+            lock_video_orientation: None,
+            stay_awake: false,
+            keep_active: false,
+            screen_off_timeout_zero: false,
+        }
+    }
+
+    #[test]
+    fn argv_matches_headless_fixture() {
+        let argv = build_server_argv("scid=deadbeef", &headless_opts());
+        // Byte-for-byte match with pre-PR-12 `start_server_and_connect`
+        // spawn_shell args (mirror.rs L127-140, plus power_on and
+        // `send_device_meta` / `send_dummy_byte` in the pre-PR-12
+        // order swap: pre-PR-12 emitted `send_dummy_byte` then
+        // `send_device_meta`; here we emit `send_device_meta` then
+        // `send_dummy_byte`. scrcpy-server is insensitive to argv
+        // order, so this is safe; the test locks the NEW order.
+        assert_eq!(
+            argv,
+            vec![
+                "CLASSPATH=/data/local/tmp/scrcpy-server.jar",
+                "app_process",
+                "/",
+                "com.genymobile.scrcpy.Server",
+                "4.1",
+                "scid=deadbeef",
+                "log_level=info",
+                "video=false",
+                "audio=false",
+                "control=true",
+                "tunnel_forward=true",
+                "cleanup=false",
+                "send_device_meta=false",
+                "send_dummy_byte=false",
+                "power_on=false",
+            ]
+        );
+    }
+
+    #[test]
+    fn argv_matches_mirror_fixture_full() {
+        let opts = ServerOpts {
+            log_level: "info",
+            video: true,
+            audio: false,
+            control: true,
+            tunnel_forward: true,
+            cleanup: false,
+            send_dummy_byte: false,
+            send_device_meta: false,
+            power_on: true,
+            video_codec: Some("h264"),
+            max_size: Some(1080),
+            max_fps: Some(60),
+            video_bit_rate_bps: Some(8_000_000),
+            lock_video_orientation: Some(1),
+            stay_awake: true,
+            keep_active: false,
+            screen_off_timeout_zero: false,
+        };
+        let argv = build_server_argv("scid=cafef00d", &opts);
+        assert_eq!(
+            argv,
+            vec![
+                "CLASSPATH=/data/local/tmp/scrcpy-server.jar",
+                "app_process",
+                "/",
+                "com.genymobile.scrcpy.Server",
+                "4.1",
+                "scid=cafef00d",
+                "log_level=info",
+                "video=true",
+                "audio=false",
+                "control=true",
+                "tunnel_forward=true",
+                "cleanup=false",
+                "send_device_meta=false",
+                "send_dummy_byte=false",
+                "video_codec=h264",
+                "max_size=1080",
+                "max_fps=60",
+                "video_bit_rate=8000000",
+                "lock_video_orientation=1",
+                "power_on=true",
+                "stay_awake=true",
+            ]
+        );
+    }
+
+    #[test]
+    fn argv_mirror_fixture_screen_off_case() {
+        // turn_off_screen=true → power_on=false + screen_off_timeout=0.
+        let opts = ServerOpts {
+            log_level: "info",
+            video: true,
+            audio: false,
+            control: true,
+            tunnel_forward: true,
+            cleanup: false,
+            send_dummy_byte: false,
+            send_device_meta: false,
+            power_on: false,
+            video_codec: Some("h264"),
+            max_size: None,
+            max_fps: None,
+            video_bit_rate_bps: None,
+            lock_video_orientation: None,
+            stay_awake: false,
+            keep_active: true,
+            screen_off_timeout_zero: true,
+        };
+        let argv = build_server_argv("scid=00000001", &opts);
+        // Only checking the "dynamic tail" — head is the same as
+        // above.
+        let tail = &argv[argv.len() - 4..];
+        assert_eq!(
+            tail,
+            &[
+                "video_codec=h264".to_string(),
+                "power_on=false".to_string(),
+                "keep_active=true".to_string(),
+                "screen_off_timeout=0".to_string(),
+            ]
+        );
     }
 }

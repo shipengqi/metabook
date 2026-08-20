@@ -4,7 +4,7 @@ use crate::domain::registry::{CleanupScope, DeviceRegistry, MirrorSlotEntry};
 use crate::scrcpy::control_msg::ScrcpyControlMsg;
 use crate::scrcpy::control_socket::ControlSocket;
 use crate::scrcpy::constant::{MotionEventAction, MotionEventButtons, Keycode, KeyEventAction, MetaState};
-use crate::domain::scrcpy_server::locate_server_jar;
+use crate::domain::scrcpy_server::{ScrcpyServer, ServerOpts, Session};
 use crate::error::{AppError, AppResult};
 use tokio::net::TcpStream;
 use tokio::time::{timeout, Duration};
@@ -19,15 +19,14 @@ use super::get_binary_path;
 // `AppError` variant directly (SpawnFailed / AdbCli / Timeout /
 // ScrcpyProtocol / BinaryNotFound). See `start_server_and_connect`
 // and `start_mirror_stream_inner` for the mapping in situ.
-
-/// Find a free local TCP port.
-fn find_free_port() -> AppResult<u16> {
-    // `?` uses `From<io::Error> for AppError` → `AppError::Io`, which
-    // is the closest fit — a failure here means the OS couldn't hand
-    // us a bind slot on 127.0.0.1:0.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    Ok(listener.local_addr()?.port())
-}
+//
+// PR-12: the "start scrcpy-server" pipeline (push jar → allocate
+// port → adb forward → spawn shell → peek-probe connect, ~190
+// duplicated lines) is now `ScrcpyServer::start` in
+// `crate::domain::scrcpy_server`. The two functions below diverge
+// only *after* they hold a `Session` — headless uses the sole TCP
+// as control; mirror opens a second TCP for control and reads the
+// video codec preamble on the first.
 
 /// Get device screen size via `adb shell wm size`.
 ///
@@ -65,119 +64,42 @@ async fn start_server_and_connect(
     device: &str,
     headless: bool,
 ) -> AppResult<()> {
-    // Find scrcpy-server next to the scrcpy binary (bundled/portable
-    // layout) or at `<prefix>/share/scrcpy/scrcpy-server` (Homebrew).
-    // See domain/scrcpy_server.rs for the two-fallback rationale.
+    // PR-12: the push-jar / find-port / adb-forward / spawn-shell /
+    // peek-probe pipeline lives in `ScrcpyServer::start`. See
+    // `domain/scrcpy_server.rs` for the error-variant mapping.
     let scrcpy_bin = get_binary_path("scrcpy", None);
-    let server_jar = locate_server_jar(&scrcpy_bin).map_err(AppError::BinaryNotFound)?;
-    let server_jar_str = server_jar.to_string_lossy().to_string();
-    eprintln!("[start_server] pushing {} to device {}", server_jar_str, device);
-
-    // Push server to device via `AdbBridge::push`.
-    let push_result = adb
-        .push(
+    let server = ScrcpyServer::locate(adb.clone(), &scrcpy_bin)?;
+    let session = server
+        .start(
             device,
-            std::path::Path::new(&server_jar_str),
-            "/data/local/tmp/scrcpy-server.jar",
+            &ServerOpts {
+                log_level: "info",
+                video: false,
+                audio: false,
+                control: true,
+                tunnel_forward: true,
+                cleanup: false,
+                send_dummy_byte: false,
+                send_device_meta: false,
+                power_on: false,
+                video_codec: None,
+                max_size: None,
+                max_fps: None,
+                video_bit_rate_bps: None,
+                lock_video_orientation: None,
+                stay_awake: false,
+                keep_active: false,
+                screen_off_timeout_zero: false,
+            },
         )
-        .await;
-    if !push_result.success {
-        // adb ran but push failed — stderr in `push_result.error`.
-        return Err(AppError::AdbCli(format!(
-            "adb push failed: {}",
-            push_result.error.unwrap_or_default()
-        )));
-    }
-    eprintln!("[start_server] push ok");
-
-    // Pick a free local port and a random scid (must fit in Java signed int, i.e. < 0x80000000)
-    let port = find_free_port()?;
-    let scid: u32 = (std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos()) & 0x7FFFFFFFu32;
-    let scid_hex = format!("{:08x}", scid);
-    let socket_name = format!("localabstract:scrcpy_{}", scid_hex);
-    // adb forward: spawn failure → SpawnFailed; non-zero exit → AdbCli.
-    let fwd = adb
-        .forward_tcp(device, port, &socket_name)
-        .await
-        .map_err(|e| AppError::SpawnFailed(format!("adb forward: {}", e)))?;
-    if !fwd.status.success() {
-        return Err(AppError::AdbCli(format!(
-            "adb forward failed: {}",
-            String::from_utf8_lossy(&fwd.stderr)
-        )));
-    }
-
-    // Start scrcpy-server in background via adb shell.
-    // send_device_meta=false and send_dummy_byte=false simplify the handshake:
-    // server sends nothing on connect, we just wait for control messages.
-    // stdin=null is critical: adb shell closes the remote shell when its stdin reaches EOF.
-    // Without it, the Tauri process's stdin (which may be closed) would kill the server.
-    //
-    // PR-11b: `SystemAdb::spawn_shell` is inherent, not on the trait —
-    // returning `Child` through a `Box<dyn ChildLike>` would be a
-    // hypothetical seam ADR-002 forbids.
-    let scid_param = format!("scid={}", scid_hex);
-    let server_child = adb
-        .spawn_shell(
-            device,
-            &[
-                "CLASSPATH=/data/local/tmp/scrcpy-server.jar",
-                "app_process", "/",
-                "com.genymobile.scrcpy.Server", "4.1",
-                &scid_param,
-                "log_level=info",
-                "video=false",
-                "audio=false",
-                "control=true",
-                "tunnel_forward=true",
-                "power_on=false",
-                "cleanup=false",
-                "send_dummy_byte=false",
-                "send_device_meta=false",
-            ],
-        )
-        .await
-        .map_err(|e| AppError::SpawnFailed(format!("Failed to start scrcpy-server: {}", e)))?;
+        .await?;
+    let Session { port, tcp: stream, server_child, .. } = session;
 
     // Store the server process so it gets cleaned up later.
     // PR-14c: the pre-refactor `__headless__<serial>` prefix key is now
     // encoded in the `DeviceSlot::headless_server` field.
     registry.insert_headless_child(device, server_child);
 
-    // Connect with retry (JVM takes ~500ms to init).
-    // With send_dummy_byte=false and send_device_meta=false the server sends
-    // nothing after accepting — use a peek probe to distinguish "server not
-    // ready yet" (EOF, connection closed immediately) from "server ready and
-    // silently waiting" (peek times out with no bytes available).
-    use tokio::io::AsyncReadExt;
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    let stream = loop {
-        if std::time::Instant::now() >= deadline {
-            // Port-specific scrcpy-server timeout — the one AppError
-            // variant whose payload is a port number.
-            return Err(AppError::ScrcpyStartTimeout(port));
-        }
-        let s = match timeout(
-            Duration::from_millis(300),
-            TcpStream::connect(format!("127.0.0.1:{}", port)),
-        ).await {
-            Ok(Ok(s)) => s,
-            _ => { tokio::time::sleep(Duration::from_millis(100)).await; continue; }
-        };
-        let mut probe = [0u8; 1];
-        match timeout(Duration::from_millis(600), s.peek(&mut probe)).await {
-            Ok(Ok(0)) => {
-                // EOF: server closed the connection — JVM not ready yet, retry
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                continue;
-            }
-            // Timeout (no bytes, server sends nothing) or data → server ready
-            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => break s,
-        }
-    };
     let (read_half, write_half) = stream.into_split();
 
     let (tx, rx) = broadcast::channel::<ScrcpyControlMsg>(64);
@@ -201,6 +123,7 @@ async fn start_server_and_connect(
     let read_token_child = read_token.clone();
     let read_device_log = device_log.clone();
     tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
         let mut rh = read_half;
         let mut buf = [0u8; 256];
         loop {
@@ -445,117 +368,47 @@ pub async fn start_mirror_stream(
         .evict_and_shutdown(&bridge, &device, CleanupScope::MIRROR_SERVER)
         .await;
 
-    // Locate scrcpy-server jar (see domain/scrcpy_server.rs).
+    // PR-12: push jar / port / forward / spawn / peek-probe collapsed
+    // into `ScrcpyServer::start`. tunnel_forward=true means the server
+    // does `localServerSocket.accept()` in order (video, control), so
+    // the first TCP conn returned in `Session.tcp` is the video stream;
+    // the second TCP conn we open below (5s timeout, no peek loop) is
+    // the control stream.
     let scrcpy_bin = get_binary_path("scrcpy", None);
-    let server_jar = locate_server_jar(&scrcpy_bin).map_err(AppError::BinaryNotFound)?;
-    let server_jar_str = server_jar.to_string_lossy().to_string();
-
-    // Push server to device via `AdbBridge::push`.
-    let push_result = sys_adb
-        .push(
-            &device,
-            std::path::Path::new(&server_jar_str),
-            "/data/local/tmp/scrcpy-server.jar",
-        )
-        .await;
-    if !push_result.success {
-        return Err(AppError::AdbCli(format!(
-            "adb push failed: {}",
-            push_result.error.unwrap_or_default()
-        )));
-    }
-
-    let port = find_free_port()?;
-    let scid: u32 = (std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos()) & 0x7FFFFFFFu32;
-    let scid_hex = format!("{:08x}", scid);
-    let socket_name = format!("localabstract:scrcpy_{}", scid_hex);
-
-    let fwd = sys_adb
-        .forward_tcp(&device, port, &socket_name)
-        .await
-        .map_err(|e| AppError::SpawnFailed(format!("adb forward: {}", e)))?;
-    if !fwd.status.success() {
-        return Err(AppError::AdbCli(format!(
-            "adb forward failed: {}",
-            String::from_utf8_lossy(&fwd.stderr)
-        )));
-    }
-
-    // Start scrcpy-server with video=true, control=true
-    // tunnel_forward=true: server does localServerSocket.accept() in order: video, control
-    // We will make two TCP connections: first for video, second for control
-    let scid_param = format!("scid={}", scid_hex);
-    // Build dynamic scrcpy-server args from config. `spawn_shell`
-    // prepends `-s <device> shell` for us — `server_args` is just the
-    // shell command's argv.
-    let mut server_args: Vec<String> = vec![
-        "CLASSPATH=/data/local/tmp/scrcpy-server.jar".into(),
-        "app_process".into(), "/".into(),
-        "com.genymobile.scrcpy.Server".into(), "4.1".into(),
-        scid_param.clone(),
-        "log_level=info".into(),
-        "video=true".into(),
-        "audio=false".into(),
-        "control=true".into(),
-        "tunnel_forward=true".into(),
-        "cleanup=false".into(),
-        "send_device_meta=false".into(),
-        "send_dummy_byte=false".into(),
-        // Explicitly request H.264 so we never silently get H.265/AV1 on
-        // devices that prefer a different codec by default.
-        "video_codec=h264".into(),
-    ];
-    if let Some(s) = config.max_size { if s > 0 { server_args.push(format!("max_size={}", s)); } }
-    if let Some(f) = config.max_fps  { if f > 0 { server_args.push(format!("max_fps={}", f)); } }
-    if let Some(b) = config.bitrate  { if b > 0 { server_args.push(format!("video_bit_rate={}000000", b)); } }
-    if let Some(r) = config.rotation {
-        let idx = match r { 90 => Some(1u32), 180 => Some(2), 270 => Some(3), _ => None };
-        if let Some(i) = idx { server_args.push(format!("lock_video_orientation={}", i)); }
-    }
-    let power_on = if config.turn_off_screen.unwrap_or(false) { "false" } else { "true" };
-    server_args.push(format!("power_on={}", power_on));
-    if config.stay_awake.unwrap_or(false)      { server_args.push("stay_awake=true".into()); }
-    if config.keep_active.unwrap_or(false)     { server_args.push("keep_active=true".into()); }
-    if config.turn_off_screen.unwrap_or(false) { server_args.push("screen_off_timeout=0".into()); }
-
-    // `spawn_shell` takes `&[&str]`; convert the owned Vec<String>.
-    let server_argv: Vec<&str> = server_args.iter().map(|s| s.as_str()).collect();
-    let server_child = sys_adb
-        .spawn_shell(&device, &server_argv)
-        .await
-        .map_err(|e| AppError::SpawnFailed(format!("Failed to start scrcpy-server: {}", e)))?;
+    let server = ScrcpyServer::locate(sys_adb.clone(), &scrcpy_bin)?;
+    let opts = ServerOpts {
+        log_level: "info",
+        video: true,
+        audio: false,
+        control: true,
+        tunnel_forward: true,
+        cleanup: false,
+        send_dummy_byte: false,
+        send_device_meta: false,
+        power_on: !config.turn_off_screen.unwrap_or(false),
+        // Explicitly request H.264 so we never silently get H.265/AV1
+        // on devices that prefer a different codec by default.
+        video_codec: Some("h264"),
+        max_size: config.max_size.filter(|s| *s > 0),
+        max_fps: config.max_fps.filter(|f| *f > 0),
+        video_bit_rate_bps: config
+            .bitrate
+            .filter(|b| *b > 0)
+            .map(|b| b.saturating_mul(1_000_000)),
+        lock_video_orientation: config.rotation.and_then(|r| match r {
+            90 => Some(1u32),
+            180 => Some(2),
+            270 => Some(3),
+            _ => None,
+        }),
+        stay_awake: config.stay_awake.unwrap_or(false),
+        keep_active: config.keep_active.unwrap_or(false),
+        screen_off_timeout_zero: config.turn_off_screen.unwrap_or(false),
+    };
+    let session = server.start(&device, &opts).await?;
+    let Session { port, tcp: video_stream, server_child, .. } = session;
 
     registry.insert_mirror_child(&device, server_child);
-
-    // Connect with retry (JVM takes ~500ms to init).
-    // After TCP connect, peek 1 byte with a short timeout:
-    //   - EOF (0 bytes)  → server not ready yet, retry
-    //   - timeout        → server is ready (send_dummy_byte=false so nothing expected)
-    use tokio::io::AsyncReadExt;
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    let video_stream = loop {
-        if std::time::Instant::now() >= deadline {
-            return Err(AppError::ScrcpyStartTimeout(port));
-        }
-        let s = match timeout(
-            Duration::from_millis(300),
-            TcpStream::connect(format!("127.0.0.1:{}", port)),
-        ).await {
-            Ok(Ok(s)) => s,
-            _ => { tokio::time::sleep(Duration::from_millis(100)).await; continue; }
-        };
-        let mut probe = [0u8; 1];
-        match timeout(Duration::from_millis(600), s.peek(&mut probe)).await {
-            Ok(Ok(0)) => {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                continue;
-            }
-            Ok(Ok(_)) | Ok(Err(_)) | Err(_) => break s,
-        }
-    };
 
     // Second connection: control socket (server accepts video first, then control).
     // Outer `?` catches the 5s timeout → AppError::Timeout via
@@ -566,6 +419,8 @@ pub async fn start_mirror_stream(
         TcpStream::connect(format!("127.0.0.1:{}", port)),
     ).await??;
 
+    // `read_exact` / `read` below require `AsyncReadExt` in scope.
+    use tokio::io::AsyncReadExt;
     let (mut read_half, write_half) = video_stream.into_split();
 
     // Protocol (from scrcpy demuxer.c):
