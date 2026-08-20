@@ -37,6 +37,8 @@ export type AppErrorKind =
     | 'scrcpyProtocol'
     | 'script'
     | 'invalidConfig'
+    | 'pathResolve'
+    | 'windowInit'
     | 'io'
     | 'network'
     | 'other';

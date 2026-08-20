@@ -107,6 +107,19 @@ pub enum AppError {
     #[error("invalid config: {0}")]
     InvalidConfig(String),
 
+    /// A Tauri-side path resolver (`Manager::path().video_dir()`,
+    /// `.download_dir()`, `.resource_dir()`, etc.) failed. Emitted
+    /// for user-visible directories the app couldn't locate on the
+    /// host filesystem.
+    #[error("path resolver failed: {0}")]
+    PathResolve(String),
+
+    /// Failed to open / build / show a Tauri webview window
+    /// (typically `WebviewWindowBuilder::build`). Emitted from
+    /// `open_device_window` when the OS refuses window creation.
+    #[error("window init failed: {0}")]
+    WindowInit(String),
+
     /// Filesystem or process IO. Bare string form so it's
     /// `Serialize`; the source `io::Error` is preserved in the
     /// `Debug` output but not in the wire shape (io::Error is not
@@ -119,17 +132,12 @@ pub enum AppError {
     #[error("network error: {0}")]
     Network(String),
 
-    /// Catch-all for legacy call sites we haven't given a better
-    /// variant yet. Prefer adding a specific variant when this
-    /// starts appearing in more than one place.
-    ///
-    /// Since PR-18 all commands migrated to `AppResult<T>` and this
-    /// variant is now a deprecated escape hatch — its presence in a
-    /// diff is a signal that a proper variant should be added.
-    #[deprecated(
-        since = "PR-18",
-        note = "add a specific variant instead — Other should not appear in new code"
-    )]
+    /// Catch-all reserved for genuinely unclassifiable failures.
+    /// PR-18 follow-up removed every production caller of this
+    /// variant. Kept in the enum (undeprecated) as a safety valve
+    /// for future variants that surface once and don't warrant
+    /// their own kind. Adding a new caller should still trigger a
+    /// review — prefer a specific variant.
     #[error("{0}")]
     Other(String),
 }
@@ -148,17 +156,20 @@ pub type AppResult<T> = Result<T, AppError>;
 //     let resp = reqwest::get(url).await?;        // reqwest    → AppError::Network
 //     let cfg  = serde_json::from_str::<Cfg>(s)?; // serde_json → AppError::InvalidConfig
 //     tx.send(msg)?;                              // broadcast  → AppError::DeviceNotConnected
-//     let win = builder.build()?;                 // tauri      → AppError::Other (transitional)
 //     tokio::time::timeout(dur, fut).await??;     // Elapsed    → AppError::Timeout
+//
+// `tauri::Error` intentionally has NO blanket `From` impl — the two
+// live call sites (`open_device_window`,
+// `Manager::path().video_dir()` / `.download_dir()`) each pick
+// `AppError::WindowInit` / `AppError::PathResolve` explicitly.
 //
 // A blanket `From<E: Display>` was intentionally NOT added — it would
 // swallow real types into `Other(...)` and undo the discriminability
 // this whole module exists to provide.
 //
-// The `From<String>` / `From<&str>` impls land in the deprecated
-// `Other` variant so that legacy sites can still bubble raw strings
-// during the transition; new code should build a specific variant
-// directly.
+// The PR-18-Amendment follow-up removed `From<String>` / `From<&str>`.
+// Legacy stringly-typed sites now stringify explicitly with
+// `.map_err(AppError::X)` at the boundary they cross.
 
 impl From<io::Error> for AppError {
     fn from(err: io::Error) -> Self {
@@ -175,25 +186,6 @@ impl From<reqwest::Error> for AppError {
 impl From<serde_json::Error> for AppError {
     fn from(err: serde_json::Error) -> Self {
         AppError::InvalidConfig(err.to_string())
-    }
-}
-
-// The `From<String>` / `From<&str>` impls below intentionally land in
-// the deprecated `Other` variant — they exist so legacy `?` sites and
-// `format!("…: {}", e)` bubbles can keep compiling during a
-// transition. New code should not lean on them; add a specific
-// `AppError::X` variant instead.
-#[allow(deprecated)]
-impl From<String> for AppError {
-    fn from(msg: String) -> Self {
-        AppError::Other(msg)
-    }
-}
-
-#[allow(deprecated)]
-impl From<&str> for AppError {
-    fn from(msg: &str) -> Self {
-        AppError::Other(msg.to_string())
     }
 }
 
@@ -215,17 +207,14 @@ impl<T> From<broadcast::error::SendError<T>> for AppError {
     }
 }
 
-// Tauri-side plumbing errors (`WebviewWindowBuilder::build`,
-// `Manager::path`, etc.). These are typically host-environment
-// failures rather than any of our domain classes, so they land in
-// the deprecated `Other` slot for now. If a specific class emerges
-// (e.g. window-init) it should get its own variant.
-#[allow(deprecated)]
-impl From<tauri::Error> for AppError {
-    fn from(err: tauri::Error) -> Self {
-        AppError::Other(err.to_string())
-    }
-}
+// Tauri-side plumbing errors don't get a blanket `From` impl. The
+// two live call sites — `open_device_window` and the
+// `Manager::path()` resolvers in `save_report` / `get_videos_dir` —
+// each pick the variant that matches their specific failure mode:
+// `AppError::WindowInit` for `WebviewWindowBuilder::build`,
+// `AppError::PathResolve` for `Manager::path().video_dir()` etc.
+// Add a specific `From` impl if a third call site emerges with the
+// same semantics.
 
 // tokio timeout elapsed → generic `Timeout`. Call sites that need
 // a port-tagged timeout should construct `ScrcpyStartTimeout(port)`
@@ -237,7 +226,6 @@ impl From<tokio::time::error::Elapsed> for AppError {
 }
 
 #[cfg(test)]
-#[allow(deprecated)]
 mod tests {
     use super::*;
 
@@ -266,6 +254,8 @@ mod tests {
             (AppError::ScrcpyProtocol("bad packet".into()), "scrcpyProtocol"),
             (AppError::Script("panic".into()), "script"),
             (AppError::InvalidConfig("missing port".into()), "invalidConfig"),
+            (AppError::PathResolve("Videos".into()), "pathResolve"),
+            (AppError::WindowInit("window init".into()), "windowInit"),
             (AppError::Io("permission denied".into()), "io"),
             (AppError::Network("timed out".into()), "network"),
             (AppError::Other("misc".into()), "other"),
@@ -355,14 +345,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn string_conversion_lands_in_other() {
-        let app: AppError = "legacy stringly-typed".to_string().into();
-        match app {
-            AppError::Other(msg) => assert_eq!(msg, "legacy stringly-typed"),
-            other => panic!("expected Other, got {other:?}"),
-        }
-    }
+    // PR-18 follow-up: `From<String>` / `From<&str>` were removed —
+    // no test to replace this one. String errors must now be
+    // explicitly classified with `.map_err(AppError::X)` at the
+    // boundary they cross.
 
     /// `AppResult` is a plain type alias, but `?` should compile
     /// through all our `From` impls. This is a compilation smoke test.

@@ -328,11 +328,10 @@ pub async fn download_scrcpy(window: Window) -> AppResult<()> {
 #[tauri::command]
 pub async fn get_videos_dir(app_handle: tauri::AppHandle) -> AppResult<String> {
     use tauri::Manager;
-    // `From<tauri::Error> for AppError` routes into the deprecated
-    // `Other` slot; that's acceptable transitionally — a future PR
-    // can promote a proper `AppError::Path` variant if this becomes
-    // common.
-    let dir = app_handle.path().video_dir()?;
+    let dir = app_handle
+        .path()
+        .video_dir()
+        .map_err(|e| AppError::PathResolve(format!("video_dir: {}", e)))?;
     Ok(dir.to_string_lossy().to_string())
 }
 
@@ -345,7 +344,10 @@ pub async fn save_report(
     use std::fs;
     use tauri::Manager;
 
-    let downloads = app_handle.path().download_dir()?;
+    let downloads = app_handle
+        .path()
+        .download_dir()
+        .map_err(|e| AppError::PathResolve(format!("download_dir: {}", e)))?;
 
     let path = downloads.join(&name);
     // `?` uses `From<io::Error>` → AppError::Io.

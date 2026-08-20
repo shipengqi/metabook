@@ -12,38 +12,21 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use super::get_binary_path;
 
-// Route the various `Result<T, String>` failure strings from
-// `start_server_and_connect` / `find_free_port` into a specific
-// AppError variant. These strings are all shaped like:
-//   "adb push failed: <stderr>"
-//   "Timed out waiting for scrcpy-server on port <port>"
-//   "Failed to connect control socket: <io>"
-//   "Failed to start scrcpy-server: <io>"
-// We match a prefix to pick the closest variant; a genuine unknown
-// falls into the deprecated `Other` slot so the migration is visible
-// in diffs when it happens.
-#[allow(deprecated)]
-fn classify_mirror_error(msg: String) -> AppError {
-    if msg.contains("Timed out") || msg.contains("timed out") || msg.starts_with("Timeout") {
-        AppError::Timeout(msg)
-    } else if msg.starts_with("adb push failed") || msg.starts_with("adb forward failed") {
-        AppError::AdbCli(msg)
-    } else if msg.starts_with("Failed to start scrcpy-server") {
-        AppError::SpawnFailed(msg)
-    } else if msg.starts_with("Failed to connect control socket")
-        || msg.starts_with("Failed to read")
-        || msg.starts_with("Expected session header")
-    {
-        AppError::ScrcpyProtocol(msg)
-    } else {
-        AppError::Other(msg)
-    }
-}
+// PR-18 follow-up: the private helpers in this module used to
+// return `Result<_, String>` and rely on a `classify_mirror_error`
+// prefix-matching seam at the command boundary. That classifier
+// has been removed — each error site now constructs the specific
+// `AppError` variant directly (SpawnFailed / AdbCli / Timeout /
+// ScrcpyProtocol / BinaryNotFound). See `start_server_and_connect`
+// and `start_mirror_stream_inner` for the mapping in situ.
 
 /// Find a free local TCP port.
-fn find_free_port() -> Result<u16, String> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-    Ok(listener.local_addr().map_err(|e| e.to_string())?.port())
+fn find_free_port() -> AppResult<u16> {
+    // `?` uses `From<io::Error> for AppError` → `AppError::Io`, which
+    // is the closest fit — a failure here means the OS couldn't hand
+    // us a bind slot on 127.0.0.1:0.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    Ok(listener.local_addr()?.port())
 }
 
 /// Get device screen size via `adb shell wm size`.
@@ -81,12 +64,12 @@ async fn start_server_and_connect(
     adb: &SystemAdb,
     device: &str,
     headless: bool,
-) -> Result<(), String> {
+) -> AppResult<()> {
     // Find scrcpy-server next to the scrcpy binary (bundled/portable
     // layout) or at `<prefix>/share/scrcpy/scrcpy-server` (Homebrew).
     // See domain/scrcpy_server.rs for the two-fallback rationale.
     let scrcpy_bin = get_binary_path("scrcpy", None);
-    let server_jar = locate_server_jar(&scrcpy_bin)?;
+    let server_jar = locate_server_jar(&scrcpy_bin).map_err(AppError::BinaryNotFound)?;
     let server_jar_str = server_jar.to_string_lossy().to_string();
     eprintln!("[start_server] pushing {} to device {}", server_jar_str, device);
 
@@ -99,10 +82,11 @@ async fn start_server_and_connect(
         )
         .await;
     if !push_result.success {
-        return Err(format!(
+        // adb ran but push failed — stderr in `push_result.error`.
+        return Err(AppError::AdbCli(format!(
             "adb push failed: {}",
             push_result.error.unwrap_or_default()
-        ));
+        )));
     }
     eprintln!("[start_server] push ok");
 
@@ -114,12 +98,16 @@ async fn start_server_and_connect(
         .subsec_nanos()) & 0x7FFFFFFFu32;
     let scid_hex = format!("{:08x}", scid);
     let socket_name = format!("localabstract:scrcpy_{}", scid_hex);
+    // adb forward: spawn failure → SpawnFailed; non-zero exit → AdbCli.
     let fwd = adb
         .forward_tcp(device, port, &socket_name)
         .await
-        .map_err(|e| format!("adb forward failed: {}", e))?;
+        .map_err(|e| AppError::SpawnFailed(format!("adb forward: {}", e)))?;
     if !fwd.status.success() {
-        return Err(format!("adb forward failed: {}", String::from_utf8_lossy(&fwd.stderr)));
+        return Err(AppError::AdbCli(format!(
+            "adb forward failed: {}",
+            String::from_utf8_lossy(&fwd.stderr)
+        )));
     }
 
     // Start scrcpy-server in background via adb shell.
@@ -152,7 +140,7 @@ async fn start_server_and_connect(
             ],
         )
         .await
-        .map_err(|e| format!("Failed to start scrcpy-server: {}", e))?;
+        .map_err(|e| AppError::SpawnFailed(format!("Failed to start scrcpy-server: {}", e)))?;
 
     // Store the server process so it gets cleaned up later.
     // PR-14c: the pre-refactor `__headless__<serial>` prefix key is now
@@ -168,7 +156,9 @@ async fn start_server_and_connect(
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let stream = loop {
         if std::time::Instant::now() >= deadline {
-            return Err(format!("Timed out waiting for scrcpy-server on port {}", port));
+            // Port-specific scrcpy-server timeout — the one AppError
+            // variant whose payload is a port number.
+            return Err(AppError::ScrcpyStartTimeout(port));
         }
         let s = match timeout(
             Duration::from_millis(300),
@@ -313,7 +303,7 @@ pub async fn disconnect_control(
 pub(crate) async fn ensure_control_alive_with_app(
     app: &tauri::AppHandle,
     device: &str,
-) -> Result<(), String> {
+) -> AppResult<()> {
     let registry = app.state::<DeviceRegistry>();
     if registry.has_control(device) {
         eprintln!("[group] {} socket already alive, skip setup", device);
@@ -345,12 +335,10 @@ pub async fn ensure_control_socket(
     app: tauri::AppHandle,
     device: String,
 ) -> AppResult<()> {
-    // `ensure_control_alive_with_app` remains on the String surface
-    // because Rhai bindings also call it via `run_control_op` (see
-    // `commands/script.rs`). Convert at the seam here.
-    ensure_control_alive_with_app(&app, &device)
-        .await
-        .map_err(classify_mirror_error)
+    // `ensure_control_alive_with_app` now returns `AppResult<()>`
+    // directly (post-PR-18 follow-up). Rhai bindings that reach this
+    // helper via `run_control_op` stringify at their own boundary.
+    ensure_control_alive_with_app(&app, &device).await
 }
 
 #[derive(serde::Deserialize, Clone, Default)]
@@ -415,26 +403,14 @@ pub enum GroupInputEvent {
 ///
 /// # Error variants
 ///
-/// PR-18 note: this command's ~13 internal `return Err(format!(...))`
-/// sites are wrapped by `start_mirror_stream_inner` (below) and then
-/// classified into `AppError::{Timeout, AdbCli, SpawnFailed, ScrcpyProtocol, Other}`
-/// via `classify_mirror_error`. A future refactor should push the
-/// classification down into `start_server_and_connect` so each error
-/// site chooses its own variant directly.
+/// Each internal error site constructs its specific `AppError`
+/// variant directly (see the `?` and `.map_err(...)` calls in the
+/// body). `AppError::ScrcpyStartTimeout(port)` for the server
+/// connect timeout, `AdbCli` for adb non-zero exits, `SpawnFailed`
+/// for adb spawn failures, `ScrcpyProtocol` for wire-protocol
+/// violations, `BinaryNotFound` for missing scrcpy-server.jar.
 #[tauri::command]
 pub async fn start_mirror_stream(
-    app: tauri::AppHandle,
-    registry: State<'_, DeviceRegistry>,
-    device: String,
-    config: DeviceStreamConfig,
-    on_frame: tauri::ipc::Channel<FramePayload>,
-) -> AppResult<(u32, u32)> {
-    start_mirror_stream_inner(app, registry, device, config, on_frame)
-        .await
-        .map_err(classify_mirror_error)
-}
-
-async fn start_mirror_stream_inner(
     app: tauri::AppHandle,
     registry: State<'_, DeviceRegistry>,
     device: String,
@@ -443,7 +419,7 @@ async fn start_mirror_stream_inner(
     // The consumer (the DeviceStream component) creates the channel and
     // passes it here; Rust never emits video frames globally anymore.
     on_frame: tauri::ipc::Channel<FramePayload>,
-) -> Result<(u32, u32), String> {
+) -> AppResult<(u32, u32)> {
     // Preempt any existing stream for this device: notify the old consumer
     // (so a card preview can show a placeholder), then cancel its read loop.
     if let Some(mut entry) = registry.take_stream(&device) {
@@ -471,7 +447,7 @@ async fn start_mirror_stream_inner(
 
     // Locate scrcpy-server jar (see domain/scrcpy_server.rs).
     let scrcpy_bin = get_binary_path("scrcpy", None);
-    let server_jar = locate_server_jar(&scrcpy_bin)?;
+    let server_jar = locate_server_jar(&scrcpy_bin).map_err(AppError::BinaryNotFound)?;
     let server_jar_str = server_jar.to_string_lossy().to_string();
 
     // Push server to device via `AdbBridge::push`.
@@ -483,10 +459,10 @@ async fn start_mirror_stream_inner(
         )
         .await;
     if !push_result.success {
-        return Err(format!(
+        return Err(AppError::AdbCli(format!(
             "adb push failed: {}",
             push_result.error.unwrap_or_default()
-        ));
+        )));
     }
 
     let port = find_free_port()?;
@@ -500,9 +476,12 @@ async fn start_mirror_stream_inner(
     let fwd = sys_adb
         .forward_tcp(&device, port, &socket_name)
         .await
-        .map_err(|e| format!("adb forward failed: {}", e))?;
+        .map_err(|e| AppError::SpawnFailed(format!("adb forward: {}", e)))?;
     if !fwd.status.success() {
-        return Err(format!("adb forward failed: {}", String::from_utf8_lossy(&fwd.stderr)));
+        return Err(AppError::AdbCli(format!(
+            "adb forward failed: {}",
+            String::from_utf8_lossy(&fwd.stderr)
+        )));
     }
 
     // Start scrcpy-server with video=true, control=true
@@ -547,7 +526,7 @@ async fn start_mirror_stream_inner(
     let server_child = sys_adb
         .spawn_shell(&device, &server_argv)
         .await
-        .map_err(|e| format!("Failed to start scrcpy-server: {}", e))?;
+        .map_err(|e| AppError::SpawnFailed(format!("Failed to start scrcpy-server: {}", e)))?;
 
     registry.insert_mirror_child(&device, server_child);
 
@@ -559,7 +538,7 @@ async fn start_mirror_stream_inner(
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let video_stream = loop {
         if std::time::Instant::now() >= deadline {
-            return Err(format!("Timed out waiting for scrcpy-server on port {}", port));
+            return Err(AppError::ScrcpyStartTimeout(port));
         }
         let s = match timeout(
             Duration::from_millis(300),
@@ -578,13 +557,14 @@ async fn start_mirror_stream_inner(
         }
     };
 
-    // Second connection: control socket (server accepts video first, then control)
+    // Second connection: control socket (server accepts video first, then control).
+    // Outer `?` catches the 5s timeout → AppError::Timeout via
+    // `From<tokio::time::error::Elapsed>`. Inner `?` catches the io
+    // error → AppError::Io via `From<io::Error>`.
     let control_stream = timeout(
         Duration::from_secs(5),
         TcpStream::connect(format!("127.0.0.1:{}", port)),
-    ).await
-    .map_err(|_| "Timeout connecting control socket".to_string())?
-    .map_err(|e| format!("Failed to connect control socket: {}", e))?;
+    ).await??;
 
     let (mut read_half, write_half) = video_stream.into_split();
 
@@ -595,23 +575,27 @@ async fn start_mirror_stream_inner(
     // 3. Then loop: 12-byte header + [size] bytes payload per frame
 
     // Step 1: codec id (4 bytes)
+    // Outer `?` on Elapsed → AppError::Timeout; inner io::Error
+    // gets mapped explicitly to ScrcpyProtocol because "read failed
+    // on the scrcpy control socket" is a wire-protocol domain
+    // failure, not a generic IO error.
     let mut codec_id_buf = [0u8; 4];
     timeout(Duration::from_secs(10), read_half.read_exact(&mut codec_id_buf))
-        .await
-        .map_err(|_| "Timeout reading codec id".to_string())?
-        .map_err(|e| format!("Failed to read codec id: {}", e))?;
+        .await?
+        .map_err(|e| AppError::ScrcpyProtocol(format!("read codec id: {}", e)))?;
     let codec_id = u32::from_be_bytes(codec_id_buf);
     eprintln!("[mirror] {} codec id: 0x{:08x}", device, codec_id);
 
     // Step 2: first session header (12 bytes, MSB must be 1)
     let mut session_hdr = [0u8; 12];
     timeout(Duration::from_secs(10), read_half.read_exact(&mut session_hdr))
-        .await
-        .map_err(|_| "Timeout reading session header".to_string())?
-        .map_err(|e| format!("Failed to read session header: {}", e))?;
+        .await?
+        .map_err(|e| AppError::ScrcpyProtocol(format!("read session header: {}", e)))?;
 
     if session_hdr[0] & 0x80 == 0 {
-        return Err("Expected session header (MSB=1) as first packet".to_string());
+        return Err(AppError::ScrcpyProtocol(
+            "Expected session header (MSB=1) as first packet".to_string(),
+        ));
     }
     let width  = u32::from_be_bytes([session_hdr[4], session_hdr[5], session_hdr[6], session_hdr[7]]);
     let height = u32::from_be_bytes([session_hdr[8], session_hdr[9], session_hdr[10], session_hdr[11]]);
@@ -1030,16 +1014,13 @@ pub async fn open_device_window(
         return Ok(());
     }
 
-    // `?` uses `From<tauri::Error> for AppError` → currently
-    // `AppError::Other` (transitional). A future PR should promote
-    // window-init errors to a dedicated variant if this becomes
-    // a common source of user-visible failures.
     let window = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(url.into()))
         .title(format!("Control — {}", master))
         .inner_size(540.0, 960.0)
         .min_inner_size(270.0, 480.0)
         .resizable(true)
-        .build()?;
+        .build()
+        .map_err(|e| AppError::WindowInit(e.to_string()))?;
 
     // Clean up ALL target streams when the standalone window is closed —
     // the webview JS environment is torn down before React can run its

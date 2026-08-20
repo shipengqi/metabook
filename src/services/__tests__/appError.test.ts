@@ -112,4 +112,9 @@ describe('load-bearing kind strings', () => {
         const e = { kind: 'adbCli', message: 'stderr snippet' };
         expect(isAppErrorOfKind(e, 'adbCli')).toBe(true);
     });
+
+    it('recognises pathResolve and windowInit (PR-18 follow-up)', () => {
+        expect(isAppErrorOfKind({ kind: 'pathResolve', message: 'video_dir' }, 'pathResolve')).toBe(true);
+        expect(isAppErrorOfKind({ kind: 'windowInit', message: 'build failed' }, 'windowInit')).toBe(true);
+    });
 });

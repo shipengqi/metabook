@@ -47,7 +47,12 @@ where
     let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
     tokio::runtime::Handle::current()
         .block_on(async move {
-            crate::commands::mirror::ensure_control_alive_with_app(&app, &device).await?;
+            // `ensure_control_alive_with_app` now returns
+            // `AppResult<()>` (PR-18 follow-up). Stringify at this
+            // Rhai boundary — `Box<rhai::EvalAltResult>: From<String>`.
+            crate::commands::mirror::ensure_control_alive_with_app(&app, &device)
+                .await
+                .map_err(|e| e.to_string())?;
             f(app, device).await
         })
         .map_err(|e| e.into())

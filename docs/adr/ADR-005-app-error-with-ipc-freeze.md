@@ -171,14 +171,33 @@ Frontend:
 - `src/services/__tests__/appError.test.ts` — pins the load-bearing
   `'timeout'` / `'adbCli'` kind strings that `useDeviceRegistry` relies on.
 
-### Follow-up work
+### Follow-up work (completed)
 
-- Push error classification down from `commands/mirror.rs::classify_mirror_error`
-  into `start_server_and_connect` itself, so each internal `return Err(format!(...))`
-  chooses its own AppError variant directly rather than via prefix matching.
-- Promote `AppError::Other` uses (currently `save_report`'s path resolver,
-  `open_device_window`'s WebviewWindowBuilder failure) to specific variants
-  when a second call site emerges.
-- Delete `From<String>` / `From<&str>` for `AppError` — the deprecated
-  escape hatch — once the domain layer no longer produces `Result<T, String>`
-  at its Rhai-binding boundary.
+The three follow-ups originally listed here — landed together in the
+PR-18 follow-up commit:
+
+- **`classify_mirror_error` prefix-matching removed.** `find_free_port`,
+  `start_server_and_connect`, `start_mirror_stream`, and
+  `ensure_control_alive_with_app` now return `AppResult<T>` directly.
+  Each error site constructs its variant explicitly — port-specific
+  scrcpy-server timeouts route to `ScrcpyStartTimeout(u16)`,
+  adb non-zero exits to `AdbCli`, adb spawn failures to `SpawnFailed`,
+  session-header / codec-id read failures to `ScrcpyProtocol`,
+  missing `scrcpy-server.jar` to `BinaryNotFound`.
+- **`AppError::Other` no longer has production callers.** Two new
+  variants introduced: `PathResolve(String)` for
+  `Manager::path().video_dir()` / `.download_dir()` failures
+  (used by `save_report` / `get_videos_dir`), and `WindowInit(String)`
+  for `WebviewWindowBuilder::build` (used by `open_device_window`).
+  `Other` remains in the enum, undeprecated, as a safety valve for
+  future one-off variants that don't yet warrant their own kind.
+- **`From<String>` / `From<&str>` for `AppError` deleted.** The blanket
+  `From<tauri::Error> for AppError → Other` impl also deleted — both
+  the domain layer's `Result<T, String>` seam (Rhai bindings) and the
+  Tauri plumbing errors now stringify or classify explicitly at their
+  boundary via `.map_err(AppError::X)`.
+
+Variant count: **14** (was 12 pre-follow-up). Frontend
+`AppErrorKind` union updated to match; both
+`tests/error_wire.rs::all_variants_have_stable_wire_shape` (Rust)
+and `appError.test.ts` (TS) lock the new vocabulary.

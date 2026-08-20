@@ -383,13 +383,21 @@ fn every_tauri_command_returns_appresult_or_style_n() {
             }
             // Find the `pub ... fn NAME(...) -> ...` signature. It may span
             // multiple lines when args wrap. Concatenate until we hit a
-            // `{` or `;`.
+            // `{` or `;` — but only when those appear in CODE, not in a
+            // trailing line comment. mirror.rs::start_mirror_stream has
+            // an argument-line comment reading "…passes it here; Rust …"
+            // which used to terminate the walker prematurely.
             let mut sig = String::new();
             let mut j = idx + 1;
             while j < lines.len() {
                 sig.push_str(lines[j]);
                 sig.push(' ');
-                if lines[j].contains('{') || lines[j].contains(';') {
+                // Strip a `//`-tail before checking for `{` / `;`.
+                let code = match lines[j].find("//") {
+                    Some(pos) => &lines[j][..pos],
+                    None => lines[j],
+                };
+                if code.contains('{') || code.contains(';') {
                     break;
                 }
                 j += 1;

@@ -80,6 +80,14 @@ fn variants() -> Vec<(AppError, Value)> {
             json!({ "kind": "invalidConfig", "message": "Unknown keycode: GUMBO" }),
         ),
         (
+            AppError::PathResolve("video_dir: HOME not set".into()),
+            json!({ "kind": "pathResolve", "message": "video_dir: HOME not set" }),
+        ),
+        (
+            AppError::WindowInit("label collision".into()),
+            json!({ "kind": "windowInit", "message": "label collision" }),
+        ),
+        (
             AppError::Io("permission denied".into()),
             json!({ "kind": "io", "message": "permission denied" }),
         ),
@@ -99,7 +107,7 @@ fn all_variants_have_stable_wire_shape() {
     // Total variant count — if this drifts, the `variants()` table
     // is out of sync with `enum AppError`. Update the constant AND
     // the table in the same commit.
-    let expected_variant_count = 12;
+    let expected_variant_count = 14;
 
     let rows = variants();
     assert_eq!(
@@ -140,6 +148,8 @@ fn every_wire_object_has_exactly_kind_and_message_keys() {
         AppError::ScrcpyProtocol("p".into()),
         AppError::Script("s".into()),
         AppError::InvalidConfig("i".into()),
+        AppError::PathResolve("p".into()),
+        AppError::WindowInit("w".into()),
         AppError::Io("i".into()),
         AppError::Network("n".into()),
         AppError::Other("o".into()),
@@ -176,6 +186,8 @@ fn kind_values_are_stable_camel_case() {
         "scrcpyProtocol",
         "script",
         "invalidConfig",
+        "pathResolve",
+        "windowInit",
         "io",
         "network",
         "other",

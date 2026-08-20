@@ -178,11 +178,12 @@ Ok payload structs live in `src-tauri/src/commands/wire.rs`.
 ### `get_videos_dir`
 - **Params**: `(app_handle: AppHandle)`
 - **Returns**: `AppResult<String>` — resolved Tauri Videos directory.
+- **Err**: `AppError::PathResolve`.
 
 ### `save_report`
 - **Params**: `(app_handle: AppHandle, content: string, name: string)`
 - **Returns**: `AppResult<String>` — final path written under Downloads/.
-- **Err**: `AppError::Io` (write failure), `AppError::Other` (path resolver).
+- **Err**: `AppError::PathResolve` (Downloads dir), `AppError::Io` (write failure).
 
 ### `get_scrcpy_bin_dir`
 - **Params**: none.
@@ -208,15 +209,18 @@ Ok payload structs live in `src-tauri/src/commands/wire.rs`.
 ### `ensure_control_socket`
 - **Params**: `(app: AppHandle, device: string)`
 - **Returns**: `AppResult<()>`. Idempotent.
-- **Err**: `AppError::Timeout`, `AppError::AdbCli`, `AppError::SpawnFailed`,
-  `AppError::ScrcpyProtocol`.
+- **Err**: same as `start_mirror_stream` — routes through the same
+  `start_server_and_connect` helper.
 
 ### `start_mirror_stream`
 - **Params**: `(app, device: string, config: DeviceStreamConfig, on_frame: Channel<FramePayload>)`
 - **Returns**: `AppResult<[u32, u32]>` — `(width, height)` from the session header.
-- **Err**: `AppError::Timeout`, `AppError::AdbCli`, `AppError::SpawnFailed`,
-  `AppError::ScrcpyProtocol` (classified from internal `Result<_, String>`
-  via `classify_mirror_error` — see the source comment for the mapping table).
+- **Err**: `AppError::ScrcpyStartTimeout` (port-tagged; server didn't come
+  up in 15s), `AppError::Timeout` (control-socket connect / codec read /
+  session-header read), `AppError::AdbCli` (adb push or forward non-zero
+  exit), `AppError::SpawnFailed` (adb / scrcpy-server spawn),
+  `AppError::ScrcpyProtocol` (codec-id or session-header read /
+  MSB flag), `AppError::BinaryNotFound` (missing scrcpy-server.jar).
 - **Preempts** any existing stream for the same device.
 - `DeviceStreamConfig` (camelCase JSON):
   ```
@@ -247,7 +251,7 @@ Ok payload structs live in `src-tauri/src/commands/wire.rs`.
 ### `open_device_window`
 - **Params**: `(app: AppHandle, master: string, targets: string[])`
 - **Returns**: `AppResult<()>`.
-- **Err**: `AppError::Other` (transitional — `From<tauri::Error>`).
+- **Err**: `AppError::WindowInit` (WebviewWindowBuilder::build failure).
 - **Notes**: Opens a `WebviewWindow` at `/device-window?master=<...>&targets=<csv>`.
 
 ---
@@ -324,9 +328,11 @@ and mirrored in `src/services/appError.ts::AppErrorKind`):
 | `scrcpyProtocol` | `AppError::ScrcpyProtocol(String)` | scrcpy control-socket protocol violation |
 | `script` | `AppError::Script(String)` | Rhai runtime error surfaced by `run_script` |
 | `invalidConfig` | `AppError::InvalidConfig(String)` | malformed input (unknown keycode, empty command, unrecognised OS) |
+| `pathResolve` | `AppError::PathResolve(String)` | Tauri `Manager::path()` resolver failure (video_dir, download_dir, resource_dir) |
+| `windowInit` | `AppError::WindowInit(String)` | `WebviewWindowBuilder::build` failure |
 | `io` | `AppError::Io(String)` | filesystem / zip / tar extraction |
 | `network` | `AppError::Network(String)` | reqwest send/build error |
-| `other` | `AppError::Other(String)` | **deprecated** — transitional catch-all; presence in new code should trigger a variant-promotion PR |
+| `other` | `AppError::Other(String)` | reserved safety valve; no production callers as of PR-18 follow-up |
 
 Ok-branch `success: bool` fields (survivors of the pre-PR-18 envelopes) do
 **not** encode IPC failure — they encode *business* failure:

@@ -108,7 +108,9 @@ pub fn register(engine: &mut Engine) {
             tokio::runtime::Handle::current()
                 .block_on(async move {
                     use tauri::Manager;
-                    ensure_control_alive_with_app(&app, &device).await?;
+                    ensure_control_alive_with_app(&app, &device)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     let registry = app.state::<DeviceRegistry>();
                     send_hid_tap(&registry, &device, x as i32, y as i32).await
                 })
@@ -165,7 +167,9 @@ pub fn register(engine: &mut Engine) {
             tokio::runtime::Handle::current()
                 .block_on(async move {
                     use tauri::Manager;
-                    ensure_control_alive_with_app(&app, &device).await?;
+                    ensure_control_alive_with_app(&app, &device)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     let registry = app.state::<DeviceRegistry>();
                     send_hid_swipe(
                         &registry, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300,
@@ -188,7 +192,9 @@ pub fn register(engine: &mut Engine) {
             tokio::runtime::Handle::current()
                 .block_on(async move {
                     use tauri::Manager;
-                    ensure_control_alive_with_app(&app, &device).await?;
+                    ensure_control_alive_with_app(&app, &device)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     let registry = app.state::<DeviceRegistry>();
                     send_hid_swipe(
                         &registry,
