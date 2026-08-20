@@ -21,6 +21,7 @@ import type {
     DeviceStreamConfig,
     DevicesResponse,
     FrameChannel,
+    MdnsResponse,
     RenderDriverSupport,
     ScrcpyOptionsResult,
     ScrcpyUpdateInfo,
@@ -55,8 +56,8 @@ export class RealTauriClient implements TauriClient {
     getDevices(customPath?: string): Promise<DevicesResponse> {
         return invoke<DevicesResponse>('get_devices', { customPath });
     }
-    getMdnsDevices(customPath?: string): Promise<DevicesResponse> {
-        return invoke<DevicesResponse>('get_mdns_devices', { customPath });
+    getMdnsDevices(customPath?: string): Promise<MdnsResponse> {
+        return invoke<MdnsResponse>('get_mdns_devices', { customPath });
     }
     adbConnect(ip: string, customPath?: string): Promise<AdbResult> {
         return invoke<AdbResult>('adb_connect', { ip, customPath });

@@ -1,4 +1,5 @@
 use tauri::{State, Manager, Emitter};
+use crate::domain::adb::{AdbBridge, SystemAdb};
 use crate::domain::registry::{CleanupScope, DeviceRegistry, MirrorSlotEntry};
 use crate::scrcpy::control_msg::ScrcpyControlMsg;
 use crate::scrcpy::control_socket::ControlSocket;
@@ -8,7 +9,7 @@ use tokio::net::TcpStream;
 use tokio::time::{timeout, Duration};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
-use super::{get_binary_path, create_command};
+use super::get_binary_path;
 
 /// Find a free local TCP port.
 fn find_free_port() -> Result<u16, String> {
@@ -17,11 +18,12 @@ fn find_free_port() -> Result<u16, String> {
 }
 
 /// Get device screen size via `adb shell wm size`.
-async fn get_device_size(device: &str, adb_path: &str) -> (u32, u32) {
-    let output = create_command(adb_path)
-        .arg("-s").arg(device)
-        .arg("shell").arg("wm").arg("size")
-        .output().await;
+///
+/// PR-11b: routes through `AdbBridge::shell_output`. Signature swapped
+/// from `(device, adb_path)` to `(adb, device)` because the bridge
+/// carries the resolved path internally.
+async fn get_device_size(adb: &SystemAdb, device: &str) -> (u32, u32) {
+    let output = adb.shell_output(device, "wm size").await;
     if let Ok(o) = output {
         let text = String::from_utf8_lossy(&o.stdout);
         for line in text.lines() {
@@ -40,10 +42,15 @@ async fn get_device_size(device: &str, adb_path: &str) -> (u32, u32) {
 
 /// Start scrcpy-server directly via adb shell (no scrcpy client), then connect as the sole client.
 /// This avoids the race condition where the scrcpy client connects before Rust can.
+///
+/// PR-11b: takes a concrete `&SystemAdb` (not `&Arc<dyn AdbBridge>`)
+/// because the `spawn_shell` call at the end keeps a `tokio::process::Child`
+/// alive — `Child` isn't `dyn`-friendly (see ADR-008 §Amendment PR-11b).
+/// Mirror.rs is production-only; no mockability lost.
 async fn start_server_and_connect(
     registry: &DeviceRegistry,
+    adb: &SystemAdb,
     device: &str,
-    adb_path: &str,
     headless: bool,
 ) -> Result<(), String> {
     // Find scrcpy-server next to the scrcpy binary (bundled/portable
@@ -54,17 +61,21 @@ async fn start_server_and_connect(
     let server_jar_str = server_jar.to_string_lossy().to_string();
     eprintln!("[start_server] pushing {} to device {}", server_jar_str, device);
 
-    // Push server to device
-    let push = create_command(adb_path)
-        .args(["-s", device, "push", &server_jar_str, "/data/local/tmp/scrcpy-server.jar"])
-        .output().await
-        .map_err(|e| format!("adb push failed: {}", e))?;
-    if !push.status.success() {
-        return Err(format!("adb push failed (stdout: {}) (stderr: {})",
-            String::from_utf8_lossy(&push.stdout),
-            String::from_utf8_lossy(&push.stderr)));
+    // Push server to device via `AdbBridge::push`.
+    let push_result = adb
+        .push(
+            device,
+            std::path::Path::new(&server_jar_str),
+            "/data/local/tmp/scrcpy-server.jar",
+        )
+        .await;
+    if !push_result.success {
+        return Err(format!(
+            "adb push failed: {}",
+            push_result.error.unwrap_or_default()
+        ));
     }
-    eprintln!("[start_server] push ok: {}", String::from_utf8_lossy(&push.stdout).trim());
+    eprintln!("[start_server] push ok");
 
     // Pick a free local port and a random scid (must fit in Java signed int, i.e. < 0x80000000)
     let port = find_free_port()?;
@@ -74,9 +85,9 @@ async fn start_server_and_connect(
         .subsec_nanos()) & 0x7FFFFFFFu32;
     let scid_hex = format!("{:08x}", scid);
     let socket_name = format!("localabstract:scrcpy_{}", scid_hex);
-    let fwd = create_command(adb_path)
-        .args(["-s", device, "forward", &format!("tcp:{}", port), &socket_name])
-        .output().await
+    let fwd = adb
+        .forward_tcp(device, port, &socket_name)
+        .await
         .map_err(|e| format!("adb forward failed: {}", e))?;
     if !fwd.status.success() {
         return Err(format!("adb forward failed: {}", String::from_utf8_lossy(&fwd.stderr)));
@@ -87,28 +98,31 @@ async fn start_server_and_connect(
     // server sends nothing on connect, we just wait for control messages.
     // stdin=null is critical: adb shell closes the remote shell when its stdin reaches EOF.
     // Without it, the Tauri process's stdin (which may be closed) would kill the server.
+    //
+    // PR-11b: `SystemAdb::spawn_shell` is inherent, not on the trait —
+    // returning `Child` through a `Box<dyn ChildLike>` would be a
+    // hypothetical seam ADR-002 forbids.
     let scid_param = format!("scid={}", scid_hex);
-    let server_child = create_command(adb_path)
-        .args([
-            "-s", device, "shell",
-            "CLASSPATH=/data/local/tmp/scrcpy-server.jar",
-            "app_process", "/",
-            "com.genymobile.scrcpy.Server", "4.1",
-            &scid_param,
-            "log_level=info",
-            "video=false",
-            "audio=false",
-            "control=true",
-            "tunnel_forward=true",
-            "power_on=false",
-            "cleanup=false",
-            "send_dummy_byte=false",
-            "send_device_meta=false",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
+    let server_child = adb
+        .spawn_shell(
+            device,
+            &[
+                "CLASSPATH=/data/local/tmp/scrcpy-server.jar",
+                "app_process", "/",
+                "com.genymobile.scrcpy.Server", "4.1",
+                &scid_param,
+                "log_level=info",
+                "video=false",
+                "audio=false",
+                "control=true",
+                "tunnel_forward=true",
+                "power_on=false",
+                "cleanup=false",
+                "send_dummy_byte=false",
+                "send_device_meta=false",
+            ],
+        )
+        .await
         .map_err(|e| format!("Failed to start scrcpy-server: {}", e))?;
 
     // Store the server process so it gets cleaned up later.
@@ -148,7 +162,7 @@ async fn start_server_and_connect(
     let (read_half, write_half) = stream.into_split();
 
     let (tx, rx) = broadcast::channel::<ScrcpyControlMsg>(64);
-    let (width, height) = get_device_size(device, adb_path).await;
+    let (width, height) = get_device_size(adb, device).await;
     let (actual_width, actual_height) = (width, height);
     let device_log = device.to_string();
     // PR-14c: writer task self-evicts through the registry (was
@@ -225,7 +239,6 @@ async fn start_server_and_connect(
         headless,
         session_id,
         forward_port: port,
-        adb_path: adb_path.to_string(),
         read_token,
     });
     eprintln!("[group] {} headless socket registered (port={} size={}x{})", device, port, width, height);
@@ -235,12 +248,10 @@ async fn start_server_and_connect(
 
 /// Disconnect and remove the control socket for `device`.
 ///
-/// PR-14c: `custom_path` is preserved for legacy IPC compatibility but
-/// is now only used as a fallback binary lookup when the stored
-/// `ControlSocket.adb_path` is empty (which shouldn't happen, since
-/// `start_server_and_connect` always populates it). Real work is
-/// delegated to `DeviceRegistry::evict_and_shutdown` which internally
-/// uses the socket's cached `adb_path`.
+/// PR-11b: `custom_path` is preserved in the IPC signature (frontend
+/// still passes it) but is unused — the process-wide `AdbState`
+/// bridge in Tauri State owns the adb path. Real work is delegated
+/// to `DeviceRegistry::evict_and_shutdown` which uses the bridge.
 #[tauri::command]
 pub async fn disconnect_control(
     registry: State<'_, DeviceRegistry>,
@@ -280,7 +291,6 @@ pub(crate) async fn ensure_control_alive_with_app(
         return Ok(());
     }
     eprintln!("[group] {} socket missing, starting headless server...", device);
-    let adb_path = get_binary_path("adb", None);
     let bridge_state = app.state::<crate::domain::adb::AdbState>();
     let bridge: std::sync::Arc<dyn crate::domain::adb::AdbBridge> =
         bridge_state.inner().clone();
@@ -288,7 +298,11 @@ pub(crate) async fn ensure_control_alive_with_app(
     let _ = registry
         .evict_and_shutdown(&bridge, device, CleanupScope::HEADLESS_SERVER)
         .await;
-    start_server_and_connect(&registry, device, &adb_path, true).await
+    // PR-11b: `start_server_and_connect` takes a concrete `SystemAdb`
+    // (not `&dyn AdbBridge`) because `spawn_shell` returns `Child`.
+    // Build a local instance — cheap `Arc<str>` clone under the hood.
+    let sys_adb = SystemAdb::new(get_binary_path("adb", None));
+    start_server_and_connect(&registry, &sys_adb, device, true).await
 }
 
 /// Ensure a headless control socket exists for `device` without starting a
@@ -384,7 +398,11 @@ pub async fn start_mirror_stream(
         entry.token.cancel();
     }
 
-    let adb_path = get_binary_path("adb", config.custom_path.clone());
+    // PR-11b: adb calls route through `SystemAdb`. Concrete type
+    // (not `Arc<dyn AdbBridge>`) because `spawn_shell` returns `Child`.
+    // Bridge in State for the registry cleanup; local SystemAdb for
+    // this function's actual spawns.
+    let sys_adb = SystemAdb::new(get_binary_path("adb", config.custom_path.clone()));
     let bridge_state = app.state::<crate::domain::adb::AdbState>();
     let bridge: std::sync::Arc<dyn crate::domain::adb::AdbBridge> =
         bridge_state.inner().clone();
@@ -401,13 +419,19 @@ pub async fn start_mirror_stream(
     let server_jar = locate_server_jar(&scrcpy_bin)?;
     let server_jar_str = server_jar.to_string_lossy().to_string();
 
-    // Push server to device
-    let push = create_command(&adb_path)
-        .args(["-s", &device, "push", &server_jar_str, "/data/local/tmp/scrcpy-server.jar"])
-        .output().await
-        .map_err(|e| format!("adb push failed: {}", e))?;
-    if !push.status.success() {
-        return Err(format!("adb push failed: {}", String::from_utf8_lossy(&push.stderr)));
+    // Push server to device via `AdbBridge::push`.
+    let push_result = sys_adb
+        .push(
+            &device,
+            std::path::Path::new(&server_jar_str),
+            "/data/local/tmp/scrcpy-server.jar",
+        )
+        .await;
+    if !push_result.success {
+        return Err(format!(
+            "adb push failed: {}",
+            push_result.error.unwrap_or_default()
+        ));
     }
 
     let port = find_free_port()?;
@@ -418,9 +442,9 @@ pub async fn start_mirror_stream(
     let scid_hex = format!("{:08x}", scid);
     let socket_name = format!("localabstract:scrcpy_{}", scid_hex);
 
-    let fwd = create_command(&adb_path)
-        .args(["-s", &device, "forward", &format!("tcp:{}", port), &socket_name])
-        .output().await
+    let fwd = sys_adb
+        .forward_tcp(&device, port, &socket_name)
+        .await
         .map_err(|e| format!("adb forward failed: {}", e))?;
     if !fwd.status.success() {
         return Err(format!("adb forward failed: {}", String::from_utf8_lossy(&fwd.stderr)));
@@ -430,10 +454,10 @@ pub async fn start_mirror_stream(
     // tunnel_forward=true: server does localServerSocket.accept() in order: video, control
     // We will make two TCP connections: first for video, second for control
     let scid_param = format!("scid={}", scid_hex);
-    // Build dynamic server args from config
+    // Build dynamic scrcpy-server args from config. `spawn_shell`
+    // prepends `-s <device> shell` for us — `server_args` is just the
+    // shell command's argv.
     let mut server_args: Vec<String> = vec![
-        format!("-s"), device.clone(),
-        "shell".into(),
         "CLASSPATH=/data/local/tmp/scrcpy-server.jar".into(),
         "app_process".into(), "/".into(),
         "com.genymobile.scrcpy.Server".into(), "4.1".into(),
@@ -463,12 +487,11 @@ pub async fn start_mirror_stream(
     if config.keep_active.unwrap_or(false)     { server_args.push("keep_active=true".into()); }
     if config.turn_off_screen.unwrap_or(false) { server_args.push("screen_off_timeout=0".into()); }
 
-    let server_child = create_command(&adb_path)
-        .args(&server_args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
+    // `spawn_shell` takes `&[&str]`; convert the owned Vec<String>.
+    let server_argv: Vec<&str> = server_args.iter().map(|s| s.as_str()).collect();
+    let server_child = sys_adb
+        .spawn_shell(&device, &server_argv)
+        .await
         .map_err(|e| format!("Failed to start scrcpy-server: {}", e))?;
 
     registry.insert_mirror_child(&device, server_child);
@@ -610,7 +633,7 @@ pub async fn start_mirror_stream(
             let _ = wh.shutdown().await;
         });
 
-        let (actual_w, actual_h) = get_device_size(&device, &adb_path).await;
+        let (actual_w, actual_h) = get_device_size(&sys_adb, &device).await;
         registry.insert_control(&device, ControlSocket {
             tx,
             width,
@@ -620,7 +643,6 @@ pub async fn start_mirror_stream(
             headless: false,
             session_id,
             forward_port: port,
-            adb_path: adb_path.clone(),
             read_token,
         });
 

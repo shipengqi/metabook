@@ -78,21 +78,26 @@ flags, path). Owned by `useScrcpyConfig`, persisted debounced to
 ## Rust backend
 
 ### AdbBridge (`domain/adb.rs`)
-The port trait through which the backend reaches the `adb` CLI. Nine
-methods (`push`, `install_apk`, `shell`, `shell_output`, `connect`,
-`disconnect`, `pair`, `screencap_png`, `forward_remove` — the last
-added by PR-11a). `Send + Sync + object-safe` — a compile-time canary
-in `adb.rs` enforces the last property. Two adapters: **`SystemAdb`**
-(production, wraps a resolved binary path, spawns real subprocesses,
-hides the Windows console via `CREATE_NO_WINDOW`) and **`MockAdb`**
-(see below). The free function `fanout<A: AdbBridge + Clone>` is the
-concurrent-per-device dispatch primitive — it's not on the trait
-because it's a helper, not a verb. Registered in Tauri State as
-`Arc<dyn AdbBridge>` via the `AdbState` type alias (PR-11a);
-`domain/`-layer adb operations always go through this State and are
-enforced by
-`tests/command_surface.rs::no_domain_reverse_deps_on_adb_command_helpers`.
-See ADR-008 (supersedes ADR-002).
+The port trait through which the backend reaches the `adb` CLI.
+Eleven methods (`push`, `install_apk`, `shell`, `shell_output`,
+`connect`, `disconnect`, `pair`, `screencap_png`, `forward_remove`,
+`forward_tcp`, `kill_server` — the last two added by PR-11b).
+`Send + Sync + object-safe` — a compile-time canary in `adb.rs`
+enforces the last property. Two adapters: **`SystemAdb`** (production,
+wraps a resolved binary path, spawns real subprocesses, hides the
+Windows console via `CREATE_NO_WINDOW`) and **`MockAdb`** (see below).
+`SystemAdb` also has one inherent method `spawn_shell(device, argv) ->
+Child` for the scrcpy-server startup path in `commands/mirror.rs` —
+deliberately off the trait because returning `Child` through a
+`Box<dyn ChildLike>` would be a hypothetical seam. The free function
+`fanout<A: AdbBridge + Clone>` is the concurrent-per-device dispatch
+primitive — not on the trait because it's a helper, not a verb.
+Registered in Tauri State as `Arc<dyn AdbBridge>` via the `AdbState`
+type alias (PR-11a). Every adb operation in `src/` — including
+`commands/*` — routes through this State, enforced by
+`tests/command_surface.rs::no_domain_reverse_deps_on_adb_command_helpers`
+(scans whole `src/`, with sentinel-based exemptions for user-CLI
+passthroughs). See ADR-008 (supersedes ADR-002).
 
 ### MockAdb (`testing/mock_adb.rs`)
 The test adapter for `AdbBridge`. Records every call into an

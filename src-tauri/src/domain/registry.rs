@@ -171,8 +171,9 @@ impl DeviceRegistry {
         self.take_control(serial)
     }
 
-    /// Read-only borrow of `(width, height, actual_width, actual_height,
-    /// tx.clone(), adb_path.clone())`-shaped tuples via a closure. The
+    /// Read-only borrow of a `ControlSocket`'s fields via a closure.
+    /// Typical use: pluck `(width, height, tx.clone())`-shaped tuples.
+    /// The
     /// closure runs while the lock is held — do NOT call `.await`
     /// inside it. Returns `None` if no socket is registered.
     ///
@@ -329,11 +330,9 @@ impl DeviceRegistry {
         drop(stream);
 
         if let Some(socket) = control {
-            // PR-11a: adb path is no longer read from the cached
-            // `socket.adb_path` — the bridge owns its own path. The
-            // field is still populated by mirror.rs for other purposes;
-            // full removal is PR-11b.
-            let _ = &socket; // keep binding for future readers
+            // PR-11b: `ControlSocket.adb_path` is gone; the bridge in
+            // Tauri State owns the path. Only `forward_port` is read
+            // off the socket now.
             remove_forward(bridge, serial, socket.forward_port).await;
         }
         // Kill children concurrently — they're independent scrcpy-server
@@ -461,9 +460,6 @@ mod tests {
             headless: true,
             session_id: 42,
             forward_port: 27183,
-            // Deliberately a non-existent path — `remove_forward`
-            // tolerates missing adb (see control_cleanup.rs tests).
-            adb_path: "__definitely_not_adb__".to_string(),
             read_token: CancellationToken::new(),
         }
     }

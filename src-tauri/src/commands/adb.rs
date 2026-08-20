@@ -1,15 +1,17 @@
 use tauri::{Window, Emitter};
 use std::path::Path;
-use std::process::Stdio;
 use serde_json::json;
 use tokio::net::TcpStream;
 use tokio::process::Command as TokioCommand;
-use tokio::time::{timeout, Duration};
+use tokio::time::Duration;
 use super::{get_binary_path, create_command};
 // PR-11: `AdbClient` was renamed to `SystemAdb` (production adapter
 // for the `AdbBridge` trait). `fanout` is now a free function
 // generic over `AdbBridge + Clone`, not an inherent method.
-use crate::domain::adb::{fanout, SystemAdb};
+// PR-11b: import the trait too so `SystemAdb` values in this module
+// can call trait methods (`.push`, `.install_apk`, `.shell_output`,
+// `.disconnect`, `.connect`, `.pair`, `.screencap_png`, `.kill_server`).
+use crate::domain::adb::{fanout, AdbBridge, SystemAdb};
 // Re-exported: the domain `BatchResult` is the frontend contract type
 // (serialised into the `batch_*` command return values). Keeping the
 // name unchanged means `lib.rs::invoke_handler![]` doesn't move.
@@ -118,6 +120,10 @@ pub fn spawn_adb_device_tracker(app: tauri::AppHandle) {
     });
 }
 
+// PR-11B-LINT-EXEMPT-BEGIN: `adb devices` returns a stdout listing
+// that would require a bespoke `AdbBridge::list_devices` trait method
+// with no second consumer — hypothetical seam per ADR-002. Stay raw
+// until a second consumer materialises.
 #[tauri::command]
 pub async fn get_devices(custom_path: Option<String>) -> serde_json::Value {
     let adb_path = get_binary_path("adb", custom_path);
@@ -154,10 +160,14 @@ pub async fn get_devices(custom_path: Option<String>) -> serde_json::Value {
     }
 }
 
+// PR-11B-LINT-EXEMPT-END
+
+// PR-11B-LINT-EXEMPT-BEGIN: `adb mdns services` — same rationale as
+// `get_devices` above.
 #[tauri::command]
 pub async fn get_mdns_devices(custom_path: Option<String>) -> serde_json::Value {
     let adb_path = get_binary_path("adb", custom_path);
-    
+
     let output = create_command(&adb_path)
         .arg("mdns")
         .arg("services")
@@ -197,40 +207,30 @@ pub async fn get_mdns_devices(custom_path: Option<String>) -> serde_json::Value 
         }
     }
 }
+// PR-11B-LINT-EXEMPT-END
 
 #[tauri::command]
 pub async fn adb_disconnect(ip: String, custom_path: Option<String>) -> Result<serde_json::Value, String> {
-    let adb_path = get_binary_path("adb", custom_path);
-    let output = create_command(&adb_path)
-        .args(["disconnect", &ip])
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
+    // PR-11b: routes through `AdbBridge::disconnect` — see ADR-008.
+    let adb = SystemAdb::new(get_binary_path("adb", custom_path));
+    let output = adb.disconnect(&ip).await.map_err(|e| e.to_string())?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     Ok(json!({ "success": true, "message": stdout }))
 }
 
 #[tauri::command]
 pub async fn adb_connect(window: Window, ip: String, custom_path: Option<String>) -> Result<serde_json::Value, String> {
-    let adb_path = get_binary_path("adb", custom_path);
+    // PR-11b: routes through `AdbBridge::connect` — the 5s timeout is
+    // baked in there. `Ok(None)` = timed out; `Ok(Some(output))` = adb
+    // returned before the deadline.
+    let adb = SystemAdb::new(get_binary_path("adb", custom_path));
     let _ = window.emit("scrcpy-log", format!("[SYSTEM] Attempting wireless connection to {}...", ip));
-    
-    let child = create_command(&adb_path)
-        .arg("connect")
-        .arg(&ip)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed to start adb connect: {}", e))?;
 
-    // Implement 5s timeout
-    let output_res = timeout(Duration::from_secs(5), child.wait_with_output()).await;
-
-    match output_res {
-        Ok(Ok(output)) => {
+    match adb.connect(&ip, 5).await {
+        Ok(Some(output)) => {
             let out_text = String::from_utf8_lossy(&output.stdout).trim().to_string();
             let err_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            
+
             // Log everything to terminal for visibility
             if !out_text.is_empty() { let _ = window.emit("scrcpy-log", format!("[ADB] {}", out_text)); }
             if !err_text.is_empty() { let _ = window.emit("scrcpy-log", format!("[ADB ERROR] {}", err_text)); }
@@ -238,26 +238,21 @@ pub async fn adb_connect(window: Window, ip: String, custom_path: Option<String>
             let success = output.status.success() && !out_text.contains("cannot connect") && !out_text.contains("failed");
             Ok(json!({ "success": success, "message": if out_text.is_empty() { err_text } else { out_text } }))
         }
-        Ok(Err(e)) => Err(e.to_string()),
-        Err(_) => {
+        Ok(None) => {
             let _ = window.emit("scrcpy-log", format!("[SYSTEM] Connection to {} timed out after 5s.", ip));
             Ok(json!({ "success": false, "message": "connection timed out" }))
         }
+        Err(e) => Err(format!("Failed to start adb connect: {}", e)),
     }
 }
 
 #[tauri::command]
 pub async fn adb_pair(window: Window, ip: String, code: String, custom_path: Option<String>) -> Result<serde_json::Value, String> {
-    let adb_path = get_binary_path("adb", custom_path);
+    // PR-11b: routes through `AdbBridge::pair`.
+    let adb = SystemAdb::new(get_binary_path("adb", custom_path));
     let _ = window.emit("scrcpy-log", format!("[SYSTEM] Pairing with {}...", ip));
 
-    let output = create_command(&adb_path)
-        .arg("pair")
-        .arg(&ip)
-        .arg(&code)
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
+    let output = adb.pair(&ip, &code).await.map_err(|e| e.to_string())?;
 
     let out_text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let err_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -272,24 +267,29 @@ pub async fn adb_pair(window: Window, ip: String, code: String, custom_path: Opt
 
 #[tauri::command]
 pub async fn adb_shell(device: String, command: String, custom_path: Option<String>) -> serde_json::Value {
-    let adb_path = get_binary_path("adb", custom_path);
-    
-    let output = create_command(&adb_path)
-        .arg("-s")
-        .arg(&device)
-        .arg("shell")
-        .arg(&command)
-        .output()
-        .await;
-
-    match output {
+    // PR-11b: routes through `AdbBridge::shell_output`. Behavioural
+    // difference from pre-PR-11b: `shell_output` splits `command` on
+    // whitespace and passes each token as a separate arg, whereas the
+    // old code passed the whole string as one arg. Since `adb shell`
+    // re-joins argv into a single shell-string device-side, this is
+    // equivalent for typical commands like `getprop ro.product.model`
+    // — only exotic quoting differs, and this handler has no live
+    // frontend consumer (verified via grep during PR-11b).
+    let adb = SystemAdb::new(get_binary_path("adb", custom_path));
+    match adb.shell_output(&device, &command).await {
         Ok(o) => {
-             json!({ "success": o.status.success(), "output": String::from_utf8_lossy(&o.stdout).to_string() })
-        },
-        Err(e) => json!({ "success": false, "message": e.to_string() })
+            json!({ "success": o.status.success(), "output": String::from_utf8_lossy(&o.stdout).to_string() })
+        }
+        Err(e) => json!({ "success": false, "message": e.to_string() }),
     }
 }
 
+// PR-11B-LINT-EXEMPT-BEGIN: `run_terminal_command` is a user CLI
+// passthrough for BOTH `adb` and `scrcpy` — the scrcpy branch can
+// never route through `AdbBridge` at all, and the adb branch's argv
+// is dynamically assembled from user input. Trait-ifying this would
+// require an `AdbBridge::raw_argv(&[&str])` escape hatch that partly
+// defeats the trait's purpose. Stay raw.
 #[tauri::command]
 pub async fn run_terminal_command(device: Option<String>, cmd: String, custom_path: Option<String>) -> serde_json::Value {
     let mut parts = split_args(&cmd).unwrap_or_else(|_| cmd.split_whitespace().map(|s| s.to_string()).collect());
@@ -337,8 +337,8 @@ pub async fn run_terminal_command(device: Option<String>, cmd: String, custom_pa
 
     match output {
         Ok(o) => {
-             json!({ 
-                 "success": o.status.success(), 
+             json!({
+                 "success": o.status.success(),
                  "binary": binary_name,
                  "stdout": String::from_utf8_lossy(&o.stdout).to_string(),
                  "stderr": String::from_utf8_lossy(&o.stderr).to_string()
@@ -347,6 +347,7 @@ pub async fn run_terminal_command(device: Option<String>, cmd: String, custom_pa
         Err(e) => json!({ "success": false, "message": e.to_string() })
     }
 }
+// PR-11B-LINT-EXEMPT-END
 
 fn split_args(s: &str) -> Result<Vec<String>, String> {
     let mut args = Vec::new();
@@ -377,69 +378,54 @@ fn split_args(s: &str) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 pub async fn push_file(device: String, file_path: String, custom_path: Option<String>) -> serde_json::Value {
-    let adb_path = get_binary_path("adb", custom_path);
-    
-    let output = create_command(&adb_path)
-        .arg("-s")
-        .arg(&device)
-        .arg("push")
-        .arg(&file_path)
-        .arg("/sdcard/Download/")
-        .output()
-        .await;
-
-    match output {
-         Ok(o) => {
-             if o.status.success() {
-                 json!({ "success": true, "message": "File pushed to Downloads" })
-             } else {
-                 json!({ "success": false, "message": "Transfer failed" })
-             }
-         },
-         Err(e) => json!({ "success": false, "message": e.to_string() })
+    // PR-11b: routes through `AdbBridge::push`. Returns `BatchResult`
+    // internally; we map back to the legacy `{ success, message }`
+    // JSON shape with the hard-coded messages the frontend already
+    // logs (see `useScrcpyConfig.ts:197`).
+    let adb = SystemAdb::new(get_binary_path("adb", custom_path));
+    let r = adb.push(&device, Path::new(&file_path), "/sdcard/Download/").await;
+    if r.success {
+        json!({ "success": true, "message": "File pushed to Downloads" })
+    } else {
+        // `r.error` holds stderr or spawn-level message. Prefer it over
+        // a generic "Transfer failed" so debug logs are informative;
+        // fallback to the legacy string when adb was somehow silent.
+        let msg = r.error.unwrap_or_else(|| "Transfer failed".to_string());
+        json!({ "success": false, "message": msg })
     }
 }
 
 #[tauri::command]
 pub async fn install_apk(device: String, file_path: String, custom_path: Option<String>) -> serde_json::Value {
-    let adb_path = get_binary_path("adb", custom_path);
-    
-    let output = create_command(&adb_path)
-        .arg("-s")
-        .arg(&device)
-        .arg("install")
-        .arg(&file_path)
-        .output()
-        .await;
-
-     match output {
-        Ok(o) => {
-             let out_text = String::from_utf8_lossy(&o.stdout);
-             let err_text = String::from_utf8_lossy(&o.stderr);
-             
-             if o.status.success() {
-                 json!({ "success": true, "message": out_text.trim() })
-             } else {
-                 json!({ "success": false, "message": err_text.trim() })
-             }
-        },
-        Err(e) => json!({ "success": false, "message": e.to_string() })
+    // PR-11b: routes through `AdbBridge::install_apk`. Behavioural
+    // drift accepted here (documented in ADR-008 §Amendment PR-11b):
+    // the success message was previously adb stdout (`"Success"`);
+    // now it's the hard-coded `"Installed"`, mirroring `push_file`'s
+    // pattern of legacy hard-coded success strings. Frontend logs
+    // `[ADB] Installed` on the UI console; the user's install
+    // workflow is otherwise identical.
+    let adb = SystemAdb::new(get_binary_path("adb", custom_path));
+    let r = adb.install_apk(&device, Path::new(&file_path)).await;
+    if r.success {
+        json!({ "success": true, "message": "Installed" })
+    } else {
+        let msg = r.error.unwrap_or_else(|| "Install failed".to_string());
+        json!({ "success": false, "message": msg })
     }
 }
 
 #[tauri::command]
 pub async fn kill_adb(window: Window, custom_path: Option<String>) -> Result<serde_json::Value, String> {
-    let adb_path = get_binary_path("adb", custom_path);
+    // PR-11b: the adb portion (`adb kill-server`) goes through the
+    // bridge; the OS-level fallback (`taskkill.exe` / `pkill`) is NOT
+    // an adb operation and stays raw. The block below is exempted
+    // from the reverse-dep lint via a sentinel comment.
+    let adb = SystemAdb::new(get_binary_path("adb", custom_path));
     let _ = window.emit("scrcpy-log", "[SYSTEM] Terminating ADB stack...".to_string());
-    
-    let mut child = create_command(&adb_path)
-        .arg("kill-server")
-        .spawn()
-        .map_err(|e| e.to_string())?;
-        
-    let _ = child.wait().await;
+    let _ = adb.kill_server().await.map_err(|e| e.to_string())?;
 
-    // Force kill adb process via OS specifics
+    // PR-11B-LINT-EXEMPT-BEGIN: taskkill/pkill are OS-level fallbacks,
+    // not adb operations — they can't route through `AdbBridge`.
     #[cfg(target_os = "windows")]
     {
         let _ = TokioCommand::new("taskkill")
@@ -456,6 +442,7 @@ pub async fn kill_adb(window: Window, custom_path: Option<String>) -> Result<ser
             .output()
             .await;
     }
+    // PR-11B-LINT-EXEMPT-END
 
     let _ = window.emit("scrcpy-log", "[SYSTEM] ADB Stack Terminated.".to_string());
     Ok(json!({ "success": true, "message": "ADB Stack Terminated" }))
@@ -492,70 +479,15 @@ pub async fn validate_api_key(api_key: String, url: String) -> serde_json::Value
 // `#[tauri::command] batch_*` is byte-identical to pre-PR-10.
 
 /// Returns raw PNG bytes for a device screenshot.
-/// Uses a 10-second timeout to avoid hanging on unresponsive devices.
-/// Returns Err if the device is unreachable or screencap fails.
+///
+/// PR-11b: this used to inline ~60 lines duplicating the 10s timeout,
+/// non-zero-exit stderr surfacing, and legacy Windows CRLF-corruption
+/// reversal that already live in `SystemAdb::screencap_png` (moved to
+/// `domain/adb.rs` by PR-9). This command is now a one-line delegate.
 #[tauri::command]
 pub async fn screencap_device(device: String, custom_path: Option<String>) -> Result<Vec<u8>, String> {
-    let adb_path = get_binary_path("adb", custom_path);
-
-    let output = timeout(
-        Duration::from_secs(10),
-        create_command(&adb_path)
-            .arg("-s").arg(&device)
-            .arg("exec-out").arg("screencap").arg("-p")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-    ).await
-    .map_err(|_| format!("screencap timed out for {}", device))?
-    .map_err(|e| e.to_string())?;
-
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-
-    // Detect and undo legacy `adb shell` CRLF corruption if present.
-    //
-    // Older adb on Windows opened stdout in text mode, converting every
-    // \n (0x0A) into \r\n (0x0D 0x0A). This mangles PNG binary data — and
-    // critically, applying an unconditional `\r\n → \n` strip is wrong,
-    // because the PNG magic itself contains 0D 0A:
-    //   valid PNG magic:  89 50 4E 47 0D 0A 1A 0A
-    //   post-CRLF magic:  89 50 4E 47 0D 0D 0A 1A 0D 0A
-    //
-    // We use the magic bytes 4-6 as a probe:
-    //   * modern `adb exec-out` (Platform Tools ≥ r23):
-    //       bytes[4..8] == 0D 0A 1A 0A  → pass through, no strip.
-    //   * legacy CRLF-corrupted stream:
-    //       bytes[4..7] == 0D 0D 0A     → apply `\r\n → \n` reversal.
-    let bytes = output.stdout;
-
-    let bytes: Vec<u8> = if bytes.len() >= 8
-        && &bytes[0..4] == b"\x89PNG"
-        && bytes[4] == 0x0D && bytes[5] == 0x0D && bytes[6] == 0x0A
-    {
-        // Legacy CRLF-corrupted stream — strip every \r that precedes a \n.
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            if i + 1 < bytes.len() && bytes[i] == b'\r' && bytes[i + 1] == b'\n' {
-                i += 1; // skip \r; \n copied next iter
-            } else {
-                out.push(bytes[i]);
-                i += 1;
-            }
-        }
-        out
-    } else {
-        // Modern adb — bytes are already binary-clean.
-        bytes
-    };
-
-    if bytes.len() < 100 {
-        return Err(format!("screencap returned too few bytes ({}); device may be locked", bytes.len()));
-    }
-
-    Ok(bytes)
+    let adb = SystemAdb::new(get_binary_path("adb", custom_path));
+    adb.screencap_png(&device).await
 }
 
 /// Push a file to multiple devices concurrently.
@@ -566,9 +498,6 @@ pub async fn batch_push_file(
     custom_path: Option<String>,
 ) -> Result<Vec<BatchResult>, String> {
     // PR-11: `AdbClient` → `SystemAdb`; `fanout` is now a free fn.
-    // We need `AdbBridge` in scope for the trait method `.push()` to
-    // resolve on the `SystemAdb` value inside the closure.
-    use crate::domain::adb::AdbBridge;
     let client = SystemAdb::new(get_binary_path("adb", custom_path));
     let file_path: std::sync::Arc<str> = file_path.into();
     Ok(fanout(&client, devices, move |client, device| {
@@ -589,7 +518,6 @@ pub async fn batch_install_apk(
     file_path: String,
     custom_path: Option<String>,
 ) -> Result<Vec<BatchResult>, String> {
-    use crate::domain::adb::AdbBridge;
     let client = SystemAdb::new(get_binary_path("adb", custom_path));
     let file_path: std::sync::Arc<str> = file_path.into();
     Ok(fanout(&client, devices, move |client, device| {
@@ -606,7 +534,6 @@ pub async fn batch_adb_command(
     cmd: String,
     custom_path: Option<String>,
 ) -> Result<Vec<BatchResult>, String> {
-    use crate::domain::adb::AdbBridge;
     let client = SystemAdb::new(get_binary_path("adb", custom_path));
     let cmd: std::sync::Arc<str> = cmd.into();
     Ok(fanout(&client, devices, move |client, device| {

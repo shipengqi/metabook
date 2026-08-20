@@ -52,10 +52,28 @@ import type { BatchOperationResult } from '../types/multiDevice';
 
 // ── Shared return types (mirror the Rust structs; keep in sync) ──────────
 
-/** Payload from `get_devices` / `get_mdns_devices`. Legacy `success` envelope. */
+/** Payload from `get_devices`. */
 export type DevicesResponse =
     | { devices: string[]; offline_devices: string[]; error?: undefined }
     | { error: string; devices?: undefined; offline_devices?: undefined };
+
+/** One entry from `get_mdns_devices`. Backend parses `adb mdns services` stdout. */
+export interface MdnsService {
+    name: string;
+    service: string;
+    address: string;
+}
+
+/**
+ * Payload from `get_mdns_devices`. PR-11b: this type previously
+ * aliased `DevicesResponse`, which was a mismatch — the Rust handler
+ * returns `{ error, services }`. Fixed here to match runtime shape.
+ * No live consumer destructures `services`, so this is a type-only
+ * correction with zero runtime effect.
+ */
+export type MdnsResponse =
+    | { error: false; services: MdnsService[] }
+    | { error: true; message: string };
 
 /** Payload from `check_scrcpy`. */
 export interface BinaryStatus {
@@ -165,7 +183,7 @@ export interface TauriClient {
     // ── ADB / device management ─────────────────────────────────────────
     checkScrcpy(customPath?: string): Promise<BinaryStatus>;
     getDevices(customPath?: string): Promise<DevicesResponse>;
-    getMdnsDevices(customPath?: string): Promise<DevicesResponse>;
+    getMdnsDevices(customPath?: string): Promise<MdnsResponse>;
     adbConnect(ip: string, customPath?: string): Promise<AdbResult>;
     adbDisconnect(ip: string, customPath?: string): Promise<AdbResult>;
     adbPair(ip: string, code: string, customPath?: string): Promise<AdbResult>;

@@ -28,7 +28,11 @@ pub struct ControlSocket {
     pub headless: bool,
     pub session_id: u64,
     pub forward_port: u16,
-    pub adb_path: String,
+    // PR-11b: `adb_path: String` was here pre-PR-11a to feed
+    // `commands::create_command(adb_path).forward --remove` during
+    // cleanup. PR-11a routed cleanup through `AdbBridge::forward_remove`
+    // (bridge owns its path); PR-11b deletes the field entirely since
+    // no code path reads it anymore.
     /// Token to cancel the control-socket reader task on cleanup.
     pub read_token: CancellationToken,
 }

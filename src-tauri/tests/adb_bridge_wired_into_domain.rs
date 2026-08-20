@@ -121,3 +121,42 @@ async fn mixed_bridge_sequence_records_calls_in_order() {
     assert!(matches!(&calls[1], AdbCall::ScreencapPng { .. }));
     assert!(matches!(&calls[2], AdbCall::ForwardRemove { .. }));
 }
+
+// PR-11b: two new trait methods used by `commands/mirror.rs` and
+// `commands/adb.rs::kill_adb`. Both are simple `Output`-returning
+// verbs whose acceptance line is "record the argv, return synthesised
+// success" — same pattern as `forward_remove`.
+
+/// Prove `AdbBridge::forward_tcp` reaches the bridge with the exact
+/// device + host_port + remote_socket the caller passes. Used by
+/// `mirror.rs::start_server_and_connect` and `start_mirror_stream`.
+#[tokio::test]
+async fn forward_tcp_via_bridge_records_all_args() {
+    let mock = Arc::new(MockAdb::new());
+    let bridge: Arc<dyn AdbBridge> = mock.clone();
+    let out = bridge
+        .forward_tcp("emulator-5554", 27183, "localabstract:scrcpy_deadbeef")
+        .await
+        .expect("forward_tcp should be Ok");
+    assert!(out.status.success());
+    assert_eq!(
+        mock.calls(),
+        vec![AdbCall::ForwardTcp {
+            device: "emulator-5554".to_string(),
+            host_port: 27183,
+            remote_socket: "localabstract:scrcpy_deadbeef".to_string(),
+        }]
+    );
+}
+
+/// Prove `AdbBridge::kill_server` reaches the bridge and records
+/// exactly one `KillServer` (no device / no argv). Used by
+/// `commands/adb.rs::kill_adb`'s adb portion.
+#[tokio::test]
+async fn kill_server_via_bridge_records_single_call() {
+    let mock = Arc::new(MockAdb::new());
+    let bridge: Arc<dyn AdbBridge> = mock.clone();
+    let out = bridge.kill_server().await.expect("kill_server should be Ok");
+    assert!(out.status.success());
+    assert_eq!(mock.calls(), vec![AdbCall::KillServer]);
+}

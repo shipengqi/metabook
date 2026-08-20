@@ -55,6 +55,14 @@ pub enum AdbCall {
         device: String,
         host_port: u16,
     },
+    /// PR-11b: added for `commands/mirror.rs`'s scrcpy-server setup.
+    ForwardTcp {
+        device: String,
+        host_port: u16,
+        remote_socket: String,
+    },
+    /// PR-11b: added for `commands/adb.rs::kill_adb`'s adb portion.
+    KillServer,
 }
 
 /// In-memory `AdbBridge` for tests. `Clone` returns another handle
@@ -127,6 +135,24 @@ impl MockAdb {
     }
 }
 
+/// Build a zero-exit, empty-stdout, empty-stderr `Output`. Used by
+/// every mock method that returns `std::io::Result<Output>` when no
+/// canned response is configured. Free function because
+/// `std::process::Output` has no constructor and the platform-cfg
+/// dance is a nuisance to inline everywhere.
+fn empty_success_output() -> std::process::Output {
+    use std::process::ExitStatus;
+    #[cfg(unix)]
+    let status = <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(0);
+    #[cfg(windows)]
+    let status = <ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw(0);
+    std::process::Output {
+        status,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    }
+}
+
 #[async_trait]
 impl AdbBridge for MockAdb {
     async fn push(&self, device: &str, local: &Path, remote: &str) -> BatchResult {
@@ -182,18 +208,7 @@ impl AdbBridge for MockAdb {
         if let Some(canned) = self.shell_output_response.as_ref() {
             Ok(canned.clone())
         } else {
-            use std::process::ExitStatus;
-            #[cfg(unix)]
-            let status =
-                <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(0);
-            #[cfg(windows)]
-            let status =
-                <ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw(0);
-            Ok(std::process::Output {
-                status,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            })
+            Ok(empty_success_output())
         }
     }
 
@@ -204,6 +219,29 @@ impl AdbBridge for MockAdb {
             host_port,
         });
         Ok(())
+    }
+
+    /// PR-11b: `commands/mirror.rs` uses this to open the scrcpy-server
+    /// socket forward. Recorded + returns a synthesised empty-success
+    /// `Output`, same shape as `shell_output`.
+    async fn forward_tcp(
+        &self,
+        device: &str,
+        host_port: u16,
+        remote_socket: &str,
+    ) -> std::io::Result<std::process::Output> {
+        self.calls.lock().push(AdbCall::ForwardTcp {
+            device: device.to_string(),
+            host_port,
+            remote_socket: remote_socket.to_string(),
+        });
+        Ok(empty_success_output())
+    }
+
+    /// PR-11b: `commands/adb.rs::kill_adb` uses this for `adb kill-server`.
+    async fn kill_server(&self) -> std::io::Result<std::process::Output> {
+        self.calls.lock().push(AdbCall::KillServer);
+        Ok(empty_success_output())
     }
 
     async fn connect(
@@ -353,5 +391,32 @@ mod mock_tests {
                 host_port: 27183,
             }]
         );
+    }
+
+    // PR-11b: two new trait methods.
+    #[tokio::test]
+    async fn forward_tcp_records_and_returns_ok() {
+        let mock = MockAdb::new();
+        let out = mock
+            .forward_tcp("emu-5554", 27183, "localabstract:scrcpy_deadbeef")
+            .await
+            .expect("mock forward_tcp should be Ok");
+        assert!(out.status.success());
+        assert_eq!(
+            mock.calls(),
+            vec![AdbCall::ForwardTcp {
+                device: "emu-5554".to_string(),
+                host_port: 27183,
+                remote_socket: "localabstract:scrcpy_deadbeef".to_string(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn kill_server_records_and_returns_ok() {
+        let mock = MockAdb::new();
+        let out = mock.kill_server().await.expect("mock kill_server should be Ok");
+        assert!(out.status.success());
+        assert_eq!(mock.calls(), vec![AdbCall::KillServer]);
     }
 }

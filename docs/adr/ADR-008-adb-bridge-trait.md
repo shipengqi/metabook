@@ -198,3 +198,55 @@ clause above listed as PR-11a's job:
 ### Design note for future ports
 
 If a port trait's consumers need to be unit-testable AND live inside a Rhai binding (which cannot access `RUN_CTX` from test code on Windows), extract the trait-touching body into a pure `async fn` that takes `&Arc<dyn Port>` and other primitives directly. Test the pure function; leave the Rhai closure as a thin adapter. This pattern is the canonical answer to "how do I unit-test a Rhai binding that touches Tauri State" — it's not scaffolding, it's the structure.
+
+---
+
+## Amendment — PR-11b (2026-08-19)
+
+PR-11b migrated the last raw adb spawns out of `commands/*` (with a
+small allowlist for irreducibly-raw handlers) and deleted the
+now-unused `ControlSocket.adb_path` field. This closes the
+architecture-improvement plan's original PR-11 line item.
+
+### What changed
+
+1. **Two new trait methods**:
+   - `AdbBridge::forward_tcp(&self, device, host_port, remote_socket) -> io::Result<Output>` — for `commands/mirror.rs`'s scrcpy-server setup (used at 2 sites).
+   - `AdbBridge::kill_server(&self) -> io::Result<Output>` — for the adb portion of `commands/adb.rs::kill_adb`.
+2. **One new inherent method (NOT on trait)** `SystemAdb::spawn_shell(&self, device, argv) -> io::Result<Child>`. Returns `tokio::process::Child` so the caller can `.kill().wait()` later. Deliberately off the trait — a `Box<dyn ChildLike>` port would be the exact "hypothetical seam" ADR-002 forbids. mirror.rs is production-only; concrete `SystemAdb` dispatch is fine.
+3. **Migrated `commands/adb.rs`** — 7 handlers now route through `SystemAdb` + trait methods: `adb_disconnect`, `adb_connect`, `adb_pair`, `adb_shell`, `push_file`, `install_apk`, `screencap_device`, plus the `adb kill-server` portion of `kill_adb`. The `screencap_device` migration deleted ~60 lines of inline CRLF-strip that duplicated `SystemAdb::screencap_png`.
+4. **Migrated `commands/mirror.rs`** — 6 spawn sites (2 × push, 2 × forward, 2 × spawn_shell for `app_process`) + `get_device_size` all go through `SystemAdb`. `start_server_and_connect`'s signature changed from `(registry, device, adb_path, headless)` to `(registry, adb: &SystemAdb, device, headless)`.
+5. **Deleted `ControlSocket.adb_path` field** — 2 writer sites in mirror.rs updated; zero readers post-PR-11a. Also removed the corresponding line from `dummy_control_socket()` in registry tests.
+6. **Reverse-dep lint extended** — `no_domain_reverse_deps_on_adb_command_helpers` now scans the whole `src/` tree, not just `src/domain/`. Two files are wholesale allowlisted (they DEFINE the helpers): `commands/mod.rs`, `domain/adb.rs`. The 4 legitimately-raw handlers in `commands/adb.rs` are protected by inline `// PR-11B-LINT-EXEMPT-BEGIN` / `// PR-11B-LINT-EXEMPT-END` sentinel comments.
+
+### Allowlisted raw handlers (rationale)
+
+- **`get_devices`** — parses `adb devices` stdout. Trait-ifying now would be a hypothetical seam (no second consumer). Stays raw.
+- **`get_mdns_devices`** — parses `adb mdns services` stdout. Same rationale.
+- **`run_terminal_command`** — user CLI passthrough for BOTH `adb` and `scrcpy`. The scrcpy branch can never route through `AdbBridge`; the adb branch's argv is dynamic. An `AdbBridge::raw_argv(&[&str])` escape hatch would partly defeat the trait's purpose (each verb explicit). Stays raw.
+- **`kill_adb` — taskkill/pkill fallback lines** — `taskkill.exe` and `pkill` are OS-level fallbacks, NOT adb operations. Cannot route through `AdbBridge`. The `adb kill-server` portion of this handler DOES route through `AdbBridge::kill_server`.
+
+### Accepted behavioural drifts (user-approved)
+
+- **`install_apk` success message** changed from adb stdout (`"Success"` etc.) to hard-coded `"Installed"` — mirrors `push_file`'s existing hard-coded `"File pushed to Downloads"` pattern. UI log shows `[ADB] Installed`. Rhai script API untouched (bindings don't call `commands::adb::install_apk`).
+- **`adb_shell` command whitespace-split** — `SystemAdb::shell_output` splits `cmd` on whitespace before passing to `adb shell`. Equivalent to previous behaviour for typical commands (`adb shell` re-joins argv device-side); only exotic quoting differs. This handler has no live frontend consumer (verified via grep).
+
+### Frontend impact
+
+- **`MdnsResponse` type introduced** — replaces the drifted `DevicesResponse` type for `getMdnsDevices`. Runtime shape was always `{ error, services }`, TS type said `{ devices, offline_devices }`. Type-only fix; zero runtime behaviour change (no consumer destructures the field). All other command return shapes unchanged.
+
+### Consequences
+
+**Positive**:
+- `AdbBridge` now covers 11 methods (`push`, `install_apk`, `shell`, `shell_output`, `connect`, `disconnect`, `pair`, `screencap_png`, `forward_remove`, `forward_tcp`, `kill_server`) + one inherent `SystemAdb::spawn_shell`. Trait method count matches its consumer surface — no dead speculative methods.
+- The reverse-dep lint's whole-tree scope means any future accidental `create_command("adb")` — anywhere in `src/` — fails CI, not just in `domain/`.
+- `commands/adb.rs::screencap_device` shed ~60 lines of duplicate CRLF-strip.
+- `ControlSocket` shape is now purely runtime state (broadcast channel + geometry + tokens); the "cached binary path" concern is gone.
+
+**Negative**:
+- `SystemAdb::spawn_shell` inherent means mirror.rs must hold a concrete `SystemAdb`, not just `Arc<dyn AdbBridge>`. Two-line ceremony (`SystemAdb::new(get_binary_path("adb", None))`) at each mirror.rs entry point. Trade-off vs. inventing a `ChildLike` port for a zero-mockability method.
+- Sentinel-based allowlist depends on developer discipline: moving code past a sentinel could silently allow a fresh violation. Mitigation: tight sentinels (one per exempt block), self-documenting reason strings.
+
+**Neutral**:
+- The pre-PR-11 architecture-improvement plan's PR-11 line item is complete. `commands/adb.rs` still has 3 raw-adb handlers (`get_devices` / `get_mdns_devices` / `run_terminal_command`) but they're intentional allowlist entries, not oversight.
+- `AppError` full migration remains explicitly out of scope (deferred to PR-18). Every handler in `commands/adb.rs` still returns `serde_json::Value` with legacy envelopes.

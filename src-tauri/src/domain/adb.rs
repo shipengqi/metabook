@@ -130,6 +130,25 @@ pub trait AdbBridge: Send + Sync {
     /// pre-refactor contract was "swallow, device may already be
     /// gone" — only spawn-level `io::Error` propagates.
     async fn forward_remove(&self, device: &str, host_port: u16) -> std::io::Result<()>;
+
+    /// `adb -s <device> forward tcp:<host_port> <remote_socket>`.
+    ///
+    /// Added in PR-11b for `commands/mirror.rs`'s scrcpy-server setup.
+    /// Returns the raw `Output` so callers can inspect stderr for the
+    /// user-visible error message on non-zero exit.
+    async fn forward_tcp(
+        &self,
+        device: &str,
+        host_port: u16,
+        remote_socket: &str,
+    ) -> std::io::Result<std::process::Output>;
+
+    /// `adb kill-server`. Terminates the adb daemon.
+    ///
+    /// Added in PR-11b for the adb-side portion of `kill_adb`. The
+    /// taskkill/pkill fallback in `commands/adb.rs::kill_adb` is NOT
+    /// an adb operation and stays raw.
+    async fn kill_server(&self) -> std::io::Result<std::process::Output>;
 }
 
 // ── Production adapter ──────────────────────────────────────────────
@@ -306,6 +325,61 @@ impl AdbBridge for SystemAdb {
             .output()
             .await
             .map(|_| ())
+    }
+
+    async fn forward_tcp(
+        &self,
+        device: &str,
+        host_port: u16,
+        remote_socket: &str,
+    ) -> std::io::Result<std::process::Output> {
+        self.cmd()
+            .args([
+                "-s",
+                device,
+                "forward",
+                &format!("tcp:{}", host_port),
+                remote_socket,
+            ])
+            .output()
+            .await
+    }
+
+    async fn kill_server(&self) -> std::io::Result<std::process::Output> {
+        self.cmd().arg("kill-server").output().await
+    }
+}
+
+// ── Additional inherent methods on SystemAdb ───────────────────────
+//
+// These stay off the trait because their return type (or `Send`
+// bounds) don't fit `AdbBridge`'s object-safe / async-boxable
+// contract. They're only called from `commands/mirror.rs`, which is
+// production-only (no unit tests) — so no mockability is lost.
+
+impl SystemAdb {
+    /// `adb -s <device> shell <argv...>` **spawned** (not `output()`).
+    /// Returns the live `Child` so the caller can `.kill().await;
+    /// .wait().await;` later. Used by `commands/mirror.rs` to launch
+    /// the scrcpy-server via `app_process`; the child stays alive for
+    /// the duration of the mirror session.
+    ///
+    /// Deliberately NOT on the `AdbBridge` trait — returning `Child`
+    /// through a `Box<dyn ChildLike>` port is the exact "hypothetical
+    /// seam" ADR-002 forbids. mirror.rs is production-only; concrete
+    /// dispatch is fine.
+    pub async fn spawn_shell(
+        &self,
+        device: &str,
+        argv: &[&str],
+    ) -> std::io::Result<tokio::process::Child> {
+        let mut cmd = self.cmd();
+        cmd.args(["-s", device, "shell"]);
+        cmd.args(argv);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
     }
 }
 
@@ -533,5 +607,34 @@ mod tests {
             .await;
         assert!(!r.success);
         assert!(r.error.is_some());
+    }
+
+    // PR-11b: two new trait methods. Spawn-error path verifies the
+    // argv is being handed to the underlying `TokioCommand` (same
+    // pattern as the existing `push_returns_error_when_adb_missing`).
+    #[tokio::test]
+    async fn forward_tcp_returns_error_when_adb_missing() {
+        let c = SystemAdb::new("__definitely_not_adb__");
+        let r = c
+            .forward_tcp("emulator-5554", 27183, "localabstract:scrcpy_deadbeef")
+            .await;
+        assert!(r.is_err(), "expected spawn-level Err for missing adb");
+    }
+
+    #[tokio::test]
+    async fn kill_server_returns_error_when_adb_missing() {
+        let c = SystemAdb::new("__definitely_not_adb__");
+        let r = c.kill_server().await;
+        assert!(r.is_err(), "expected spawn-level Err for missing adb");
+    }
+
+    // PR-11b: SystemAdb::spawn_shell is inherent (not on trait).
+    // Spawn-error is the path this test locks — a resolved-but-nonexistent
+    // adb path fails at `.spawn()` before argv even matters.
+    #[tokio::test]
+    async fn spawn_shell_returns_error_when_adb_missing() {
+        let c = SystemAdb::new("__definitely_not_adb__");
+        let r = c.spawn_shell("emulator-5554", &["echo", "hi"]).await;
+        assert!(r.is_err(), "expected spawn-level Err for missing adb");
     }
 }
