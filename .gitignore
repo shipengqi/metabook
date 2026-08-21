@@ -47,4 +47,5 @@ automation/dy/
 automation/test/
 automation/wb/
 automation/wechat/
+automation/screenshots/
 automation/**/__pycache__/

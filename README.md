@@ -47,7 +47,9 @@ npm run tauri build  # Production
    git push origin vx.y.z
    ```
 
-The [Release CI](.github/workflows/release.yml) builds for macOS (universal), Linux, and Windows, then creates a draft release on GitHub. Review the draft and publish it when ready.
+The [Release CI](.github/workflows/release.yml) currently builds **only for Windows** (`windows-latest`, x86_64) and creates a draft release on GitHub. Review the draft and publish it when ready.
+
+> **Why Windows-only?** The scrcpy binaries (adb, scrcpy, and their FFmpeg/SDL runtime dlls) are downloaded and bundled into the Windows installer via [`scripts/prepare-binaries.mjs`](scripts/prepare-binaries.mjs) — a 30 MB payload. On macOS and Linux, users install scrcpy through their system package manager (`brew install scrcpy` / `apt install scrcpy`), and the app's [`BinaryResolver`](src-tauri/src/domain/binary.rs) falls back to `PATH`. The macOS and Linux matrix entries in `release.yml` are present but commented out — uncomment them if you want draft `.dmg` / `.deb` artifacts (users will still need scrcpy on `PATH`).
 
 ## Upgrading Tauri
 
@@ -88,7 +90,11 @@ Two top-level directories have similar names but very different roles:
 
 - **`scripts/`** — build tooling. Currently contains one Node script,
   `prepare-binaries.mjs`, which downloads the pinned scrcpy release and
-  unpacks it into `src-tauri/binaries/scrcpy-bin/` so Tauri can bundle it.
+  unpacks it into `src-tauri/binaries/scrcpy-bin/`. On Windows, the
+  Tauri bundler picks up that directory and copies it next to
+  `metabook.exe` in the installer; the app's `BinaryResolver` then finds
+  it via its "executable-directory sibling" fallback tier. macOS and
+  Linux users install scrcpy through their package manager instead.
 - **`automation/`** — runtime data for the app's Rhai script engine. Ships
   with sample scripts (`automation/dy/`, `automation/examples/`) and
   gitignored config files (`automation/configs/`). Users typically point the
@@ -99,9 +105,9 @@ Two top-level directories have similar names but very different roles:
 Metabook embeds a [Rhai](https://rhai.rs/) interpreter in the Rust backend —
 no Python or other language runtime needed. Scripts have extension `.rhai`
 and can call built-in functions like `tap(x, y)`, `swipe(...)`,
-`type_text(...)`, `shell(...)`, `screenshot_save(...)`, `fetch_task(...)`,
+`type_text(...)`, `shell(...)`, `screenshot_save(...)`, `http(method, url, body, headers)`,
 and `coord("some_key")` (which reads resolution-adaptive coordinates from
-`automation/configs/ui_coords.json`).
+`automation/configs/ui_coords.json`). See [`src-tauri/src/domain/scripts/bindings/`](src-tauri/src/domain/scripts/bindings/) for the full binding surface, grouped by semantic module (device, coord, input, screenshot, http).
 
 See [GUIDE.md](GUIDE.md) for the full built-in API and worked examples.
 

@@ -588,6 +588,20 @@ pub async fn start_mirror_stream(
         let mut header = [0u8; 12];
         // For H264: config packets must be prepended to the next keyframe
         let mut pending_config: Option<Vec<u8>> = None;
+        // Task-local buffer pool. Only cases where a `Vec` becomes reusable
+        // in this loop are keyframe merges (the config bytes get moved into
+        // `merged`, leaving the payload buffer allocated-but-detached) —
+        // every other frame's buffer moves into `FramePayload::Frame.data`
+        // and is dropped on the frontend side. Bounded at 4 to cap steady-
+        // state memory (~4 × avg-frame-size); overflow buffers are dropped.
+        //
+        // The pool is task-local, not `Arc<Mutex<_>>`: this whole loop is
+        // a single-threaded tokio task, so any shared-ownership machinery
+        // would just add overhead. If we ever want per-frame reuse via
+        // ref-counted buffers, swap `FramePayload::Frame.data` to `Bytes`
+        // (bumps `bytes` to a direct dep) — see plan §A alternative B.
+        const POOL_CAP: usize = 4;
+        let mut buf_pool: Vec<Vec<u8>> = Vec::with_capacity(POOL_CAP);
 
         loop {
             tokio::select! {
@@ -620,7 +634,13 @@ pub async fn start_mirror_stream(
                     let size = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
                     if size == 0 { continue; }
 
-                    let mut payload = vec![0u8; size];
+                    // Reuse a pooled buffer if we have one (only populated on
+                    // keyframe merges), otherwise allocate fresh. `resize`
+                    // truncates or extends to exactly `size` and zeroes new
+                    // bytes — `read_exact` overwrites all of them anyway.
+                    let mut payload = buf_pool.pop().unwrap_or_default();
+                    payload.clear();
+                    payload.resize(size, 0);
                     if let Err(e) = read_half.read_exact(&mut payload).await {
                         if !child_token.is_cancelled() {
                             eprintln!("[mirror] {} read payload failed: {}", device_clone, e);
@@ -640,10 +660,18 @@ pub async fn start_mirror_stream(
                     // For keyframes, prepend any pending config packet (SPS/PPS).
                     // Keeps the Annex-B stream self-describing so the frontend can
                     // decode without a separate `description` extradata blob.
+                    //
+                    // The merge steals `cfg`'s allocation and leaves `payload`
+                    // as a still-allocated, no-longer-needed buffer — recycle
+                    // it back to the pool (up to POOL_CAP) so the next frame
+                    // can skip its `vec!` allocation.
                     let final_payload = if is_keyframe {
                         if let Some(cfg) = pending_config.take() {
                             let mut merged = cfg;
                             merged.extend_from_slice(&payload);
+                            if buf_pool.len() < POOL_CAP {
+                                buf_pool.push(payload);
+                            }
                             merged
                         } else {
                             payload

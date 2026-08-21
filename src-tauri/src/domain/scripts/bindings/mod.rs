@@ -33,11 +33,17 @@
 //!   `tests/command_surface.rs::no_domain_reverse_deps_on_adb_command_helpers`.
 //!
 //! The **remaining** back-edges are non-adb concerns, intentionally
-//! left in place until their own trait seams appear:
+//! left in place until their own trait seams appear. See
+//! [ADR-009](../../../../../docs/adr/ADR-009-bindings-back-edges-by-design.md)
+//! for the full rationale and severance plan:
 //!
-//! - `mirror::ensure_control_alive_with_app` — control-socket handshake,
-//!   needs a `ScrcpyServer` deep module (plan §B2) before it can be
-//!   severed. Belongs to a future PR-12+.
+//! - `mirror::ensure_control_alive_with_app` — control-socket
+//!   liveness check + on-demand headless server start. PR-12 shipped
+//!   `ScrcpyServer::start` in the domain layer, but this back-edge
+//!   still exists because "check `DeviceRegistry` first, then call
+//!   `start_server_and_connect`" composes state-lookup with a
+//!   command-layer helper. Waits on a `ControlChannel` seam (plan
+//!   §B3, tentatively PR-13+) before it can be moved into `domain/`.
 //! - `input::send_hid_*` — HID events over the scrcpy control socket,
 //!   need a `ControlChannel` port (plan §B3) before they can be severed.
 //!   Belongs to a future PR-13+.

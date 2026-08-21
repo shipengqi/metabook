@@ -3,6 +3,12 @@
 //! These sit outside the `bindings/*` semantic groups because they're
 //! shared plumbing. Each has a small, independently testable interface.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
+
+use parking_lot::Mutex;
 use tokio::runtime::Handle;
 
 use crate::domain::adb::AdbState;
@@ -83,6 +89,39 @@ pub fn rand_f64() -> f64 {
 }
 
 // ─── Coord resolution ─────────────────────────────────────────────────────────
+//
+// `resolve_coord` is called on every Rhai `tap(name)` / `swipe(from, to)`.
+// The naive implementation reads `configs/ui_coords.json` from disk and
+// spawns an `adb shell getprop ro.product.model` on every call — on
+// Windows that's a CreateProcess + ADB daemon round-trip per invocation,
+// tens of ms of latency piled up per tap. Two independent caches close
+// both leaks:
+//
+// - `COORDS_CACHE`: parsed `ui_coords.json` keyed by full path, invalidated
+//   by mtime. Users editing the file mid-run still see fresh coords on the
+//   next call. The `Arc<Value>` is shared across every reader.
+// - `MODEL_CACHE`: per-device `ro.product.model`. A device serial's model
+//   doesn't change over the device's lifetime, so we cache indefinitely
+//   (including the empty-string fallback when getprop fails — retrying on
+//   every tap would just repeat the same 30 ms adb spawn).
+
+/// Full path to `ui_coords.json` → (mtime, parsed value). Different
+/// `scripts_dir`s each cache their own file — switching directories
+/// doesn't invalidate anything.
+static COORDS_CACHE: OnceLock<Mutex<HashMap<PathBuf, (SystemTime, Arc<serde_json::Value>)>>> =
+    OnceLock::new();
+
+/// Device serial → `ro.product.model`. Populated on first
+/// `resolve_coord(device, ...)` call.
+static MODEL_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn coords_cache() -> &'static Mutex<HashMap<PathBuf, (SystemTime, Arc<serde_json::Value>)>> {
+    COORDS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn model_cache() -> &'static Mutex<HashMap<String, String>> {
+    MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 /// Load `configs/ui_coords.json` and resolve a coord key against the
 /// device's current screen size + model.
@@ -116,13 +155,41 @@ pub fn resolve_coord(
 ) -> Result<(i64, i64), String> {
     use tauri::Manager;
 
+    // 1) `ui_coords.json` — mtime-invalidated cache. On a hot path
+    //    (100+ `tap(name)` in one script) this replaces read_to_string +
+    //    serde_json::from_str with a single `metadata()` stat.
     let coords_path = std::path::Path::new(scripts_dir)
         .join("configs")
         .join("ui_coords.json");
-    let coords_str = std::fs::read_to_string(&coords_path)
-        .map_err(|e| format!("Cannot read configs/ui_coords.json: {}", e))?;
-    let coords: serde_json::Value = serde_json::from_str(&coords_str)
-        .map_err(|e| format!("Invalid configs/ui_coords.json: {}", e))?;
+    let mtime = std::fs::metadata(&coords_path)
+        .and_then(|m| m.modified())
+        .map_err(|e| format!("Cannot stat configs/ui_coords.json: {}", e))?;
+    let coords: Arc<serde_json::Value> = {
+        let mut cache = coords_cache().lock();
+        if let Some((cached_mtime, v)) = cache.get(&coords_path) {
+            if *cached_mtime == mtime {
+                v.clone()
+            } else {
+                // Stale — fall through to reload below by dropping into
+                // the miss path.
+                let s = std::fs::read_to_string(&coords_path)
+                    .map_err(|e| format!("Cannot read configs/ui_coords.json: {}", e))?;
+                let v: serde_json::Value = serde_json::from_str(&s)
+                    .map_err(|e| format!("Invalid configs/ui_coords.json: {}", e))?;
+                let arc = Arc::new(v);
+                cache.insert(coords_path.clone(), (mtime, arc.clone()));
+                arc
+            }
+        } else {
+            let s = std::fs::read_to_string(&coords_path)
+                .map_err(|e| format!("Cannot read configs/ui_coords.json: {}", e))?;
+            let v: serde_json::Value = serde_json::from_str(&s)
+                .map_err(|e| format!("Invalid configs/ui_coords.json: {}", e))?;
+            let arc = Arc::new(v);
+            cache.insert(coords_path.clone(), (mtime, arc.clone()));
+            arc
+        }
+    };
 
     // Get screen size from the live control socket (fallback to
     // 1080×2400 when no session is active yet).
@@ -131,19 +198,29 @@ pub fn resolve_coord(
         .with_control(device, |s| (s.width as f64, s.height as f64))
         .unwrap_or((1080.0, 2400.0));
 
-    // Resolve model + resolution. PR-11a: the `getprop` probe now
-    // routes through the `AdbBridge` in Tauri State — this preserves
-    // the pre-PR-11a behaviour (silent failure → empty string → fall
-    // through to resolution-based lookup) while severing the last
-    // raw `create_std_command("adb"...)` reach-in from `domain/`.
-    // Signature stays the same (7 callers) — the bridge is fetched
-    // from `app` inside the function.
-    let bridge = app.state::<AdbState>();
-    let model = Handle::current()
-        .block_on(bridge.shell_output(device, "getprop ro.product.model"))
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
+    // 2) `ro.product.model` — per-device permanent cache. Model doesn't
+    //    change over a serial's lifetime, so we skip the adb spawn on
+    //    every subsequent tap. The empty-string fallback is cached too
+    //    (retrying on every call would re-spawn adb without any new
+    //    information).
+    //
+    //    IMPORTANT: the lock is dropped before `block_on` — holding a
+    //    sync lock across an await is a clippy::await_holding_lock hazard
+    //    and would serialise concurrent script runs on the getprop probe.
+    let model = {
+        if let Some(m) = model_cache().lock().get(device).cloned() {
+            m
+        } else {
+            let bridge = app.state::<AdbState>();
+            let m = Handle::current()
+                .block_on(bridge.shell_output(device, "getprop ro.product.model"))
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default();
+            model_cache().lock().insert(device.to_string(), m.clone());
+            m
+        }
+    };
     let resolution = format!("{}x{}", w as u32, h as u32);
 
     let section = coords
