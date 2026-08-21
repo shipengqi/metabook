@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { useTauriClient } from '../services/TauriClientContext';
+import { appErrorMessage } from '../services/appError';
 
 const API_KEY = import.meta.env.VITE_API_KEY as string;
 const VALIDATE_URL = import.meta.env.VITE_VALIDATE_URL as string;
@@ -7,19 +8,17 @@ const INTERVAL_MS = 86_400_000; // 24h
 
 export function useApiKeyValidation(onLog?: (msg: string) => void): { apiKeyValid: boolean } {
   const [apiKeyValid, setApiKeyValid] = useState(false);
+  const tauri = useTauriClient();
 
   useEffect(() => {
     const validate = async () => {
       try {
         onLog?.(`[API] Validating API key...`);
-        const result = await invoke<{ valid: boolean; status: number; message: string }>(
-          'validate_api_key',
-          { apiKey: API_KEY, url: VALIDATE_URL }
-        );
+        const result = await tauri.validateApiKey(API_KEY, VALIDATE_URL);
         onLog?.(`[API] Validation response: ${result.status} — ${result.message}`);
         setApiKeyValid(result.valid);
-      } catch (e) {
-        onLog?.(`[API] Validation failed: ${e}`);
+      } catch (e: unknown) {
+        onLog?.(`[API] Validation failed: ${appErrorMessage(e)}`);
         setApiKeyValid(false);
       }
     };
@@ -27,6 +26,7 @@ export function useApiKeyValidation(onLog?: (msg: string) => void): { apiKeyVali
     validate();
     const id = setInterval(validate, INTERVAL_MS);
     return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return { apiKeyValid };

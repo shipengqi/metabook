@@ -49,6 +49,9 @@ pub enum KeyEventAction {
 
 #[repr(u32)]
 #[derive(Debug, Clone, Deserialize)]
+// `Keycode3dMode` mirrors Android's `KEYCODE_3D_MODE` name — we
+// intentionally preserve the platform's constant identifiers verbatim.
+#[allow(clippy::enum_variant_names)]
 pub enum Keycode {
     Unknown = 0,
     SoftLeft = 1,

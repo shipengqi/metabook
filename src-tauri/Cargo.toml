@@ -1,6 +1,6 @@
 [package]
 name = "metabook"
-version = "5.6.2"
+version = "6.0.0"
 authors = ["KB-kil0bit"]
 description = "A modern GUI for Scrcpy written in React and Rust"
 edition = "2021"
@@ -36,6 +36,13 @@ parking_lot = "0.12"
 fastrand = "2"
 serde_bytes = "0.11"
 memchr = "2"
+# PR-7: typed error surface. Kept minimal — only `Error` derive is used.
+thiserror = "2"
+# PR-11: async methods on the `AdbBridge` trait. Proc-macro that boxes
+# each async fn as `Pin<Box<dyn Future>>` so the trait is dyn-safe.
+# No runtime binary-size cost; ~40 ns per call is negligible against
+# `TokioCommand::spawn` (~1 ms). See docs/adr/ADR-008.
+async-trait = "0.1"
 
 [profile.release]
 lto = "thin"
@@ -43,4 +50,11 @@ codegen-units = 1
 strip = "symbols"
 panic = "abort"
 opt-level = 3
+
+# PR-14a: `parking_lot::Mutex` guards must not straddle an `.await`.
+# `clippy.toml` broadens `await-holding-invalid-types` to include
+# `parking_lot::Mutex` / `parking_lot::RwLock`; this table promotes the
+# lint from allow-by-default to `warn` (denied by CI via `-D warnings`).
+[lints.clippy]
+await_holding_lock = "warn"
 

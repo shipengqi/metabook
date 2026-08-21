@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import type { DeviceGroup, BatchOperationResult } from '../types/multiDevice';
+import type { DeviceGroup } from '../types/multiDevice';
+import { useTauriClient } from '../services/TauriClientContext';
 
 const LS_GROUPS = 'scrcpy_multi_groups';
 const LS_CONNECTED_ONLY = 'scrcpy_multi_show_connected_only';
@@ -13,6 +13,7 @@ interface UseMultiDeviceParams {
 }
 
 export function useMultiDevice({ devices, offlineDevices, runningDevices, scrcpyPath }: UseMultiDeviceParams) {
+  const tauri = useTauriClient();
   const [multiMode, setMultiMode] = useState(false);
   const [selectedDevices, setSelectedDevices] = useState<Set<string>>(new Set());
   const [deviceGroups, setDeviceGroups] = useState<DeviceGroup[]>(() => {
@@ -111,29 +112,17 @@ export function useMultiDevice({ devices, offlineDevices, runningDevices, scrcpy
   }, []);
 
   // ── Batch operations ─────────────────────────────────────────────────────
-  const batchPushFile = useCallback(async (deviceList: string[], filePath: string) => {
-    return invoke<BatchOperationResult[]>('batch_push_file', {
-      devices: deviceList,
-      filePath,
-      customPath: scrcpyPath,
-    });
-  }, [scrcpyPath]);
+  const batchPushFile = useCallback((deviceList: string[], filePath: string) => {
+    return tauri.batchPushFile(deviceList, filePath, scrcpyPath);
+  }, [scrcpyPath, tauri]);
 
-  const batchInstallApk = useCallback(async (deviceList: string[], filePath: string) => {
-    return invoke<BatchOperationResult[]>('batch_install_apk', {
-      devices: deviceList,
-      filePath,
-      customPath: scrcpyPath,
-    });
-  }, [scrcpyPath]);
+  const batchInstallApk = useCallback((deviceList: string[], filePath: string) => {
+    return tauri.batchInstallApk(deviceList, filePath, scrcpyPath);
+  }, [scrcpyPath, tauri]);
 
-  const batchAdbCommand = useCallback(async (deviceList: string[], cmd: string) => {
-    return invoke<BatchOperationResult[]>('batch_adb_command', {
-      devices: deviceList,
-      cmd,
-      customPath: scrcpyPath,
-    });
-  }, [scrcpyPath]);
+  const batchAdbCommand = useCallback((deviceList: string[], cmd: string) => {
+    return tauri.batchAdbCommand(deviceList, cmd, scrcpyPath);
+  }, [scrcpyPath, tauri]);
 
   // ── Derived: filtered device list for current group/filter ───────────────
   // Memoized + Set-based membership tests — previously recomputed on every render

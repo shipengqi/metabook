@@ -1,6 +1,6 @@
 import { useRef, useEffect, useState, memo } from 'react';
 import { Terminal, Trash2, Download } from 'lucide-react';
-import { invoke } from '@tauri-apps/api/core';
+import { useTauriClient } from '../services/TauriClientContext';
 import { useI18n } from '../i18n';
 
 interface LogPanelProps {
@@ -12,6 +12,7 @@ interface LogPanelProps {
 
 const LogPanel = memo(({ logs, onClear, onAddLog, onRunCommand }: LogPanelProps) => {
     const { t } = useI18n();
+    const tauri = useTauriClient();
     const containerRef = useRef<HTMLDivElement>(null);
     const [isLive, setIsLive] = useState(false);
     const [command, setCommand] = useState("");
@@ -62,10 +63,10 @@ const LogPanel = memo(({ logs, onClear, onAddLog, onRunCommand }: LogPanelProps)
 
                             try {
                                 const fileName = `metabook-logs-${Date.now()}.json`;
-                                await invoke('save_report', {
-                                    content: JSON.stringify(data, null, 2),
-                                    name: fileName
-                                });
+                                await tauri.saveReport(
+                                    JSON.stringify(data, null, 2),
+                                    fileName,
+                                );
                                 if (onAddLog) {
                                     onAddLog(t('logPanel.diagnosticReportSaved', { fileName }));
                                 } else {

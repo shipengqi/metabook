@@ -1,0 +1,17 @@
+# PR-14a: promote `clippy::await_holding_lock` from an `std::sync::Mutex`-only
+# check to one that also fires on `parking_lot::Mutex` / `parking_lot::RwLock`.
+# Metabook's four state maps (`ScrcpyState`, `ControlState`, `MirrorState`,
+# `ScriptState`, being merged into `DeviceRegistry`) are all `parking_lot::Mutex`;
+# the default lint would silently pass a `.await` held across their guards.
+#
+# See:
+#   - CLAUDE.md invariant #4 ("Locks are short. Never hold a parking_lot::Mutex
+#     across an .await")
+#   - src-tauri/Cargo.toml `[lints.clippy]` where `await_holding_lock` is set
+#     to `warn` and denied in CI.
+await-holding-invalid-types = [
+    "parking_lot::Mutex",
+    "parking_lot::RwLock",
+    "std::sync::Mutex",
+    "std::sync::RwLock",
+]

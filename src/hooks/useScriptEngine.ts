@@ -1,13 +1,15 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ScriptRun, ScriptLogLine } from '../types/scriptEngine';
+import { useTauriClient } from '../services/TauriClientContext';
+import { appErrorMessage } from '../services/appError';
 
 interface UseScriptEngineParams {
   scriptsDir: string;
 }
 
 export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
+  const tauri = useTauriClient();
   const [scripts, setScripts] = useState<string[]>([]);
   const [selectedScript, setSelectedScript] = useState<string>('');
   const [currentRun, setCurrentRun] = useState<ScriptRun | null>(null);
@@ -39,13 +41,13 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
 
   const refreshScripts = useCallback(async () => {
     try {
-      const list = await invoke<string[]>('list_scripts', { scriptsDir });
+      const list = await tauri.listScripts(scriptsDir);
       setScripts(list);
       if (list.length > 0 && !selectedScript) {
         setSelectedScript(list[0]);
       }
     } catch { /* ignore */ }
-  }, [scriptsDir, selectedScript]);
+  }, [scriptsDir, selectedScript, tauri]);
 
   useEffect(() => { refreshScripts(); }, [scriptsDir]);
 
@@ -53,11 +55,7 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
     if (!selectedScript || devices.length === 0) return;
     const scriptPath = `${scriptsDir}/${selectedScript}`;
     try {
-      const runId = await invoke<string>('run_script', {
-        scriptPath,
-        devices,
-        scriptsDir,
-      });
+      const runId = await tauri.runScript(scriptPath, devices, scriptsDir);
       setCurrentRun({
         id: runId,
         scriptName: selectedScript,
@@ -65,27 +63,27 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
         status: 'running',
         logs: [],
       });
-    } catch (e: any) {
+    } catch (e: unknown) {
       setCurrentRun({
         id: 'error',
         scriptName: selectedScript,
         devices,
         status: 'error',
-        logs: [{ id: '0', line: String(e), stream: 'stderr', timestamp: Date.now() }],
+        logs: [{ id: '0', line: appErrorMessage(e), stream: 'stderr', timestamp: Date.now() }],
       });
     }
-  }, [selectedScript, scriptsDir]);
+  }, [selectedScript, scriptsDir, tauri]);
 
   const stopScript = useCallback(async () => {
     if (!currentRun) return;
-    await invoke('stop_script', { scriptId: currentRun.id }).catch(() => {});
+    await tauri.stopScript(currentRun.id).catch(() => {});
     setCurrentRun(prev => prev ? { ...prev, status: 'stopped' } : null);
-  }, [currentRun]);
+  }, [currentRun, tauri]);
 
   const openScriptsDir = useCallback(async () => {
     if (!scriptsDir) return;
-    await invoke('open_in_finder', { path: scriptsDir }).catch(() => {});
-  }, [scriptsDir]);
+    await tauri.openInFinder(scriptsDir).catch(() => {});
+  }, [scriptsDir, tauri]);
 
   return {
     scripts,

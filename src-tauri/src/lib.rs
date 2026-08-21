@@ -1,42 +1,25 @@
 mod commands;
 mod scrcpy;
-use std::collections::HashMap;
+// PR-7: typed error surface. PR-18 completed the full command-layer
+// migration — every `#[tauri::command]` now returns `AppResult<T>`
+// with `Err` serialising to `{kind, message}`. See src/error.rs and
+// docs/adr/ADR-005 (with PR-18 Amendment).
+pub mod error;
+// PR-8: pure-Rust domain layer for logic that doesn't need Tauri
+// state. `commands/` are the thin adapters on top.
+pub mod domain;
+// PR-11: test-only adapters (currently `MockAdb`). Compiled
+// unconditionally so integration tests under `tests/*.rs` can reach
+// them — `#[cfg(test)]` items are invisible across the crate seam.
+// Production code MUST NOT import from here. See docs/adr/ADR-008.
+pub mod testing;
 use std::sync::Arc;
-use parking_lot::Mutex;
 use tauri::Manager;
-use tokio::process::Child;
-use tokio_util::sync::CancellationToken;
-use crate::scrcpy::control_socket::ControlSocket;
+use crate::domain::adb::{AdbState, SystemAdb};
+use crate::domain::registry::DeviceRegistry;
+use crate::domain::scripts::state::ScriptRuns;
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
-
-pub struct ScrcpyState {
-    pub processes: Mutex<HashMap<String, Child>>,
-}
-
-pub struct ControlState {
-    pub sockets: Arc<Mutex<HashMap<String, ControlSocket>>>,
-}
-
-pub struct ScriptState {
-    pub runs: Mutex<HashMap<String, CancellationToken>>,
-}
-
-/// Per-device stream registration.
-///
-/// - `token` cancels the read/decode loop.
-/// - `notify_preempted` is a one-shot callback the new stream fires just
-///   before it takes over, so the old consumer (e.g. a card preview) knows
-///   it lost the stream and can render a "in use elsewhere" placeholder.
-///   Type-erased so this crate root doesn't need to know about `FramePayload`.
-pub struct MirrorStreamEntry {
-    pub token: CancellationToken,
-    pub notify_preempted: Option<Box<dyn FnOnce() + Send + 'static>>,
-}
-
-pub struct MirrorState {
-    pub streams: Mutex<HashMap<String, MirrorStreamEntry>>,
-}
 
 /// Shared Rhai engine — built once at startup, reused for every script run.
 /// See commands::build_rhai_engine + commands::RunContext (§2.3).
@@ -91,18 +74,13 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            app.manage(ScrcpyState {
-                processes: Mutex::new(HashMap::new()),
-            });
-            app.manage(ControlState {
-                sockets: Arc::new(Mutex::new(HashMap::new())),
-            });
-            app.manage(ScriptState {
-                runs: Mutex::new(HashMap::new()),
-            });
-            app.manage(MirrorState {
-                streams: Mutex::new(HashMap::new()),
-            });
+            // PR-14e: `ScriptRuns` (renamed from `ScriptState`) lives in
+            // `domain/scripts/state.rs` alongside its consumers.
+            app.manage(ScriptRuns::default());
+            // PR-14c/d: `DeviceRegistry` is now authoritative for control
+            // sockets, scrcpy children (mirror + headless), and stream
+            // slots. `ScrcpyState`/`ControlState`/`MirrorState` deleted.
+            app.manage(DeviceRegistry::new());
             // Build the Rhai engine ONCE at startup (§2.3) — every script
             // run reuses this Arc<Engine>, no re-registration per run.
             app.manage(RhaiEngineState {
@@ -112,6 +90,18 @@ pub fn run() {
             if let Ok(resource_dir) = app.path().resource_dir() {
                 commands::init_resource_dir(resource_dir);
             }
+            // PR-11a: register the default-path `AdbBridge` for
+            // domain-layer consumers (bindings/*, util::resolve_coord,
+            // registry::evict_and_shutdown). All of those already pass
+            // `None` for `custom_path`, so a single startup-time bridge
+            // is behaviour-equivalent. Non-batch `commands/adb.rs`
+            // handlers that honour `custom_path` continue to construct
+            // a per-call `SystemAdb` (see ADR-008 Amendment). Must be
+            // after `init_resource_dir` so `get_binary_path` sees the
+            // primed resolver.
+            let adb_path = commands::get_binary_path("adb", None);
+            let adb: AdbState = Arc::new(SystemAdb::new(adb_path));
+            app.manage(adb);
             // Subscribe to adb device change events (§3.2) — replaces
             // the frontend's 15s polling loop with push notifications.
             commands::spawn_adb_device_tracker(app.handle().clone());
@@ -175,9 +165,12 @@ pub fn run() {
             if let tauri::WindowEvent::Destroyed = event {
                 let app = window.app_handle();
                 if app.webview_windows().is_empty() {
-                    let state = app.state::<ScrcpyState>();
-                    let mut procs = state.processes.lock();
-                    for (_, mut child) in procs.drain() {
+                    // PR-14c/d: `DeviceRegistry::drain_all_children_sync`
+                    // is now the sole drain path — the pre-refactor
+                    // `ScrcpyState.processes.lock().drain()` is deleted.
+                    let registry = app.state::<DeviceRegistry>();
+                    let mut children = registry.drain_all_children_sync();
+                    for child in &mut children {
                         let _ = child.start_kill();
                     }
                 }

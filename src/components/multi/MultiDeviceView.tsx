@@ -1,6 +1,18 @@
+/**
+ * `MultiDeviceView` — the primary in-app screen. Renders the top
+ * toolbar, group / grid panels, bottom log console, status bar, and
+ * two drawers.
+ *
+ * # Props
+ *
+ * None. All state comes from {@link useMultiDeviceContext} — see
+ * `contexts/MultiDeviceContext.tsx` for what's inside. Prior to PR-5
+ * this component took `multi`, `scrcpy`, `deviceConfigs`, `scriptsDir`,
+ * `onScriptsDirChange`, and `apiKeyValid` as props and spread them into
+ * a dozen children; consolidating them into the context is what allowed
+ * that props-drilling to disappear.
+ */
 import React from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import { MultiDeviceContext } from '../../contexts/MultiDeviceContext';
 import MultiToolbar from './MultiToolbar';
 import DeviceGroupPanel from './DeviceGroupPanel';
 import DeviceGrid from './DeviceGrid';
@@ -8,25 +20,15 @@ import StatusBar from './StatusBar';
 import BottomPanel from './BottomPanel';
 import AddDeviceDrawer from './AddDeviceDrawer';
 import DeviceDetailDrawer from './DeviceDetailDrawer';
-import type { useMultiDevice } from '../../hooks/useMultiDevice';
-import type { useScrcpy } from '../../hooks/useScrcpy';
-import type { useDeviceConfigs } from '../../hooks/useDeviceConfigs';
 import { useI18n } from '../../i18n';
+import { useTauriClient } from '../../services/TauriClientContext';
+import { useMultiDeviceContext } from '../../contexts/MultiDeviceContext';
 
-type MultiDeviceHook = ReturnType<typeof useMultiDevice>;
-type ScrcpyHook = ReturnType<typeof useScrcpy>;
-type DeviceConfigsHook = ReturnType<typeof useDeviceConfigs>;
+const LS_MASTER = 'scrcpy_multi_master';
 
-interface MultiDeviceViewProps {
-  multi: MultiDeviceHook;
-  scrcpy: ScrcpyHook;
-  deviceConfigs: DeviceConfigsHook;
-  scriptsDir: string;
-  onScriptsDirChange: (dir: string) => void;
-  apiKeyValid: boolean;
-}
-
-export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsDir, onScriptsDirChange, apiKeyValid }: MultiDeviceViewProps) {
+export default function MultiDeviceView() {
+  const { scrcpy, multi, deviceConfigs, scriptsDir, setScriptsDir, apiKeyValid } =
+    useMultiDeviceContext();
   const {
     selectedDevices, toggleDeviceSelection, selectAll, clearSelection,
     deviceGroups, activeGroupId, setActiveGroupId,
@@ -39,17 +41,17 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
 
   const { getEffectiveConfig, setDeviceConfig } = deviceConfigs;
   const { t } = useI18n();
+  const tauri = useTauriClient();
 
   const [addDeviceOpen, setAddDeviceOpen] = React.useState(false);
   const [detailSerial, setDetailSerial] = React.useState<string | null>(null);
-  const LS_MASTER = 'scrcpy_multi_master';
   const [masterDevice, setMasterDevice] = React.useState<string | null>(
     () => localStorage.getItem(LS_MASTER) || null
   );
 
   const handleOpenSolo = React.useCallback((serial: string) => {
-    invoke('open_device_window', { master: serial, targets: [serial] }).catch(console.error);
-  }, []);
+    tauri.openDeviceWindow(serial, [serial]).catch(console.error);
+  }, [tauri]);
 
   const handleSetMaster = React.useCallback((serial: string) => {
     setMasterDevice(prev => {
@@ -65,11 +67,11 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
     const targets = [...selectedDevices];
     if (targets.length === 0) return;
     if (!targets.includes(masterDevice)) return;
-    invoke('open_device_window', { master: masterDevice, targets }).catch(console.error);
-  }, [selectedDevices, masterDevice]);
+    tauri.openDeviceWindow(masterDevice, targets).catch(console.error);
+  }, [selectedDevices, masterDevice, tauri]);
 
   const handleKillAdb = async () => {
-    await invoke('kill_adb', { customPath: scrcpy.config.scrcpyPath }).catch(console.error);
+    await tauri.killAdb(scrcpy.config.scrcpyPath).catch(console.error);
     scrcpy.refreshDevices();
   };
 
@@ -81,13 +83,7 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
     ? getEffectiveConfig(detailSerial, scrcpy.config)
     : scrcpy.config;
 
-  const contextValue = React.useMemo(() => ({
-    scrcpyPath: scrcpy.config?.scrcpyPath,
-    config: scrcpy.config,
-  }), [scrcpy.config]);
-
   return (
-    <MultiDeviceContext.Provider value={contextValue}>
     <div className="flex flex-col h-full overflow-hidden">
       <MultiToolbar
         selectedCount={selectedDevices.size}
@@ -145,7 +141,7 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
         selectedDevices={selectedDevices}
         onlineDevices={onlineDevices}
         scriptsDir={scriptsDir}
-        onScriptsDirChange={onScriptsDirChange}
+        onScriptsDirChange={setScriptsDir}
         logs={scrcpy.logs}
         onClearLogs={scrcpy.clearLogs}
         onAddLog={(msg) => scrcpy.setLogs((prev: string[]) => [...prev.slice(-100), msg])}
@@ -183,6 +179,5 @@ export default function MultiDeviceView({ multi, scrcpy, deviceConfigs, scriptsD
         }}
       />
     </div>
-    </MultiDeviceContext.Provider>
   );
 }

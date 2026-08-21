@@ -1,10 +1,10 @@
 import React from 'react';
 import { X, Maximize2, Info, Settings } from 'lucide-react';
-import { invoke } from '@tauri-apps/api/core';
 import type { ScrcpyConfig } from '../../hooks/useScrcpy';
 import ControlPanel from '../ControlPanel';
 import SessionBehavior from '../SessionBehavior';
 import { useI18n } from '../../i18n';
+import { useTauriClient } from '../../services/TauriClientContext';
 
 interface DeviceDetailDrawerProps {
   serial: string | null;
@@ -22,6 +22,7 @@ export default function DeviceDetailDrawer({
   const [activeTab, setActiveTab] = React.useState<'config' | 'info'>('config');
   const [deviceInfo, setDeviceInfo] = React.useState<Record<string, string>>({});
   const { t } = useI18n();
+  const tauri = useTauriClient();
 
   const isOpen = serial !== null;
 
@@ -34,9 +35,8 @@ export default function DeviceDetailDrawer({
   const loadDeviceInfo = async (s: string) => {
     const run = async (cmd: string) => {
       try {
-        const res: any = await invoke('run_terminal_command', { device: s, cmd, customPath: effectiveConfig.scrcpyPath });
-        if (res && typeof res === 'object' && 'stdout' in res) return (res.stdout as string).trim() || '—';
-        return typeof res === 'string' ? res.trim() : '—';
+        const res = await tauri.runTerminalCommand(cmd, s, effectiveConfig.scrcpyPath);
+        return (res.stdout ?? '').trim() || '—';
       } catch { return '—'; }
     };
     const [size, sdk, brand, model] = await Promise.all([
@@ -134,7 +134,7 @@ export default function DeviceDetailDrawer({
           </p>
           <button
             onClick={() => {
-              if (serial) invoke('open_device_window', { master: serial, targets: [serial] }).catch(console.error);
+              if (serial) tauri.openDeviceWindow(serial, [serial]).catch(console.error);
               onClose();
             }}
             className="w-full py-2.5 bg-primary/20 hover:bg-primary/30 border border-primary/50 text-primary rounded-xl text-[11px] font-black uppercase tracking-widest transition-all flex items-center justify-center gap-2"

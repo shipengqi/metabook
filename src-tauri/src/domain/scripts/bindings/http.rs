@@ -1,0 +1,76 @@
+//! HTTP binding — blocking `reqwest` client with JSON body / response
+//! unwrapping.
+//!
+//! Bindings registered here:
+//! - `http(method, url, body, headers)` → `{status: int, body: Dynamic}`
+//!
+//! Body serialisation goes through `util::rhai_to_json`; response bodies
+//! that parse as JSON are unwrapped via `util::json_to_rhai`, so scripts
+//! can index `resp.body.status_code` etc. directly; non-JSON responses
+//! come back as a plain string.
+//!
+//! # Why blocking
+//!
+//! Rhai bindings are synchronous. The whole script runs inside
+//! `spawn_blocking`, so a blocking `reqwest::blocking::Client` is fine
+//! — it doesn't tie up an async task slot. Migrating to
+//! `reqwest::Client` + `Handle::block_on` would gain nothing here.
+
+use rhai::Engine;
+
+use crate::domain::scripts::util::{json_to_rhai, rhai_to_json};
+
+pub fn register(engine: &mut Engine) {
+    engine.register_fn(
+        "http",
+        |method: &str,
+         url: &str,
+         body: rhai::Map,
+         headers: rhai::Map|
+         -> Result<rhai::Map, Box<rhai::EvalAltResult>> {
+            let client = reqwest::blocking::Client::new();
+            let mut req = match method.to_uppercase().as_str() {
+                "GET" => client.get(url),
+                "POST" => client.post(url),
+                "PUT" => client.put(url),
+                "DELETE" => client.delete(url),
+                "PATCH" => client.patch(url),
+                other => return Err(format!("http: unsupported method '{}'", other).into()),
+            };
+
+            for (k, v) in &headers {
+                let val = v.clone().into_string().map_err(|_| -> Box<rhai::EvalAltResult> {
+                    "http: header values must be strings".into()
+                })?;
+                req = req.header(k.as_str(), val);
+            }
+
+            if !body.is_empty() {
+                let json_body: serde_json::Value = body
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), rhai_to_json(v)))
+                    .collect();
+                req = req.json(&json_body);
+            }
+
+            let resp = req
+                .send()
+                .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+            let status = resp.status().as_u16() as i64;
+            let text = resp
+                .text()
+                .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+
+            let body_val = if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+                json_to_rhai(&json)
+            } else {
+                rhai::Dynamic::from(text)
+            };
+
+            let mut result = rhai::Map::new();
+            result.insert("status".into(), rhai::Dynamic::from(status));
+            result.insert("body".into(), body_val);
+            Ok(result)
+        },
+    );
+}
