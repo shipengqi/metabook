@@ -199,6 +199,39 @@ clause above listed as PR-11a's job:
 
 If a port trait's consumers need to be unit-testable AND live inside a Rhai binding (which cannot access `RUN_CTX` from test code on Windows), extract the trait-touching body into a pure `async fn` that takes `&Arc<dyn Port>` and other primitives directly. Test the pure function; leave the Rhai closure as a thin adapter. This pattern is the canonical answer to "how do I unit-test a Rhai binding that touches Tauri State" — it's not scaffolding, it's the structure.
 
+### Known-issues surfaced later (2026-08-23)
+
+Debugging a "comment.rhai hangs on the first `coord()` call" report against a wireless-ADB device on Windows exposed two bugs that PR-11a's migration introduced together and that hid each other for four days:
+
+1. **`Handle::current().block_on(<tokio::process::Command>)` on a `spawn_blocking` thread can stall unpredictably.** The pre-PR-11a `resolve_coord` used `std::process::Command` (kernel `wait()` — no tokio machinery), which is immune to tokio runtime state. Post-PR-11a it uses `AdbBridge::shell_output`, a `tokio::process::Command` under the hood, invoked via `Handle::current().block_on(...)` from `spawn_blocking`. On Windows + wireless-ADB the child-reaper notification path through the runtime's I/O driver would sometimes miss the completion event; the same `adb shell getprop` from a terminal returned instantly. Symptom: `resolve_coord` blocks forever with no timeout. Mitigation: `probe_model_impl` in `domain/scripts/util.rs` wraps the call in `tokio::time::timeout(MODEL_PROBE_TIMEOUT = 3s, ...)`; on timeout the caller caches an empty model string and `resolve_coord` falls through to the `default` section (matching the pre-PR-11a "silent failure → empty string" contract). Regression test: `probe_model_impl_times_out_and_returns_empty_when_shell_output_hangs` uses `MockAdb::with_hanging_shell_output()` which drives `std::future::pending()` for `shell_output`.
+
+2. **Same-thread `parking_lot::Mutex` double-lock via Rust's temporary-lifetime rules.** The PR-11a diff also refactored `MODEL_CACHE` access into this shape:
+
+   ```rust
+   let model = if let Some(m) = model_cache().lock().get(device).cloned() {
+       m
+   } else {
+       let m = /* getprop probe */;
+       model_cache().lock().insert(device.to_string(), m.clone());  // ← deadlock
+       m
+   };
+   ```
+
+   Rust keeps the scrutinee's temporaries (including the first `.lock()`'s `MutexGuard`) alive for the whole `if let` block. `parking_lot::Mutex` is non-reentrant and does not panic on same-thread reacquire — it deadlocks silently. This bug shipped in PR-11a but was masked for four days because bug #1's `block_on` hang always fired before control reached the second `.lock()`; only after adding a timeout to `probe_model_impl` did the deadlock surface.
+
+   **Fix** (`resolve_coord`): bind the lookup to a `let` before the `if let`:
+
+   ```rust
+   let cached: Option<String> = model_cache().lock().get(device).cloned();
+   let model = if let Some(m) = cached { m } else { /* insert */ m };
+   ```
+
+   **Sweep**: the same footgun was pre-emptively fixed in `commands/script.rs::stop_script` and `domain/binary.rs::BinaryResolver::resolve`. Neither actually deadlocks today (control flow drops the guard before the second lock), but the shape is a landmine — future edits that add a `.lock()` inside the branch would deadlock, and the compiler can't warn on it. `clippy::significant_drop_in_scrutinee` (pedantic-tier) recognises the pattern; enabling it project-wide is a separate follow-up.
+
+   Regression tests: `fixed_pattern_survives_cache_miss_then_insert` runs the corrected shape under a 2 s join timeout; `broken_pattern_deadlocks_on_cache_miss` is `#[ignore]`-gated executable documentation of the original bug (run with `cargo test -- --ignored` to reproduce). Both live in `domain::scripts::util::tests`.
+
+**Meta-lesson**: PR-11a's `_impl` extraction pattern was correct for testability (see "Design note for future ports"), but the *unit test* the pattern enables tests the pure trait-touching function in isolation — it can't catch cache-locking bugs in the surrounding synchronous wrapper. When a migration crosses both a runtime boundary (sync → async) AND a state-access shape (direct → guarded), design tests for BOTH surfaces, not just the extracted `_impl`. Missing this cost four days.
+
 ---
 
 ## Amendment — PR-11b (2026-08-19)

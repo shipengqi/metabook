@@ -94,8 +94,19 @@ impl BinaryResolver {
         let has_custom = matches!(custom, Some(c) if !c.trim().is_empty());
 
         if !has_custom {
-            if let Some(cached) = self.cache.lock().get(binary_name) {
-                return cached.clone();
+            // Clone the value out and drop the guard at `;`. Writing
+            // this as `if let Some(_) = self.cache.lock().get(...)` is
+            // a footgun — Rust's temporary-lifetime rules keep the
+            // MutexGuard alive for the whole if-let block, and later
+            // `self.remember(...)` calls `self.cache.lock().insert(...)`
+            // again. Today's control flow happens to drop the guard
+            // before `remember` runs (the if-let block ends first), but
+            // making the scope explicit removes the reader-side burden
+            // of proving that. Same bug in `resolve_coord` (fixed) took
+            // hours to diagnose.
+            let cached = self.cache.lock().get(binary_name).cloned();
+            if let Some(cached) = cached {
+                return cached;
             }
         }
 

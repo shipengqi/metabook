@@ -144,7 +144,20 @@ pub async fn stop_script(
     script_runs: State<'_, ScriptRuns>,
     script_id: String,
 ) -> AppResult<()> {
-    if let Some(token) = script_runs.runs.lock().get(&script_id) {
+    // Clone the token out and drop the lock before calling `.cancel()`.
+    // `CancellationToken` is a cheap `Arc` under the hood, so this is
+    // effectively free. Two reasons to clone-then-cancel rather than
+    // cancel-under-guard:
+    //   1. Rust's temporary-lifetime rules keep the MutexGuard alive
+    //      for the whole if-let block; holding a `parking_lot::Mutex`
+    //      guard across arbitrary logic is the exact shape that caused
+    //      the `resolve_coord` model-cache deadlock (see
+    //      `domain/scripts/util.rs::resolve_coord`).
+    //   2. `token.cancel()` may wake awaiters that themselves want to
+    //      touch `script_runs` (e.g. via `spawn_device_task`'s cleanup).
+    //      Dropping the guard first keeps the lock scope minimal.
+    let token = script_runs.runs.lock().get(&script_id).cloned();
+    if let Some(token) = token {
         token.cancel();
     }
     Ok(())

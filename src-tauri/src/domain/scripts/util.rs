@@ -6,13 +6,30 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use parking_lot::Mutex;
 use tokio::runtime::Handle;
 
-use crate::domain::adb::AdbState;
+use crate::domain::adb::{AdbBridge, AdbState};
 use crate::domain::registry::DeviceRegistry;
+
+/// Hard cap on the `getprop ro.product.model` probe below.
+///
+/// PR-11a swapped the probe from `std::process::Command` to
+/// `AdbBridge::shell_output` (a `tokio::process::Command` under the hood)
+/// invoked via `Handle::current().block_on(...)` on a `spawn_blocking`
+/// thread. On Windows + wireless-ADB we've observed the future never
+/// resolving even though the same `adb shell getprop` command returns
+/// instantly from a plain terminal — tokio's child-reaper notify path
+/// through the runtime's I/O driver doesn't always reach a blocked
+/// worker in that configuration. A hard timeout turns "hang forever"
+/// into "3 seconds, then empty model", which then falls through to the
+/// resolution / `default` section in `resolve_coord` — the same silent-
+/// failure contract the pre-PR-11a `std::process` version had when
+/// `getprop` itself errored. `MODEL_CACHE` retains the empty string
+/// per-device so subsequent taps skip the probe entirely.
+const MODEL_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 // ─── Rhai ↔ JSON ──────────────────────────────────────────────────────────────
 
@@ -123,6 +140,41 @@ fn model_cache() -> &'static Mutex<HashMap<String, String>> {
     MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Ask `adb shell getprop ro.product.model` via `bridge`, capped at
+/// `timeout`. Timeout or `io::Error` collapse to empty string — the
+/// caller caches whatever comes back, so a one-off hang doesn't cost
+/// every subsequent tap.
+///
+/// Extracted from `resolve_coord` (PR-11a's `_impl` pattern — see
+/// ADR-008 §"Design note for future ports") so the timeout behaviour
+/// is testable without a live `AppHandle`. `resolve_coord` itself
+/// takes an `AppHandle` to reach `DeviceRegistry` and the bridge,
+/// which is impossible to construct in a unit test.
+///
+/// `timeout` is a parameter (not a bare `MODEL_PROBE_TIMEOUT` read)
+/// so tests can pass a millisecond-scale value without pulling in
+/// tokio's `test-util` feature. Production callers pass
+/// [`MODEL_PROBE_TIMEOUT`].
+pub(super) async fn probe_model_impl(
+    bridge: &Arc<dyn AdbBridge>,
+    device: &str,
+    timeout: Duration,
+) -> String {
+    match tokio::time::timeout(
+        timeout,
+        bridge.shell_output(device, "getprop ro.product.model"),
+    )
+    .await
+    {
+        // Ran to completion → parse stdout (io::Error still → "").
+        Ok(Ok(output)) => String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        // io::Error from the bridge itself → "".
+        Ok(Err(_)) => String::new(),
+        // Timed out → "".
+        Err(_) => String::new(),
+    }
+}
+
 /// Load `configs/ui_coords.json` and resolve a coord key against the
 /// device's current screen size + model.
 ///
@@ -147,6 +199,15 @@ fn model_cache() -> &'static Mutex<HashMap<String, String>> {
 /// PR-14c also swaps the model-probe spawn to `create_std_command`
 /// so the previous CREATE_NO_WINDOW hazard (console flashing on every
 /// coord-key input on Windows) is closed.
+///
+/// Post-PR-11a the probe routes through `AdbBridge::shell_output` (a
+/// `tokio::process::Command`). Because we're on a `spawn_blocking`
+/// thread using `Handle::current().block_on(...)`, tokio's
+/// child-reaper notify can (rarely, on Windows + wireless-ADB) miss
+/// the completion event and hang forever. [`MODEL_PROBE_TIMEOUT`]
+/// caps that at 3s — timeout falls through to empty model, which
+/// then matches the `default` section as the pre-PR-11a code did on
+/// any getprop failure.
 pub fn resolve_coord(
     scripts_dir: &str,
     app: &tauri::AppHandle,
@@ -202,24 +263,39 @@ pub fn resolve_coord(
     //    change over a serial's lifetime, so we skip the adb spawn on
     //    every subsequent tap. The empty-string fallback is cached too
     //    (retrying on every call would re-spawn adb without any new
-    //    information).
+    //    information — and on Windows + wireless-ADB the probe can
+    //    hang indefinitely; see `probe_model_impl`'s docstring and
+    //    `MODEL_PROBE_TIMEOUT`).
     //
     //    IMPORTANT: the lock is dropped before `block_on` — holding a
     //    sync lock across an await is a clippy::await_holding_lock hazard
     //    and would serialise concurrent script runs on the getprop probe.
-    let model = {
-        if let Some(m) = model_cache().lock().get(device).cloned() {
-            m
-        } else {
-            let bridge = app.state::<AdbState>();
-            let m = Handle::current()
-                .block_on(bridge.shell_output(device, "getprop ro.product.model"))
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-                .unwrap_or_default();
-            model_cache().lock().insert(device.to_string(), m.clone());
-            m
-        }
+    // IMPORTANT: extract the cache lookup into a separate `let` so the
+    // first `MutexGuard` is dropped at the `;` — NOT held across the
+    // else-branch's second `.lock()` call.
+    //
+    // Rust's temporary-lifetime rules keep the scrutinee's temporaries
+    // in `if let Some(_) = model_cache().lock()...` alive for the whole
+    // if-else block; with `parking_lot::Mutex` (non-reentrant, no panic
+    // on same-thread reacquire) the second `.lock()` inside the else
+    // branch deadlocks the calling thread outright.
+    //
+    // This bug shipped in PR-11a and was masked for months because the
+    // `Handle::current().block_on(bridge.shell_output(...))` inside the
+    // else branch would hang on its own environment issues (Windows +
+    // wireless-ADB tokio process-reaper stalls) before ever reaching
+    // `.insert()`. Debugging surfaced the deadlock only after the
+    // block_on hang was ruled out. See the tests/binary.rs mirror of
+    // the same footgun.
+    let cached: Option<String> = model_cache().lock().get(device).cloned();
+    let model = if let Some(m) = cached {
+        m
+    } else {
+        let bridge: Arc<dyn AdbBridge> = app.state::<AdbState>().inner().clone();
+        let m = Handle::current()
+            .block_on(probe_model_impl(&bridge, device, MODEL_PROBE_TIMEOUT));
+        model_cache().lock().insert(device.to_string(), m.clone());
+        m
     };
     let resolution = format!("{}x{}", w as u32, h as u32);
 
@@ -244,6 +320,8 @@ pub fn resolve_coord(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::adb::AdbBridge;
+    use crate::testing::mock_adb::{AdbCall, MockAdb};
 
     /// `null` and integer round-trip; keys preserve original casing.
     #[test]
@@ -310,5 +388,192 @@ mod tests {
         let dyn_val = json_to_rhai(&input);
         let round_trip = rhai_to_json(&dyn_val);
         assert_eq!(round_trip, input);
+    }
+
+    // ─── probe_model_impl regression tests ────────────────────────────
+    //
+    // PR-11a's `Handle::current().block_on(bridge.shell_output(...))`
+    // pattern hangs indefinitely on Windows + wireless-ADB when tokio's
+    // child-reaper notify misses the completion event. These tests lock
+    // in the timeout behaviour so future edits can't quietly regress
+    // it back to "hangs forever".
+    //
+    // We pass a short timeout (100 ms) to `probe_model_impl` in the
+    // hang test so it stays fast without needing tokio's `test-util`
+    // feature (which would gate `tokio::time::pause`/`advance`).
+    // Production still uses `MODEL_PROBE_TIMEOUT` (3 s).
+
+    /// Happy path — `getprop` returns before the timeout, model stdout
+    /// is trimmed and returned.
+    #[tokio::test]
+    async fn probe_model_impl_returns_trimmed_stdout_on_success() {
+        use std::process::ExitStatus;
+        #[cfg(unix)]
+        let status = <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(0);
+        #[cfg(windows)]
+        let status = <ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw(0);
+        let canned = std::process::Output {
+            status,
+            stdout: b"Pixel 7\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        let mock: Arc<dyn AdbBridge> = Arc::new(MockAdb::new().with_shell_output_response(canned));
+        let model = probe_model_impl(&mock, "emu-5554", Duration::from_secs(1)).await;
+        assert_eq!(model, "Pixel 7");
+    }
+
+    /// Regression for the PR-11a stall: when `shell_output` never
+    /// resolves, `probe_model_impl` must return an empty string after
+    /// the timeout — NOT hang forever.
+    ///
+    /// Uses a 100 ms timeout so the test doesn't cost a real 3 s wait.
+    /// Also asserts the elapsed real time is within a reasonable
+    /// window (upper bound catches "still hanging"; the lower bound
+    /// catches an accidental instant-return regression).
+    #[tokio::test]
+    async fn probe_model_impl_times_out_and_returns_empty_when_shell_output_hangs() {
+        let mock_concrete = MockAdb::new().with_hanging_shell_output();
+        let mock: Arc<dyn AdbBridge> = Arc::new(mock_concrete.clone());
+
+        let t = std::time::Instant::now();
+        let model = probe_model_impl(&mock, "emu-2edfea42", Duration::from_millis(100)).await;
+        let elapsed = t.elapsed();
+
+        assert_eq!(model, "", "hung getprop must fall back to empty model");
+        assert!(
+            elapsed >= Duration::from_millis(90),
+            "returned too fast ({:?}) — timeout did not fire",
+            elapsed,
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "returned too slow ({:?}) — timeout is not bounded",
+            elapsed,
+        );
+
+        // And the mock did receive the call before hanging — otherwise
+        // the timeout would be firing on the wrong path.
+        assert_eq!(
+            mock_concrete.calls(),
+            vec![AdbCall::ShellOutput {
+                device: "emu-2edfea42".to_string(),
+                cmd: "getprop ro.product.model".to_string(),
+            }]
+        );
+    }
+
+    /// Empty stdout also collapses to empty string. Locks the
+    /// silent-failure contract (`""`) for the resolve_coord fallback
+    /// chain.
+    #[tokio::test]
+    async fn probe_model_impl_returns_empty_on_empty_stdout() {
+        let mock: Arc<dyn AdbBridge> = Arc::new(MockAdb::new());
+        let model = probe_model_impl(&mock, "emu-empty", Duration::from_secs(1)).await;
+        assert_eq!(model, "");
+    }
+
+    // ─── Same-thread double-lock regression ───────────────────────────
+    //
+    // `resolve_coord`'s original PR-11a MODEL_CACHE lookup wrote:
+    //
+    //   if let Some(m) = model_cache().lock().get(device).cloned() {
+    //       m
+    //   } else {
+    //       ...
+    //       model_cache().lock().insert(...);
+    //   }
+    //
+    // Rust's temporary-lifetime rules keep the scrutinee's temporaries
+    // (including the MutexGuard from the first `.lock()`) alive for the
+    // whole if-else block. With `parking_lot::Mutex` (non-reentrant,
+    // no panic on same-thread reacquire) the else-branch's second
+    // `.lock()` deadlocks the calling thread. Fix: bind
+    // `.get(...).cloned()` to a local `let`; the guard drops at `;`
+    // before the `if let` runs.
+    //
+    // The tests below prove *both directions* on a local mutex — the
+    // deadlock is a language-level property, so it reproduces without
+    // pulling `resolve_coord` in (which would need an AppHandle).
+
+    /// Confirms the pattern used by `resolve_coord` does NOT deadlock:
+    /// clone-then-drop before the if-let, then reacquire in the else.
+    /// Runs on a thread with a 2 s join timeout — the test times out
+    /// (and fails) if the pattern regresses.
+    #[test]
+    fn fixed_pattern_survives_cache_miss_then_insert() {
+        use std::collections::HashMap;
+        use std::sync::mpsc;
+        use std::thread;
+
+        let cache: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
+        let cache_for_thread = cache.clone();
+
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            // The pattern used in `resolve_coord`. If a future edit
+            // reverts to `if let Some(_) = cache.lock().get(...)`, this
+            // thread deadlocks and the recv_timeout below fires.
+            let cached: Option<String> = cache_for_thread
+                .lock()
+                .get("dev")
+                .cloned();
+            let value = if let Some(v) = cached {
+                v
+            } else {
+                cache_for_thread
+                    .lock()
+                    .insert("dev".to_string(), "Pixel 7".to_string());
+                "Pixel 7".to_string()
+            };
+            let _ = tx.send(value);
+        });
+
+        let got = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("cache miss → insert pattern deadlocked (regression: MutexGuard held across if-let)");
+        assert_eq!(got, "Pixel 7");
+        assert_eq!(cache.lock().get("dev"), Some(&"Pixel 7".to_string()));
+    }
+
+    /// Sibling test — proves the ORIGINAL broken pattern DOES deadlock
+    /// on `parking_lot::Mutex`. Kept `#[ignore]` because running it
+    /// would hang the test binary for a full minute; enable manually
+    /// with `cargo test -- --ignored` to verify the diagnosis. Serves
+    /// as executable documentation of the trap.
+    #[test]
+    #[ignore = "intentionally deadlocks; run only to reproduce the PR-11a bug"]
+    fn broken_pattern_deadlocks_on_cache_miss() {
+        use std::collections::HashMap;
+        use std::sync::mpsc;
+        use std::thread;
+
+        let cache: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
+        let cache_for_thread = cache.clone();
+
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            // The broken pattern. `if let Some(_) = cache.lock()...`
+            // keeps the guard alive for the whole if-else; the else's
+            // `.lock().insert(...)` reacquires and deadlocks.
+            #[allow(clippy::if_let_some_result)]
+            let value = if let Some(v) = cache_for_thread.lock().get("dev").cloned() {
+                v
+            } else {
+                // Never reached — the second .lock() deadlocks.
+                cache_for_thread
+                    .lock()
+                    .insert("dev".to_string(), "Pixel 7".to_string());
+                "Pixel 7".to_string()
+            };
+            let _ = tx.send(value);
+        });
+
+        // Should time out — confirms the deadlock.
+        let recv = rx.recv_timeout(Duration::from_millis(500));
+        assert!(
+            recv.is_err(),
+            "broken pattern unexpectedly returned {:?} — parking_lot no longer deadlocks on same-thread reacquire?",
+            recv
+        );
     }
 }

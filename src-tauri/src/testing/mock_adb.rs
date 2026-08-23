@@ -77,6 +77,12 @@ pub struct MockAdb {
     /// Canned `Output` returned by `shell_output`. `None` → synthesise
     /// an empty-stdout success. Wrapped in `Arc` for cheap `Clone`.
     shell_output_response: Arc<Option<std::process::Output>>,
+    /// If true, `shell_output` records the call and then never
+    /// returns (an infinite `pending().await`). Used by the
+    /// `resolve_coord` regression test to prove that the caller's
+    /// `MODEL_PROBE_TIMEOUT` fires — see
+    /// `domain::scripts::util::probe_model_impl`.
+    shell_output_hangs: bool,
 }
 
 impl Default for MockAdb {
@@ -98,6 +104,7 @@ impl MockAdb {
                 error: None,
             }),
             shell_output_response: Arc::new(None),
+            shell_output_hangs: false,
         }
     }
 
@@ -116,6 +123,19 @@ impl MockAdb {
     /// per-call routing DSL until a test actually needs one.
     pub fn with_shell_output_response(mut self, output: std::process::Output) -> Self {
         self.shell_output_response = Arc::new(Some(output));
+        self
+    }
+
+    /// Make `shell_output` hang forever after recording the call —
+    /// the returned future is `pending()` and never resolves. Simulates
+    /// the Windows + wireless-ADB stall PR-11a introduced (see
+    /// `domain::scripts::util::probe_model_impl`). The test wraps the
+    /// call in `tokio::time::timeout` to observe that behaviour.
+    ///
+    /// Mutually exclusive with `with_shell_output_response`; when
+    /// `shell_output_hangs` is set the canned response is ignored.
+    pub fn with_hanging_shell_output(mut self) -> Self {
+        self.shell_output_hangs = true;
         self
     }
 
@@ -202,6 +222,13 @@ impl AdbBridge for MockAdb {
             device: device.to_string(),
             cmd: cmd.to_string(),
         });
+        // `with_hanging_shell_output()` — never resolve. Simulates
+        // the Windows + wireless-ADB stall for `probe_model_impl`'s
+        // timeout regression test.
+        if self.shell_output_hangs {
+            std::future::pending::<()>().await;
+            unreachable!("pending() future never resolves");
+        }
         // Return the canned response if configured, else synthesise a
         // zero-exit empty-stdout Output. `std::process::Output` has no
         // constructor — build via ExitStatus platform shims.
