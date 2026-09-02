@@ -38,8 +38,8 @@ contract with the frontend. The catalogue lives at `docs/ipc-surface.md`.
 **A refactor commit whose `docs/ipc-surface.md` diff is non-empty must be
 reviewed as a breaking change, not a refactor.**
 
-Since PR-18 (see [ADR-005](docs/adr/ADR-005-app-error-with-ipc-freeze.md)
-with the PR-18 Amendment), the contract is uniform:
+The contract is uniform (see [ADR-005](docs/adr/ADR-005-app-error-with-ipc-freeze.md)
+for the history):
 
 - **Every command returns `AppResult<T>`** where `T` is a struct in
   `src-tauri/src/commands/wire.rs` (or a Style-N primitive: `String`, `()`,
@@ -137,6 +137,28 @@ metabook/
 (currently one Node script that downloads and unpacks scrcpy binaries).
 `automation/` is where the app's runtime Rhai scripts and their configs live —
 users point the app at this directory (or a copy) via `scriptsDir`.
+
+---
+
+## Exploring the codebase
+
+This repo is indexed by CodeGraph (a `.codegraph/` directory sits at the
+root). **Before grep/find or opening files to answer a "how does X work" /
+"where is X" / "what calls X" question — or before editing a symbol whose
+blast radius you don't already know — reach for the index first.**
+
+- **MCP** (when available): call `codegraph_explore` with a natural-language
+  question or a bag of symbol/file names. One call returns the verbatim
+  line-numbered source of the relevant symbols plus the call paths among
+  them (including dynamic-dispatch hops like `<Component>` renders and
+  `#[tauri::command]` invocations that grep can't follow). Treat the
+  returned source as already Read — do NOT re-open those files.
+- **Shell fallback**: `codegraph explore "<symbols or question>"` prints the
+  same output.
+
+A direct codegraph answer is typically one call; a grep + read loop over the
+same question is dozens. Skip codegraph only when you already know the exact
+file and line — for example, bumping a version string in `package.json`.
 
 ---
 

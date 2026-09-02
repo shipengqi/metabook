@@ -256,9 +256,26 @@ fn spawn_device_task(ctx: SpawnCtx) {
 
 /// Emit either a completion or an error `script-log` line.
 ///
-/// "脚本已停止" is the cancellation sentinel produced by the engine's
-/// `on_progress` hook; we swallow it silently because the user already
-/// clicked Stop.
+/// Cancellation is silent (the user already clicked Stop). There are TWO
+/// shapes we need to recognise as "cancelled, not an error":
+///
+/// 1. **`EvalAltResult::ErrorTerminated`** — raised by rhai when
+///    [`register_all`]'s `on_progress` hook returns `Some(Dynamic::…)`.
+///    The Rhai VM triggers this from between-op checks; `Display` renders
+///    as `"Script terminated (line …, position …)"` — the payload value
+///    ("脚本已停止") is NOT in the string. Matching on the variant is
+///    both more robust than string-sniffing and forward-compatible with
+///    rhai bumps (the Display format is not API).
+///
+/// 2. **`EvalAltResult::ErrorRuntime`** carrying the "脚本已停止" sentinel
+///    — raised by bindings that check `ctx.cancel` themselves and return
+///    `Err("脚本已停止".into())` from inside their own `block_on` (see
+///    `bindings/device.rs::sleep`). These bindings can hit the cancel
+///    signal *during* a long Rust-side operation, before control ever
+///    returns to the Rhai VM for an `on_progress` check.
+///
+/// Neither shape is a user-facing error; both are swallowed. Anything
+/// else is a real script error and gets forwarded to the log pane.
 fn emit_result(
     app: &AppHandle,
     device: &str,
@@ -267,13 +284,14 @@ fn emit_result(
 ) {
     match result {
         Err(e) => {
-            let msg = e.to_string();
-            if !msg.contains("脚本已停止") {
+            let is_cancel = matches!(&*e, rhai::EvalAltResult::ErrorTerminated(_, _))
+                || e.to_string().contains("脚本已停止");
+            if !is_cancel {
                 let _ = app.emit(
                     "script-log",
                     serde_json::json!({
                         "id": run_id,
-                        "line": format!("[{}] 脚本执行出错: {}", device, msg),
+                        "line": format!("[{}] 脚本执行出错: {}", device, e),
                         "stream": "stderr",
                     }),
                 );
