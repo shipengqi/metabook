@@ -103,9 +103,27 @@ export const config: WebdriverIO.Config = {
     // `onPrepare` so multi-spec runs get a fresh driver per session
     // (the driver is stateful — leaking it across sessions leaves
     // stale WebDriver processes behind).
+    //
+    // # Env-var propagation
+    //
+    // `tauri:options.env` in the capabilities block is NOT reliably
+    // forwarded to the launched app on Windows — tauri-driver hands
+    // the app path to msedgedriver, which CreateProcess's the app
+    // and by default inherits msedgedriver's own env (not the wdio
+    // caps). We work around this by setting the two shim vars on the
+    // *tauri-driver child's* env, so the inheritance chain
+    // (tauri-driver → msedgedriver → metabook.exe) sees them.
     beforeSession() {
+        const childEnv = {
+            ...process.env,
+            METABOOK_E2E: '1',
+            METABOOK_E2E_BIN_DIR: FAKE_BIN_DIR,
+            LANG: 'C.UTF-8',
+            TZ: 'UTC',
+        };
         tauriDriver = spawn(TAURI_DRIVER_PATH, [], {
             stdio: [null, process.stdout, process.stderr],
+            env: childEnv,
             // `shell: true` on Windows lets PATH lookups resolve
             // `tauri-driver.exe` without us having to `.exe`-suffix
             // ourselves. Ignored on POSIX.
