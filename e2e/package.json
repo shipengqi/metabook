@@ -3,7 +3,6 @@
   "private": true,
   "version": "0.1.0",
   "description": "End-to-end tests for Metabook driven by WebdriverIO + tauri-driver. See docs/adr/ADR-010-e2e-with-tauri-driver.md.",
-  "type": "module",
   "scripts": {
     "fake-bins": "cargo build --release --manifest-path fake-bins/Cargo.toml",
     "test": "wdio run ./wdio.conf.ts",

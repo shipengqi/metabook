@@ -7,14 +7,25 @@
  * WebKitWebDriver on Linux; macOS is NOT supported — see
  * docs/adr/ADR-010-e2e-with-tauri-driver.md).
  *
- * The app is launched with `METABOOK_E2E=1` +
+ * # Wiring
+ *
+ * We spawn `tauri-driver` ourselves in `beforeSession` and kill it in
+ * `afterSession`. This is the pattern the official Tauri docs
+ * demonstrate (v2.tauri.app/develop/tests/webdriver/example/webdriverio)
+ * — it avoids the `@wdio/tauri-service` third-party service and
+ * gives us full control over the child process lifecycle.
+ *
+ * # E2E fake binaries
+ *
+ * The Tauri app is launched with `METABOOK_E2E=1` +
  * `METABOOK_E2E_BIN_DIR=<abs path to e2e/fake-bins/target/release>`,
- * which routes every `adb` / `scrcpy` invocation to the fake binaries
- * (see `../src-tauri/src/commands/mod.rs::get_binary_path`).
+ * which routes every `adb` / `scrcpy` invocation to the fake
+ * binaries (see `../src-tauri/src/commands/mod.rs::get_binary_path`).
  */
 import * as path from 'node:path';
 import * as os from 'node:os';
 import * as fs from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const FAKE_BIN_DIR = path.join(REPO_ROOT, 'e2e/fake-bins/target/release');
@@ -23,6 +34,7 @@ const APP_BINARY = (() => {
     const name = isWin ? 'metabook.exe' : 'metabook';
     return path.join(REPO_ROOT, 'src-tauri/target/release', name);
 })();
+const TAURI_DRIVER_PATH = process.env.TAURI_DRIVER_PATH || 'tauri-driver';
 
 if (!fs.existsSync(APP_BINARY)) {
     // Better to fail fast than to hand `tauri-driver` a bad path and
@@ -39,6 +51,8 @@ if (!fs.existsSync(FAKE_BIN_DIR)) {
     );
 }
 
+let tauriDriver: ChildProcess | null = null;
+
 export const config: WebdriverIO.Config = {
     runner: 'local',
     tsConfigPath: './tsconfig.json',
@@ -51,7 +65,7 @@ export const config: WebdriverIO.Config = {
 
     capabilities: [
         {
-            // `tauri-driver` recognises this browserName. It forwards
+            // `tauri-driver` recognises this browserName and forwards
             // W3C commands to the native driver (msedgedriver on
             // Windows).
             browserName: 'wry',
@@ -65,7 +79,7 @@ export const config: WebdriverIO.Config = {
                     LANG: 'C.UTF-8',
                     TZ: 'UTC',
                 },
-            } as unknown as WebdriverIO.Capabilities['tauri:options'],
+            },
         } as unknown as WebdriverIO.Capabilities,
     ],
 
@@ -76,23 +90,44 @@ export const config: WebdriverIO.Config = {
     connectionRetryTimeout: 120_000,
     connectionRetryCount: 3,
 
-    services: [
-        [
-            'tauri' as unknown as string,
-            {
-                // `tauri-driver` binary — must be on PATH. In CI we
-                // `cargo install tauri-driver` first.
-                tauriDriverPath: process.env.TAURI_DRIVER_PATH || 'tauri-driver',
-            },
-        ],
-    ],
-
     framework: 'mocha',
     reporters: ['spec'],
 
     mochaOpts: {
         ui: 'bdd',
         timeout: 90_000,
+    },
+
+    // ── tauri-driver lifecycle ────────────────────────────────────
+    // Spawn on `beforeSession`, kill on `afterSession`. Split from
+    // `onPrepare` so multi-spec runs get a fresh driver per session
+    // (the driver is stateful — leaking it across sessions leaves
+    // stale WebDriver processes behind).
+    beforeSession() {
+        tauriDriver = spawn(TAURI_DRIVER_PATH, [], {
+            stdio: [null, process.stdout, process.stderr],
+            // `shell: true` on Windows lets PATH lookups resolve
+            // `tauri-driver.exe` without us having to `.exe`-suffix
+            // ourselves. Ignored on POSIX.
+            shell: os.platform() === 'win32',
+        });
+        tauriDriver.on('error', (err) => {
+            console.error('[e2e] tauri-driver spawn error:', err);
+        });
+        tauriDriver.on('exit', (code, signal) => {
+            if (code !== 0 && signal !== 'SIGTERM' && signal !== 'SIGKILL') {
+                console.error(
+                    `[e2e] tauri-driver exited unexpectedly (code=${code}, signal=${signal})`
+                );
+            }
+        });
+    },
+
+    afterSession() {
+        if (tauriDriver && !tauriDriver.killed) {
+            tauriDriver.kill('SIGTERM');
+            tauriDriver = null;
+        }
     },
 
     afterTest: async function (test, _ctx, { passed }) {
