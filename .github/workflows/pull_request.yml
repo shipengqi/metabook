@@ -183,6 +183,15 @@ jobs:
         run: cargo build --release
         working-directory: e2e/fake-bins
 
+      # `tauri.windows.conf.json` declares `binaries/scrcpy-bin/**/*` as a
+      # bundle resource; the Windows build script rejects an empty glob
+      # (see scripts/prepare-binaries.mjs). Download + unpack scrcpy so
+      # the glob resolves — the e2e run itself uses fake-scrcpy from
+      # e2e/fake-bins, so the real binary is only there to satisfy the
+      # bundler's resource validation.
+      - name: Prepare scrcpy binaries
+        run: npm run prepare-binaries
+
       - name: Build Metabook (release, no bundle)
         run: npm run tauri build -- --no-bundle
         env:
