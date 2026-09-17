@@ -156,7 +156,11 @@ jobs:
           }
           $version = (Get-ItemProperty -Path $key -Name pv).pv
           Write-Host "WebView2 / Edge version: $version"
-          $url = "https://msedgedriver.azureedge.net/$version/edgedriver_win64.zip"
+          # Microsoft decommissioned the old `msedgedriver.azureedge.net`
+          # CDN in 2024/2025; the current host is
+          # `msedgedriver.microsoft.com` (catalog: https://msedgedriver.microsoft.com/catalog/).
+          # See KB0041 at https://help.promenta.com/overview-kb/kbase/kb0041-edge-webdriver-download-url/.
+          $url = "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip"
           $zip = "$env:RUNNER_TEMP\msedgedriver.zip"
           $out = "$env:RUNNER_TEMP\msedgedriver"
           Invoke-WebRequest -Uri $url -OutFile $zip
