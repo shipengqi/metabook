@@ -222,6 +222,19 @@ file and line — for example, bumping a version string in `package.json`.
   contract; if it fails, either the doc or the handler table drifted.
 - **Manual smoke** (before every non-trivial PR): `npm run tauri dev`, then
   exercise the three pillars — see `docs/ipc-surface.md` verification section.
+- **E2E**: `npm run e2e` runs WebdriverIO + `tauri-driver` against the built
+  release binary, with `adb` and `scrcpy` swapped for argv-driven fakes in
+  `e2e/fake-bins/`. See [ADR-010](docs/adr/ADR-010-e2e-with-tauri-driver.md)
+  for the full rationale — the short version:
+  - `METABOOK_E2E=1` + `METABOOK_E2E_BIN_DIR=<abs path>` in the app's env
+    routes every `get_binary_path` lookup to the fake binaries.
+  - `data-testid` values live in `e2e/helpers/testids.ts` — one source of
+    truth shared by frontend components and specs; don't hardcode strings.
+  - **macOS is not supported** (Apple ships no `WKWebViewDriver`). Local
+    dev on macOS runs vitest + `tauri dev`; CI (`e2e-windows` job on
+    `windows-latest`) is the source of truth.
+  - **New feature PRs SHOULD include at least one e2e spec** touching the
+    new flow, or note in the PR description why it's covered elsewhere.
 
 ---
 

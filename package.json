@@ -12,7 +12,10 @@
     "test": "vitest run",
     "lint": "tsc --noEmit",
     "prepare-binaries": "node scripts/prepare-binaries.mjs",
-    "build:linux": "NO_STRIP=1 APPIMAGE_EXTRACT_AND_RUN=1 LINUXDEPLOY_EXCLUDE_LIBS=libwayland-client.so.0:libwayland-cursor.so.0:libwayland-egl.so.1:libwayland-server.so.0 npm run tauri build"
+    "build:linux": "NO_STRIP=1 APPIMAGE_EXTRACT_AND_RUN=1 LINUXDEPLOY_EXCLUDE_LIBS=libwayland-client.so.0:libwayland-cursor.so.0:libwayland-egl.so.1:libwayland-server.so.0 npm run tauri build",
+    "e2e:build": "npm run tauri build -- --no-bundle",
+    "e2e:fake-bins": "npm --prefix e2e run fake-bins",
+    "e2e": "npm run e2e:fake-bins && npm run e2e:build && npm --prefix e2e run test"
   },
   "config": {
     "scrcpy_version": "4.1"

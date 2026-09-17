@@ -1,0 +1,12 @@
+[package]
+name = "fake-adb"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Emits an executable named `adb` (or `adb.exe` on Windows) — the
+# `get_binary_path` e2e shim looks up binaries by their bare name, so
+# the file name matters, not the crate name.
+[[bin]]
+name = "adb"
+path = "src/main.rs"

@@ -41,7 +41,7 @@ export default function DeviceGrid({
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-3">
+    <div className="flex-1 overflow-y-auto p-3" data-testid="device-grid">
       <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))' }}>
         {devices.map((serial) => {
           const status: DeviceStatus =
