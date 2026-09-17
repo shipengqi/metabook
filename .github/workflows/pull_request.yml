@@ -171,8 +171,12 @@ jobs:
       - name: Install npm dependencies (root)
         run: npm ci
 
+      # `--ignore-scripts` skips edgedriver / geckodriver postinstalls
+      # (they'd download Chrome/Firefox/Edge drivers we don't use — we
+      # drive Tauri via the msedgedriver we installed above under
+      # tauri-driver's control).
       - name: Install npm dependencies (e2e)
-        run: npm ci
+        run: npm ci --ignore-scripts
         working-directory: e2e
 
       - name: Build fake-adb / fake-scrcpy
