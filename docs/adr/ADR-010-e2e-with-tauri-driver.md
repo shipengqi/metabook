@@ -108,6 +108,38 @@ first delivery — it requires a Rust-side plugin
 (`tauri-plugin-wdio-webdriver`) shipped in the app binary. Revisit
 if macOS coverage becomes critical.
 
+### Windows: integrity de-elevation required in CI
+
+`windows-latest` GitHub Actions runners execute all workflow steps
+at **HIGH integrity** by default. `msedgedriver` communicates the
+`--remote-debugging-port` to WebView2 via the
+`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` environment variable, but
+**WebView2 ignores that variable in an elevated process**. Result:
+the DevTools port never binds, the `DevToolsActivePort` file is
+never written, and every session-creation POST times out with
+`session not created: DevToolsActivePort file doesn't exist`. This
+is why our local Windows dev runs succeed (Medium integrity by
+default) but CI runs fail, and why the official
+[`tauri-apps/webdriver-example`](https://github.com/tauri-apps/webdriver-example)
+CI has been red on `windows-latest` for months.
+
+The fix — lifted from the Tauri monorepo's own [`test-api-e2e.yml`](https://github.com/tauri-apps/tauri/blob/dev/.github/workflows/test-api-e2e.yml):
+
+```pwsh
+winget install gerardog.gsudo ...
+icacls "$env:GITHUB_WORKSPACE" /grant "Everyone:(OI)(CI)F"
+sudo --integrity Medium <cmd>
+```
+
+Note the counter-intuitive verb: `sudo --integrity Medium`
+**de-elevates**, it does not elevate — the runner already IS
+elevated. `icacls` widens workspace ACLs so the de-elevated process
+can still read/write it.
+
+Upstream tracking:
+- <https://github.com/tauri-apps/wry/issues/1782>
+- <https://github.com/MicrosoftEdge/WebView2Feedback/issues/5645>
+
 ## Consequences
 
 ### Positive

@@ -121,31 +121,79 @@ export const config: WebdriverIO.Config = {
             LANG: 'C.UTF-8',
             TZ: 'UTC',
         };
+
+        // Tee tauri-driver stdout/stderr to both the console and a
+        // per-spec log file. Local Windows runs succeed but the
+        // GHA windows-latest job fails with
+        // "DevToolsActivePort file doesn't exist" at session creation
+        // — capturing tauri-driver's log makes the root cause visible
+        // via the CI artifact upload.
+        const logDir = path.join(__dirname, 'logs');
+        fs.mkdirSync(logDir, { recursive: true });
+        const logPath = path.join(logDir, `tauri-driver-${Date.now()}.log`);
+        const logStream = fs.createWriteStream(logPath, { flags: 'a' });
+        logStream.write(
+            `[e2e] tauri-driver spawn @ ${new Date().toISOString()}\n` +
+            `[e2e]   TAURI_DRIVER_PATH=${TAURI_DRIVER_PATH}\n` +
+            `[e2e]   APP_BINARY=${APP_BINARY}\n` +
+            `[e2e]   FAKE_BIN_DIR=${FAKE_BIN_DIR}\n\n`
+        );
+
         tauriDriver = spawn(TAURI_DRIVER_PATH, [], {
-            stdio: [null, process.stdout, process.stderr],
+            stdio: ['ignore', 'pipe', 'pipe'],
             env: childEnv,
             // `shell: true` on Windows lets PATH lookups resolve
             // `tauri-driver.exe` without us having to `.exe`-suffix
             // ourselves. Ignored on POSIX.
             shell: os.platform() === 'win32',
         });
+        tauriDriver.stdout?.on('data', (chunk: Buffer) => {
+            process.stdout.write(chunk);
+            logStream.write(chunk);
+        });
+        tauriDriver.stderr?.on('data', (chunk: Buffer) => {
+            process.stderr.write(chunk);
+            logStream.write(chunk);
+        });
         tauriDriver.on('error', (err) => {
             console.error('[e2e] tauri-driver spawn error:', err);
+            logStream.write(`[e2e] spawn error: ${err.stack || String(err)}\n`);
         });
         tauriDriver.on('exit', (code, signal) => {
+            const msg = `[e2e] tauri-driver exit (code=${code}, signal=${signal})\n`;
+            logStream.write(msg);
             if (code !== 0 && signal !== 'SIGTERM' && signal !== 'SIGKILL') {
-                console.error(
-                    `[e2e] tauri-driver exited unexpectedly (code=${code}, signal=${signal})`
-                );
+                console.error(msg.trim());
             }
         });
     },
 
     afterSession() {
-        if (tauriDriver && !tauriDriver.killed) {
-            tauriDriver.kill('SIGTERM');
+        if (!tauriDriver || tauriDriver.killed) {
             tauriDriver = null;
+            return;
         }
+        const pid = tauriDriver.pid;
+        // On Windows `child.kill('SIGTERM')` maps to TerminateProcess
+        // on the tauri-driver PID only. Its spawned msedgedriver +
+        // Edge/WebView2 stay alive, wedging port 4444 for the next
+        // spec ("can not listen to address: 127.0.0.1:4444" in the CI
+        // log). taskkill /T /F walks and terminates the full child
+        // tree.
+        if (os.platform() === 'win32' && pid) {
+            const cp = require('node:child_process') as typeof import('node:child_process');
+            const res = cp.spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+                stdio: 'inherit',
+            });
+            if (res.status !== 0) {
+                console.error(
+                    `[e2e] taskkill exited ${res.status}; tauri-driver PID ${pid} may leak`
+                );
+            }
+        } else {
+            tauriDriver.kill('SIGTERM');
+        }
+        tauriDriver = null;
     },
 
     afterTest: async function (test, _ctx, { passed }) {

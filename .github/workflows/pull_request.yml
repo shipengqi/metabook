@@ -198,8 +198,29 @@ jobs:
           VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
           VITE_VALIDATE_URL: ${{ secrets.VITE_VALIDATE_URL }}
 
-      - name: Run e2e specs
-        run: npm run test
+      # windows-latest processes run at HIGH integrity by default.
+      # msedgedriver hands WebView2 its `--remote-debugging-port` via
+      # `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, but WebView2 IGNORES
+      # that variable in an elevated (HIGH integrity) process — so
+      # DevTools never comes up, and msedgedriver times out with
+      # "DevToolsActivePort file doesn't exist". This is the exact
+      # symptom the Tauri repo's own test-api-e2e.yml runs into (and
+      # is why its official webdriver-example CI is red).
+      #
+      # Fix: install gsudo, open the workspace ACL so a de-elevated
+      # process can still read/write it, and run the suite at Medium
+      # integrity. See:
+      # - https://github.com/tauri-apps/tauri/blob/dev/.github/workflows/test-api-e2e.yml
+      # - https://github.com/tauri-apps/wry/issues/1782
+      # - https://github.com/MicrosoftEdge/WebView2Feedback/issues/5645
+      - name: Install gsudo (Windows integrity de-elevation)
+        run: winget install gerardog.gsudo --accept-source-agreements --accept-package-agreements --disable-interactivity
+
+      - name: Run e2e specs (Medium integrity)
+        shell: pwsh
+        run: |
+          icacls "$env:GITHUB_WORKSPACE" /grant "Everyone:(OI)(CI)F"
+          sudo --integrity Medium npm run test
         working-directory: e2e
 
       - name: Upload screenshots on failure
@@ -208,4 +229,16 @@ jobs:
         with:
           name: e2e-screenshots
           path: e2e/screenshots/
+          if-no-files-found: ignore
+
+      # tauri-driver stdout/stderr per session — the source of truth
+      # for diagnosing "session not created / DevToolsActivePort" and
+      # msedgedriver connection failures. Uploaded always (not just on
+      # failure) so we can compare pass runs to fail runs.
+      - name: Upload tauri-driver logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-tauri-driver-logs
+          path: e2e/logs/
           if-no-files-found: ignore
