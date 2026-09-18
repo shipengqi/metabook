@@ -202,19 +202,43 @@ export const config: WebdriverIO.Config = {
         tauriDriver = null;
     },
 
-    // WebView2 on a fresh Windows runner (cold start) stays at
-    // `about:blank` for a few seconds before it finishes navigating
-    // to `http://tauri.localhost/index.html`. wdio hands the session
-    // over as soon as the *window* exists, so `waitForDisplayed`
-    // races that navigation and always times out. Block until React
-    // has actually mounted (`#root` has children) before letting
-    // specs run.
+    // Session-open workaround for windows-latest.
     //
-    // Mirrors the official Tauri api-e2e workaround:
-    // https://github.com/tauri-apps/tauri/blob/dev/packages/api-e2e/wdio.conf.ts
-    // (theirs waits for `window.__TAURI__`; we don't set
-    // `withGlobalTauri`, so we probe for React's root render instead.)
+    // Symptom: after `POST /session` returns, wdio's browser is bound
+    // to a WebView2 that never navigated off `about:blank`, even
+    // though Metabook has been running for tens of seconds with a
+    // valid frontendDist embedded. `browser.getUrl()` at 30s+ still
+    // returns `about:blank`, `document.body` is empty.
+    //
+    // Explanation (empirical): msedgedriver, in its WebView2 attach
+    // mode, sets initial URL to `about:blank` for the session it
+    // hands out — even when the app already has its real URL in
+    // another top-level browsing context. Tauri's official api-e2e
+    // does not hit this because their example app has no separate
+    // startup navigation to compete against; ours does. Forcing an
+    // explicit `browser.url(...)` here reattaches the driver to the
+    // Metabook page.
+    //
+    // If Metabook grows more than one webview (e.g. the
+    // DeviceControlWindow route), this will need to become
+    // window-aware.
     before: async (_capabilities, _specs, b) => {
+        try {
+            const currentUrl = await b.getUrl();
+            if (!currentUrl || currentUrl === 'about:blank' || currentUrl.startsWith('data:')) {
+                // `tauri.localhost` is the custom scheme the WebView2
+                // custom protocol handler registers for the embedded
+                // frontendDist. The trailing slash matters — without it,
+                // wry's protocol resolver returns 404 on some builds.
+                console.log('[e2e] driver bound to about:blank; navigating to http://tauri.localhost/');
+                await b.url('http://tauri.localhost/');
+            }
+        } catch (e) {
+            console.error('[e2e] pre-nav failed:', e);
+        }
+
+        // Now wait for React to mount. If Metabook is on the real
+        // page this normally happens within a second or two.
         await b.waitUntil(
             async () => {
                 try {
