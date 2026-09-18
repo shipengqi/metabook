@@ -196,6 +196,42 @@ export const config: WebdriverIO.Config = {
         tauriDriver = null;
     },
 
+    // WebView2 on a fresh Windows runner (cold start) stays at
+    // `about:blank` for a few seconds before it finishes navigating
+    // to `http://tauri.localhost/index.html`. wdio hands the session
+    // over as soon as the *window* exists, so `waitForDisplayed`
+    // races that navigation and always times out. Block until React
+    // has actually mounted (`#root` has children) before letting
+    // specs run.
+    //
+    // Mirrors the official Tauri api-e2e workaround:
+    // https://github.com/tauri-apps/tauri/blob/dev/packages/api-e2e/wdio.conf.ts
+    // (theirs waits for `window.__TAURI__`; we don't set
+    // `withGlobalTauri`, so we probe for React's root render instead.)
+    before: async (_capabilities, _specs, b) => {
+        await b.waitUntil(
+            async () => {
+                try {
+                    return (await b.executeAsync(
+                        'var done = arguments[arguments.length - 1];' +
+                        'try { var el = document.getElementById("root");' +
+                        '  done(!!(el && el.childElementCount > 0)); }' +
+                        'catch (_) { done(false); }'
+                    )) as boolean;
+                } catch {
+                    // Mid-navigation script contexts throw; treat as "not ready".
+                    return false;
+                }
+            },
+            {
+                timeout: 45_000,
+                interval: 250,
+                timeoutMsg:
+                    'Metabook #root never rendered — the WebView2 page did not load its React app.',
+            }
+        );
+    },
+
     afterTest: async function (test, _ctx, { passed }) {
         if (passed) return;
         const screenshotDir = path.join(__dirname, 'screenshots');
