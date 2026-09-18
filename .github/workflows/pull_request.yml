@@ -202,26 +202,28 @@ jobs:
       # msedgedriver hands WebView2 its `--remote-debugging-port` via
       # `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, but WebView2 IGNORES
       # that variable in an elevated (HIGH integrity) process — so
-      # DevTools never comes up, and msedgedriver times out with
-      # "DevToolsActivePort file doesn't exist". This is the exact
-      # symptom the Tauri repo's own test-api-e2e.yml runs into (and
-      # is why its official webdriver-example CI is red).
+      # DevTools never comes up and msedgedriver times out with
+      # "DevToolsActivePort file doesn't exist" (the same failure the
+      # tauri-apps/webdriver-example CI has had on windows-latest for
+      # months).
       #
-      # Fix: install gsudo, open the workspace ACL so a de-elevated
+      # Fix: install gsudo, widen the workspace ACL so a de-elevated
       # process can still read/write it, and run the suite at Medium
-      # integrity. See:
-      # - https://github.com/tauri-apps/tauri/blob/dev/.github/workflows/test-api-e2e.yml
-      # - https://github.com/tauri-apps/wry/issues/1782
-      # - https://github.com/MicrosoftEdge/WebView2Feedback/issues/5645
-      - name: Install gsudo (Windows integrity de-elevation)
-        run: winget install gerardog.gsudo --accept-source-agreements --accept-package-agreements --disable-interactivity
-
-      - name: Run e2e specs (Medium integrity)
+      # integrity. Install + sudo call MUST live in the same step —
+      # winget puts gsudo's `sudo` shim under
+      # %LOCALAPPDATA%\Microsoft\WinGet\Links, which is not on GHA's
+      # step-inherited PATH. This mirrors the working incantation in
+      # https://github.com/tauri-apps/tauri/blob/dev/.github/workflows/test-api-e2e.yml
+      # See also:
+      #   https://github.com/tauri-apps/wry/issues/1782
+      #   https://github.com/MicrosoftEdge/WebView2Feedback/issues/5645
+      - name: Run e2e specs (Medium integrity via gsudo)
         shell: pwsh
+        working-directory: e2e
         run: |
+          winget install gerardog.gsudo --accept-source-agreements --accept-package-agreements
           icacls "$env:GITHUB_WORKSPACE" /grant "Everyone:(OI)(CI)F"
           sudo --integrity Medium npm run test
-        working-directory: e2e
 
       - name: Upload screenshots on failure
         if: failure()
