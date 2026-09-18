@@ -192,8 +192,16 @@ jobs:
       - name: Prepare scrcpy binaries
         run: npm run prepare-binaries
 
-      - name: Build Metabook (release, no bundle)
-        run: npm run tauri build -- --no-bundle
+      # Build with `tauri.e2e.conf.json` overlay: overrides `app.windows`
+      # to drop the splashscreen and reveal `main` at startup. See
+      # src-tauri/tauri.e2e.conf.json for the rationale — under
+      # msedgedriver attach mode, wry's WebView2 host wouldn't navigate
+      # to `tauri.localhost` when the main window was `visible: false`
+      # (the app boot log showed `main_url = about:blank` and never
+      # progressed). Mirrors the pattern in
+      # https://github.com/tauri-apps/tauri/blob/dev/packages/api-e2e/tauri.e2e.conf.json.
+      - name: Build Metabook (release, no bundle) with e2e overlay
+        run: npm run tauri build -- --no-bundle --config src-tauri/tauri.e2e.conf.json
         env:
           VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
           VITE_VALIDATE_URL: ${{ secrets.VITE_VALIDATE_URL }}

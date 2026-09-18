@@ -140,6 +140,24 @@ Upstream tracking:
 - <https://github.com/tauri-apps/wry/issues/1782>
 - <https://github.com/MicrosoftEdge/WebView2Feedback/issues/5645>
 
+### Windows: config overlay to drop the splashscreen for the e2e build
+
+Even after de-elevation, the WebView2 host under `msedgedriver` attach
+mode would keep the main context stuck on `about:blank` — the app's
+splashscreen was the first Wry web context created, `tauri-runtime-wry`
+enables `set_allows_automation` on the FIRST context only
+(`crates/tauri-runtime-wry/src/lib.rs`), and `msedgedriver` therefore
+attached to the splashscreen rather than the main window. Closing the
+splashscreen at Rust `setup()` time did not fix it — the automation
+grant is already spent by then.
+
+We ship `src-tauri/tauri.e2e.conf.json` as a build-time overlay that
+overrides `app.windows` to a single `main` (visible=true, no
+splashscreen). CI builds Metabook with `tauri build --config
+src-tauri/tauri.e2e.conf.json` so the shipped e2e binary matches the
+config the driver expects. This mirrors the pattern used by
+[`tauri-apps/tauri`'s api-e2e workflow](https://github.com/tauri-apps/tauri/blob/dev/packages/api-e2e/tauri.e2e.conf.json).
+
 ## Consequences
 
 ### Positive
