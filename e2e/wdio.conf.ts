@@ -32,7 +32,13 @@ const FAKE_BIN_DIR = path.join(REPO_ROOT, 'e2e/fake-bins/target/release');
 const APP_BINARY = (() => {
     const isWin = os.platform() === 'win32';
     const name = isWin ? 'metabook.exe' : 'metabook';
-    return path.join(REPO_ROOT, 'src-tauri/target/release', name);
+    // CI builds with `--debug` (see ADR-010: release profile's
+    // `panic="abort"` + `lto` leaves WebView2 stuck on about:blank
+    // under msedgedriver attach mode). Prefer debug if present,
+    // fall back to release for the local `--no-bundle` shortcut.
+    const debugPath = path.join(REPO_ROOT, 'src-tauri/target/debug', name);
+    const releasePath = path.join(REPO_ROOT, 'src-tauri/target/release', name);
+    return fs.existsSync(debugPath) ? debugPath : releasePath;
 })();
 const TAURI_DRIVER_PATH = process.env.TAURI_DRIVER_PATH || 'tauri-driver';
 

@@ -194,14 +194,18 @@ jobs:
 
       # Build with `tauri.e2e.conf.json` overlay: overrides `app.windows`
       # to drop the splashscreen and reveal `main` at startup. See
-      # src-tauri/tauri.e2e.conf.json for the rationale — under
-      # msedgedriver attach mode, wry's WebView2 host wouldn't navigate
-      # to `tauri.localhost` when the main window was `visible: false`
-      # (the app boot log showed `main_url = about:blank` and never
-      # progressed). Mirrors the pattern in
-      # https://github.com/tauri-apps/tauri/blob/dev/packages/api-e2e/tauri.e2e.conf.json.
-      - name: Build Metabook (release, no bundle) with e2e overlay
-        run: npm run tauri build -- --no-bundle --config src-tauri/tauri.e2e.conf.json
+      # src-tauri/tauri.e2e.conf.json for the rationale.
+      #
+      # `--debug` (not `--release`): the metabook release profile is
+      # aggressive (`panic = "abort"`, `strip = "symbols"`, `lto`),
+      # and empirically WebView2 under msedgedriver stayed on
+      # `about:blank` with the release binary. Tauri's own api-e2e
+      # workflow also uses `--debug` for the same reason (see
+      # https://github.com/tauri-apps/tauri/blob/dev/packages/api-e2e/wdio.conf.ts).
+      # The e2e binary is not shipped to users, so we accept the
+      # larger debug binary in exchange for a driveable webview.
+      - name: Build Metabook (debug, no bundle) with e2e overlay
+        run: npm run tauri build -- --debug --no-bundle --config src-tauri/tauri.e2e.conf.json
         env:
           VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
           VITE_VALIDATE_URL: ${{ secrets.VITE_VALIDATE_URL }}
