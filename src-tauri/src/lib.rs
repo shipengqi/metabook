@@ -126,7 +126,42 @@ pub fn run() {
             // Guarded by the same env var as the fake-binary shim in
             // `commands/mod.rs::get_binary_path`; release binaries
             // never take this branch. See ADR-010.
-            if std::env::var_os("METABOOK_E2E").is_some() {
+            let e2e_mode = std::env::var_os("METABOOK_E2E").is_some();
+
+            // Diagnostic: e2e CI runs are hard to introspect (no
+            // interactive shell, msedgedriver hides the child's
+            // stdout). Dump a boot snapshot to a well-known file so
+            // the wdio harness can surface it via a spec assertion
+            // or an artifact upload.
+            //
+            // Kept in production, guarded by the same env var — the
+            // file is only written when e2e mode is on, so a real
+            // user's Metabook is untouched.
+            if e2e_mode {
+                let temp_dir = std::env::temp_dir();
+                let log_path = temp_dir.join("metabook-e2e-boot.log");
+                let argv: Vec<String> = std::env::args().collect();
+                let bin_dir = std::env::var("METABOOK_E2E_BIN_DIR")
+                    .unwrap_or_else(|_| "<unset>".to_string());
+                let main_url = app
+                    .get_webview_window("main")
+                    .and_then(|w| w.url().ok())
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|| "<no main window>".to_string());
+                let splash_url = app
+                    .get_webview_window("splashscreen")
+                    .and_then(|w| w.url().ok())
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|| "<no splash window>".to_string());
+                let snapshot = format!(
+                    "METABOOK_E2E=1\nMETABOOK_E2E_BIN_DIR={bin_dir}\nargv={argv:?}\nmain_url={main_url}\nsplash_url={splash_url}\ncwd={:?}\n",
+                    std::env::current_dir()
+                );
+                let _ = std::fs::write(&log_path, &snapshot);
+                eprintln!("[metabook e2e boot]\n{}", snapshot);
+            }
+
+            if e2e_mode {
                 if let Some(main_window) = app.get_webview_window("main") {
                     let _ = main_window.show();
                 }

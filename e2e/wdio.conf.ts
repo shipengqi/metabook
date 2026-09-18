@@ -198,16 +198,46 @@ export const config: WebdriverIO.Config = {
 
     afterTest: async function (test, _ctx, { passed }) {
         if (passed) return;
-        // Snapshot the failing screen; CI uploads this directory as
-        // an artifact.
-        const dir = path.join(__dirname, 'screenshots');
-        fs.mkdirSync(dir, { recursive: true });
+        const screenshotDir = path.join(__dirname, 'screenshots');
+        const logsDir = path.join(__dirname, 'logs');
+        fs.mkdirSync(screenshotDir, { recursive: true });
+        fs.mkdirSync(logsDir, { recursive: true });
         const name = `${test.parent}__${test.title}`.replace(/[^\w-]+/g, '_');
+
         try {
-            await browser.saveScreenshot(path.join(dir, `${name}.png`));
+            await browser.saveScreenshot(path.join(screenshotDir, `${name}.png`));
         } catch (e) {
-            // Non-fatal; sometimes the webview is already dead.
             console.error('[e2e] saveScreenshot failed:', e);
+        }
+
+        // Diagnostic dump: the CI failure "url stays about:blank" is
+        // hard to attribute without seeing what the app itself saw.
+        // Copy Metabook's boot snapshot (written by the Rust setup
+        // block when METABOOK_E2E=1) into the artifact dir, and
+        // record what wdio sees (URL + page source).
+        const bootSrc = path.join(
+            os.platform() === 'win32'
+                ? (process.env.TEMP || 'C:\\Windows\\Temp')
+                : os.tmpdir(),
+            'metabook-e2e-boot.log'
+        );
+        try {
+            if (fs.existsSync(bootSrc)) {
+                fs.copyFileSync(bootSrc, path.join(logsDir, `${name}__metabook-boot.log`));
+            }
+        } catch (e) {
+            console.error('[e2e] boot log copy failed:', e);
+        }
+
+        try {
+            const url = await browser.getUrl();
+            const source = await browser.getPageSource();
+            fs.writeFileSync(
+                path.join(logsDir, `${name}__wdio-view.log`),
+                `url=${url}\n\n=== pageSource (first 4KB) ===\n${source.slice(0, 4096)}\n`
+            );
+        } catch (e) {
+            console.error('[e2e] wdio-view dump failed:', e);
         }
     },
 };
