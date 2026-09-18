@@ -105,8 +105,35 @@ pub fn run() {
             // Subscribe to adb device change events (§3.2) — replaces
             // the frontend's 15s polling loop with push notifications.
             commands::spawn_adb_device_tracker(app.handle().clone());
-            // Show splashscreen instantly
-            if let Some(splash_window) = app.get_webview_window("splashscreen") {
+            // Show splashscreen instantly — production path.
+            //
+            // # E2E override
+            //
+            // Under `METABOOK_E2E=1` we skip the splash and reveal the
+            // main window directly. Rationale: `msedgedriver` (used by
+            // `tauri-driver` on Windows) attaches to the first webview
+            // it finds after the app starts. With Metabook's default
+            // config (main hidden, splash on top, main revealed after
+            // ~500 ms by `close_splashscreen`), WebDriver races the
+            // reveal — it attached to the main context BEFORE
+            // `dismissSplash()` had run, so `browsingContext.getTree`
+            // returned `url: "about:blank"` and every spec's
+            // `waitForDisplayed()` timed out (see the CI failures
+            // circa 2026-09-18). Skipping the splash in e2e mode is
+            // the minimum-risk fix and keeps the production boot
+            // path untouched.
+            //
+            // Guarded by the same env var as the fake-binary shim in
+            // `commands/mod.rs::get_binary_path`; release binaries
+            // never take this branch. See ADR-010.
+            if std::env::var_os("METABOOK_E2E").is_some() {
+                if let Some(main_window) = app.get_webview_window("main") {
+                    let _ = main_window.show();
+                }
+                if let Some(splash_window) = app.get_webview_window("splashscreen") {
+                    let _ = splash_window.close();
+                }
+            } else if let Some(splash_window) = app.get_webview_window("splashscreen") {
                 splash_window.show().unwrap();
             }
 
