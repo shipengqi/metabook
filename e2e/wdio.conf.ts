@@ -29,6 +29,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const FAKE_BIN_DIR = path.join(REPO_ROOT, 'e2e/fake-bins/target/release');
+const FIXTURES_SCRIPTS_DIR = path.join(REPO_ROOT, 'e2e/fixtures/scripts');
 const APP_BINARY = (() => {
     const isWin = os.platform() === 'win32';
     const name = isWin ? 'metabook.exe' : 'metabook';
@@ -240,6 +241,33 @@ export const config: WebdriverIO.Config = {
             }
         } catch (e) {
             console.error('[e2e] pre-nav failed:', e);
+        }
+
+        // Inject `window.__METABOOK_E2E__` + scripts dir BEFORE React
+        // mounts. `MultiDeviceProvider`'s useState initialisers read
+        // these ONCE, so setting them post-mount would be a no-op.
+        // Ordering: `browser.url(...)` above triggers a fresh document
+        // load; `browser.execute(...)` here runs in that new page
+        // context prior to the `waitUntil` below observing #root's
+        // children. Forward slashes work across Windows and POSIX —
+        // Rust's `Path::new` normalises either separator.
+        //
+        // Seam: all frontend e2e branches route through
+        // `src/services/e2e.ts` — see ADR-010 §"Frontend e2e branches".
+        const scriptsDirForwardSlash = FIXTURES_SCRIPTS_DIR.replace(/\\/g, '/');
+        try {
+            await b.execute(function (scriptsDir: string) {
+                (window as unknown as {
+                    __METABOOK_E2E__: boolean;
+                    __METABOOK_E2E_SCRIPTS_DIR__: string;
+                }).__METABOOK_E2E__ = true;
+                (window as unknown as {
+                    __METABOOK_E2E__: boolean;
+                    __METABOOK_E2E_SCRIPTS_DIR__: string;
+                }).__METABOOK_E2E_SCRIPTS_DIR__ = scriptsDir;
+            }, scriptsDirForwardSlash);
+        } catch (e) {
+            console.error('[e2e] window flag injection failed:', e);
         }
 
         // Now wait for React to mount. If Metabook is on the real

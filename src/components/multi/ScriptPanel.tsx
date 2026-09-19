@@ -58,7 +58,12 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
         {/* Controls */}
         <div className="flex items-center gap-2">
           {/* Script selector */}
+          {/* data-testid literal ("script-list") mirrors
+              `e2e/helpers/testids.ts::testIds.scriptList`. See
+              ADR-010 §Conventions — testids.ts is test-only and must
+              not be imported from src/. */}
           <select
+            data-testid="script-list"
             className="text-[11px] bg-zinc-800 text-zinc-300 border border-zinc-700 rounded px-1.5 py-0.5 outline-none max-w-[160px]"
             value={selectedScript}
             onChange={e => setSelectedScript(e.target.value)}
@@ -112,6 +117,7 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
             </button>
           ) : (
             <button
+              data-testid="script-run-btn"
               className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border border-green-700 text-green-400 hover:bg-green-900/40 transition-all disabled:border-zinc-700 disabled:text-zinc-600 disabled:cursor-not-allowed"
               onClick={() => runScript(selectedList)}
               disabled={!selectedScript || selectedList.length === 0 || !apiKeyValid}
@@ -132,7 +138,7 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
       )}
 
       {/* Log area */}
-      <div className="flex-1 overflow-y-auto px-3 py-2 font-mono">
+      <div data-testid="script-log" className="flex-1 overflow-y-auto px-3 py-2 font-mono">
         {!currentRun && (
           <div className="text-[10px] text-zinc-600 text-center mt-4">
             {t('multi.scriptPanel.emptyHint')}

@@ -64,6 +64,30 @@ testing idiom (`assert_cmd` + PATH-shim; see e.g.
 <https://mattgathu.dev/2017/10/01/testing-rust-cli-apps.html>)
 adapted for a Tauri app's internal path resolver.
 
+### Frontend e2e branches — the `src/services/e2e.ts` seam
+
+The frontend has ONE seam where e2e-injected state (via `window.*`
+props set from wdio's `before` hook) alters behaviour:
+`src/services/e2e.ts`. Two branches route through it today:
+
+- **`e2eScriptsDir()`** — `MultiDeviceProvider`'s `scriptsDir`
+  `useState` initialiser falls back to
+  `window.__METABOOK_E2E_SCRIPTS_DIR__` before localStorage. The
+  multi-script spec (`e2e/specs/multi-script.spec.ts`) uses this to
+  point ScriptPanel at `e2e/fixtures/scripts/` without triggering
+  the native folder-picker dialog.
+- **`isE2E()`** — `MultiDeviceProvider` OR-derives
+  `apiKeyValid = apiKeyValid || isE2E()` so the Run-script gate
+  clears without requiring `VITE_API_KEY` / `VITE_VALIDATE_URL`
+  secrets or making a live HTTP request. `useApiKeyValidation`
+  itself is untouched.
+
+The seam is deliberately narrow: NEW e2e-only frontend branches MUST
+go through helpers in `src/services/e2e.ts`, not inline `window.*`
+checks scattered at call sites. When a helper needs a semantic
+change (e.g. the future move of API-key config from build-time env
+to user-configured runtime storage) the audit is one file.
+
 ### Scope of the two fake binaries
 
 - **`fake-adb`** — matches on argv patterns Metabook actually issues
