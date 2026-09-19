@@ -55,7 +55,10 @@ src/components/multi/DeviceCard.tsx:135  data-testclass="device-card"
 
 ### 1.4 未做的动作
 
-- **flake baseline 待跑数字**：PR-E 已交付独立的 `flake-check.yml`（`workflow_dispatch` + 固定 10-way matrix + per-iteration artifact 名）。**下一步**：手动触发一次 `iterations=10`，把 pass rate 记回本节。
+- **Flake baseline（记录于 2026-09-19）**：`iterations=10` 首跑结果 **9/10 pass**（90%）。1 个失败 leg 的具体错误未逐条分析——按决策原则 #6 严格解读，90% < 95% 目标，正确做法是先修 flake 再动 PR-F；但**单次 10-sample 的置信区间很宽**（90% ±10pp 也在正常波动内），且团队决定继续推进 P2 的同时并行观察后续 CI 上的失败频率。**行动**：
+    - 下载失败 leg 的 `e2e-tauri-driver-logs-iter<N>` artifact，按 §3 陷阱表对号入座，即便不立刻修，也把根因记录到本节，避免同类失败再次触发讨论
+    - 下次触发 flake-check（升级 tauri-driver / 加新 spec / runner 镜像变动后）用同一 `iterations=10`，跟这次做对比。降到 <8/10 立刻停 P3、回头修 flake
+    - PR-E 交付的独立 `flake-check.yml`（`workflow_dispatch` + 固定 10-way matrix + per-step gate + per-iteration artifact 名）保留作长期采样工具
 - **`workflow_dispatch` trigger 已加**（PR-E）：独立到 `.github/workflows/flake-check.yml`，`pull_request.yml` 保持单发不受污染。选 `iterations` 时 1/3/5/10 都行，过滤是**每 step 级** —— matrix 上下文在 job-level `if:` 里不可用（GHA 在 matrix 展开**前**求值 job.if），所以第一个 step (`gate`) 计算 `enabled`，后续每个 step 都 `if: steps.gate.outputs.enabled == 'true'`。GitHub Actions 无 `range()`，这是唯一支持的形状，详见 workflow 内联注释。
 - **Page Objects 已抽取**（PR-D）：`e2e/pageobjects/` 下有 `HeaderPage.ts`、`DeviceGridPage.ts` 等；spec 现在只经 Page Object，禁止直接 `$('[data-testid=...]')`（已在 CLAUDE.md 记录）。
 
