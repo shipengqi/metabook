@@ -19,6 +19,34 @@
 //! (currently "default" only). Fixtures can shape the stdout of
 //! `devices`, `connect`, `pair`, etc. — see `fixture()` below.
 //!
+//! # Scrcpy control-socket daemon
+//!
+//! Real scrcpy-server runs on the Android device and listens on
+//! `localabstract:scrcpy_<scid>`. On the host, Metabook first issues
+//! `adb forward tcp:<host_port> localabstract:scrcpy_<scid>`, then
+//! opens two TCP connections to `127.0.0.1:<host_port>` — the first
+//! is the video socket, the second is the control socket
+//! (see `src-tauri/src/commands/mirror.rs::start_mirror_stream`).
+//!
+//! Because fake-adb has no real device, we mirror-server the socket
+//! on the host itself. Every `forward tcp:PORT ...` call spawns a
+//! detached child fake-adb with the private argv
+//! `__socket-daemon <port>`; the daemon binds that port and impersonates
+//! scrcpy-server for both connections. The parent returns exit 0
+//! immediately, matching real `adb forward`'s fire-and-forget shape.
+//!
+//! The daemon writes each parsed `InjectTouchEvent` frame from the
+//! control socket to `%TEMP%\fake-scrcpy-events.jsonl` (fallback
+//! `/tmp/`), one JSON object per line — that's the wire the e2e specs
+//! read to assert input round-trip. Non-touch control messages break
+//! the loop with a diagnostic (the spec MVP only exercises touch;
+//! extend the parser when a spec sends other frames).
+//!
+//! Daemon cleanup: children are `detached_process`-spawned so they
+//! outlive their parent, but they're leaked processes from Windows'
+//! point of view once the test session ends. `wdio.conf.ts::afterSession`
+//! runs `taskkill /F /IM fake-adb.exe /T` as a broom.
+//!
 //! # What's NOT here
 //!
 //! `spawn_adb_device_tracker` in `commands/adb.rs` speaks the adb
@@ -29,11 +57,36 @@
 //! server socket here; if a spec eventually needs it, add a `daemon`
 //! subcommand that listens on 5037.
 
-use std::io::Write;
-use std::process::ExitCode;
+use std::env;
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode, Stdio};
+
+/// Private argv marker that puts this process into control-socket
+/// daemon mode. Chosen with a `__` prefix so it can't collide with any
+/// real adb subcommand.
+const SOCKET_DAEMON_ARGV: &str = "__socket-daemon";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Private daemon dispatch — MUST come before argv normalisation so
+    // `strip_serial` can't eat the port argument.
+    if let [head, port_str] = args.as_slice() {
+        if head == SOCKET_DAEMON_ARGV {
+            let port: u16 = match port_str.parse() {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("[fake-adb daemon] bad port {port_str:?}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            return run_socket_daemon(port);
+        }
+    }
+
     let fixture = std::env::var("METABOOK_E2E_FIXTURE").unwrap_or_else(|_| "default".to_string());
 
     // Strip a leading `-s <serial>` (device selector) so pattern
@@ -125,8 +178,33 @@ fn main() -> ExitCode {
         // ── forward ─────────────────────────────────────────────────
         // Metabook uses `forward tcp:<host_port> <remote_socket>`
         // for the scrcpy control socket and `forward --remove` on
-        // teardown. Both silent success.
-        [head, ..] if head == "forward" => ExitCode::SUCCESS,
+        // teardown.
+        //
+        // For the ADD path we spawn a detached child running our own
+        // `__socket-daemon <port>` mode — it binds the port and
+        // impersonates scrcpy-server so the two subsequent
+        // `TcpStream::connect(127.0.0.1:port)` calls from Metabook
+        // (video + control) actually succeed. Parent returns exit 0
+        // immediately (real `adb forward` is fire-and-forget).
+        //
+        // `--remove` is a no-op: real adb tears down the forward
+        // mapping, but here the daemon holds the socket, and it
+        // dies naturally when the video/control connections close —
+        // or gets swept by `taskkill /F /IM fake-adb.exe /T` in
+        // wdio's afterSession hook.
+        [head, sub @ ..] if head == "forward" => {
+            if let Some(port) = parse_forward_add_port(sub) {
+                if let Err(e) = spawn_socket_daemon(port) {
+                    // Non-fatal: log and still return 0 so Metabook's
+                    // forward-succeeded check doesn't derail the whole
+                    // spec on daemon spawn failure. The subsequent
+                    // TcpStream::connect will fail, which mirror.spec
+                    // may or may not want to assert.
+                    eprintln!("[fake-adb] spawn socket daemon for {port} failed: {e}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
 
         // ── screencap ───────────────────────────────────────────────
         // `exec-out screencap -p`. Emit the 8-byte PNG magic so any
@@ -198,4 +276,208 @@ fn shell_stdout(sub: &[String], serial: &Option<String>, _fixture: &str) -> Stri
             String::new()
         }
     }
+}
+
+// ── Scrcpy control-socket daemon ──────────────────────────────────
+
+/// Absolute path to the jsonl file the daemon appends parsed control
+/// frames to. Specs read this to assert input round-trip.
+fn jsonl_path() -> PathBuf {
+    let dir = env::var_os("TEMP")
+        .or_else(|| env::var_os("TMP"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    dir.join("fake-scrcpy-events.jsonl")
+}
+
+/// Parse the port out of the `adb forward` add form. Ignores the
+/// `--remove` and `--list` subforms.
+///
+/// Real adb accepts several `forward` shapes; Metabook only issues
+/// `forward tcp:<port> localabstract:<name>` in the mirror path
+/// (see `src-tauri/src/domain/scrcpy_server.rs::start`).
+fn parse_forward_add_port(sub: &[String]) -> Option<u16> {
+    // Skip `--remove` / `--remove-all` / `--list` and anything that
+    // doesn't look like the add form.
+    if sub.iter().any(|s| s == "--remove" || s == "--remove-all" || s == "--list") {
+        return None;
+    }
+    // Find the first `tcp:<n>` argument.
+    for s in sub {
+        if let Some(rest) = s.strip_prefix("tcp:") {
+            if let Ok(p) = rest.parse::<u16>() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Spawn `fake-adb __socket-daemon <port>` as a detached child so it
+/// outlives this fire-and-forget `adb forward` invocation.
+///
+/// On Windows we combine `DETACHED_PROCESS` (0x00000008) with
+/// `CREATE_NO_WINDOW` (0x08000000) so the child has no console and
+/// doesn't inherit stdio. Elsewhere we plain-`spawn()` with piped
+/// stdio dropped — good enough for local dev on macOS/Linux (the
+/// e2e harness only runs on Windows CI).
+fn spawn_socket_daemon(port: u16) -> std::io::Result<()> {
+    let exe = env::current_exe()?;
+    let mut cmd = Command::new(exe);
+    cmd.arg(SOCKET_DAEMON_ARGV)
+        .arg(port.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x00000008;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+    }
+
+    cmd.spawn().map(|_| ())
+}
+
+/// Bind `127.0.0.1:<port>`, accept the video connection, hand it a
+/// synthesized codec-id + session header so Metabook's demuxer
+/// proceeds to open the control connection, then loop parsing control
+/// frames into `%TEMP%\fake-scrcpy-events.jsonl` until the client
+/// closes or emits a message type this parser doesn't handle.
+///
+/// Screen size (1080×2400) matches `fake-adb shell wm size`. If a
+/// spec ever needs a different size, extend the parser to read a
+/// fixture env var.
+fn run_socket_daemon(port: u16) -> ExitCode {
+    let listener = match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("[fake-adb daemon] bind {port} failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    eprintln!("[fake-adb daemon] listening on 127.0.0.1:{port}");
+
+    // ── accept #1: video ─────────────────────────────────────────
+    // Metabook's `start_mirror_stream` reads:
+    //   [0..4]   codec_id (u32 BE) — value ignored, we send zeroes
+    //   [0..12]  session header, MSB of byte 0 must be 1
+    //   [4..8]   width (u32 BE)
+    //   [8..12]  height (u32 BE)
+    let (mut video, _addr) = match listener.accept() {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("[fake-adb daemon] video accept failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut hdr = [0u8; 16];
+    // codec id (bytes 0..4) — zero is fine, Metabook only logs it.
+    // session header (bytes 4..16):
+    //   byte 4: 0x80 (MSB=1)  → signals "session packet"
+    //   bytes 8..12: width  = 1080 = 0x00_00_04_38
+    //   bytes 12..16: height = 2400 = 0x00_00_09_60
+    hdr[4] = 0x80;
+    hdr[8..12].copy_from_slice(&1080u32.to_be_bytes());
+    hdr[12..16].copy_from_slice(&2400u32.to_be_bytes());
+    if let Err(e) = video.write_all(&hdr) {
+        eprintln!("[fake-adb daemon] video header write failed: {e}");
+        return ExitCode::FAILURE;
+    }
+    // Deliberately leak the video stream: keeping it open lets
+    // Metabook's frame-reader loop sit blocked on read_exact instead
+    // of tearing down the whole session on EOF. The daemon process
+    // dies via taskkill in wdio afterSession, taking the stream with
+    // it.
+    std::mem::forget(video);
+
+    // ── accept #2: control ──────────────────────────────────────
+    let (mut ctrl, _addr) = match listener.accept() {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("[fake-adb daemon] control accept failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let events_path = jsonl_path();
+    let mut file = match OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&events_path)
+    {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!(
+                "[fake-adb daemon] open {} failed: {e}",
+                events_path.display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    eprintln!(
+        "[fake-adb daemon] appending events to {}",
+        events_path.display()
+    );
+
+    // Message type IDs — mirror the discriminants of
+    // `ScrcpyControlMsgType` in `src-tauri/src/scrcpy/control_msg.rs`.
+    // Only InjectTouchEvent (2) is parsed today; other types break
+    // the loop with a diagnostic. Extend when a spec needs it.
+    const MSG_INJECT_TOUCH_EVENT: u8 = 2;
+
+    loop {
+        let mut ty = [0u8; 1];
+        match ctrl.read_exact(&mut ty) {
+            Ok(()) => {}
+            Err(e) => {
+                eprintln!("[fake-adb daemon] ctrl read type: {e}");
+                break;
+            }
+        }
+        match ty[0] {
+            MSG_INJECT_TOUCH_EVENT => {
+                // Full frame is 32 bytes; we've already read 1.
+                let mut rest = [0u8; 31];
+                if let Err(e) = ctrl.read_exact(&mut rest) {
+                    eprintln!("[fake-adb daemon] ctrl read touch body: {e}");
+                    break;
+                }
+                let action = rest[0];
+                let pointer_id = u64::from_be_bytes(rest[1..9].try_into().unwrap());
+                let x = i32::from_be_bytes(rest[9..13].try_into().unwrap());
+                let y = i32::from_be_bytes(rest[13..17].try_into().unwrap());
+                let w = u16::from_be_bytes(rest[17..19].try_into().unwrap());
+                let h = u16::from_be_bytes(rest[19..21].try_into().unwrap());
+                let pressure_bits = u16::from_be_bytes(rest[21..23].try_into().unwrap());
+                let action_button = u32::from_be_bytes(rest[23..27].try_into().unwrap());
+                let buttons = u32::from_be_bytes(rest[27..31].try_into().unwrap());
+
+                // Manually-formatted single-line JSON — no serde
+                // dependency for a two-crate fake harness. Keys stay
+                // aligned with the spec's expect.objectContaining.
+                let line = format!(
+                    "{{\"type\":\"InjectTouchEvent\",\"action\":{action},\"pointer_id\":{pointer_id},\"x\":{x},\"y\":{y},\"w\":{w},\"h\":{h},\"pressure_bits\":{pressure_bits},\"action_button\":{action_button},\"buttons\":{buttons}}}"
+                );
+                if let Err(e) = writeln!(file, "{line}") {
+                    eprintln!("[fake-adb daemon] jsonl write: {e}");
+                    break;
+                }
+                let _ = file.flush();
+            }
+            other => {
+                // Without a length-prefix on the scrcpy wire format,
+                // we can't skip an unknown message safely. Log and
+                // exit — the spec MVP only sends touch events, so
+                // this shouldn't fire in practice. If it does,
+                // extend the match arms above.
+                eprintln!("[fake-adb daemon] unhandled ctrl msg type {other} — closing");
+                break;
+            }
+        }
+    }
+
+    ExitCode::SUCCESS
 }
