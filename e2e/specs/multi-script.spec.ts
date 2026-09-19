@@ -41,6 +41,18 @@ describe('multi-script — run script surfaces mirror-unavailable per device', (
     });
 
     it('populates the script list from the e2e fixtures dir', async () => {
+        // The bottom panel is collapsed by default (see
+        // `BottomPanel.tsx` — `localStorage['bottomPanel.collapsed']`
+        // defaults to `true` when unset, which is always the case in
+        // e2e). While collapsed, `<ScriptPanel>` isn't in the DOM at
+        // all, so its testids don't exist yet. Clicking the "Script
+        // execution" tab expands the panel AND selects the tab (per
+        // `BottomPanel.tsx`'s onClick — matches how a real user opens
+        // the panel).
+        const scriptTab = await $(`[data-testid="${testIds.bottomTabScript}"]`);
+        await scriptTab.waitForClickable({ timeout: 30_000 });
+        await scriptTab.click();
+
         // ScriptPanel's `useScriptEngine` runs `refreshScripts()` on
         // mount (its `useEffect` depends on `scriptsDir`). With
         // `window.__METABOOK_E2E_SCRIPTS_DIR__` pointing at

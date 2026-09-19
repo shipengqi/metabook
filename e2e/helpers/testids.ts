@@ -43,6 +43,16 @@ export const testIds = {
      */
     mirrorError: 'mirror-error',
 
+    // ── BottomPanel ────────────────────────────────────────────────
+    /**
+     * Bottom panel's "Script execution" tab button. Clicking it also
+     * expands the panel if collapsed (per BottomPanel.tsx). Specs use
+     * this to force ScriptPanel to mount — the bottom panel is
+     * collapsed by default (localStorage empty in e2e), so
+     * ScriptPanel's DOM is absent until this tab is clicked.
+     */
+    bottomTabScript: 'bottom-tab-script',
+
     // ── ScriptPanel ────────────────────────────────────────────────
     scriptList: 'script-list',
     scriptRunBtn: 'script-run-btn',
