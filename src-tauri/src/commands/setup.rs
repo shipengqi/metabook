@@ -399,6 +399,20 @@ pub fn get_local_scrcpy_version(custom_path: Option<String>) -> Option<String> {
 
 #[tauri::command]
 pub async fn check_scrcpy_update(custom_path: Option<String>) -> AppResult<UpdateCheckOk> {
+    // E2E short-circuit — the modal update alert overlays the device
+    // grid and blocks every clickable in specs. `fake-scrcpy --version`
+    // reports `3.4-fake`, which will never match the pinned scrcpy tag,
+    // so leaving this path live would pop the alert on every session.
+    // See docs/adr/ADR-010-e2e-with-tauri-driver.md for the shim seam.
+    if std::env::var_os("METABOOK_E2E").is_some() {
+        return Ok(UpdateCheckOk {
+            update_available: false,
+            local_version: None,
+            latest_version: None,
+            message: None,
+        });
+    }
+
     // Two "not really an error" branches survive as `Ok(UpdateCheckOk{ update_available: false, message: Some(...) })`:
     //   - local scrcpy not installed
     //   - the version-check API couldn't be reached

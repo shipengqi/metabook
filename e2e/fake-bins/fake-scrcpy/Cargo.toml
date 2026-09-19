@@ -1,0 +1,9 @@
+[package]
+name = "fake-scrcpy"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "scrcpy"
+path = "src/main.rs"

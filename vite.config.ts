@@ -15,6 +15,11 @@ export default defineConfig(async () => ({
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
     css: true,
+    // `e2e/` is the WebdriverIO harness (Node runtime, tauri-driver).
+    // Its `*.spec.ts` files use WDIO globals (`browser`, `$`, `$$`)
+    // that don't exist in jsdom, so vitest would otherwise pick them
+    // up and fail with `browser is not defined`.
+    exclude: ['**/node_modules/**', '**/dist/**', 'e2e/**'],
   },
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

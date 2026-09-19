@@ -32,6 +32,7 @@ import { useScrcpy } from '../hooks/useScrcpy';
 import { useMultiDevice } from '../hooks/useMultiDevice';
 import { useDeviceConfigs } from '../hooks/useDeviceConfigs';
 import { useApiKeyValidation } from '../hooks/useApiKeyValidation';
+import { isE2E, e2eScriptsDir } from '../services/e2e';
 
 interface MultiDeviceProviderProps {
     children: ReactNode;
@@ -60,7 +61,11 @@ export function MultiDeviceProvider({ children }: MultiDeviceProviderProps) {
     const deviceConfigs = useDeviceConfigs();
 
     const [scriptsDir, setScriptsDirState] = useState<string>(
-        () => localStorage.getItem(LS_SCRIPTS_DIR) ?? '',
+        // e2e harness injects `window.__METABOOK_E2E_SCRIPTS_DIR__`
+        // BEFORE React mounts (see `e2e/wdio.conf.ts`'s `before` hook)
+        // so this useState initialiser observes it. Prod continues to
+        // read localStorage — the seam is `src/services/e2e.ts`.
+        () => e2eScriptsDir() ?? localStorage.getItem(LS_SCRIPTS_DIR) ?? '',
     );
     const setScriptsDir = (dir: string) => {
         setScriptsDirState(dir);
@@ -78,7 +83,11 @@ export function MultiDeviceProvider({ children }: MultiDeviceProviderProps) {
         deviceConfigs,
         scriptsDir,
         setScriptsDir,
-        apiKeyValid,
+        // e2e bypasses the API-key gate so script-panel specs can run
+        // without depending on VITE_API_KEY / VITE_VALIDATE_URL
+        // secrets (which will move to user-configured runtime storage
+        // soon — see ADR-010 §"Frontend e2e branches").
+        apiKeyValid: apiKeyValid || isE2E(),
     };
 
     return <MultiDeviceContext.Provider value={value}>{children}</MultiDeviceContext.Provider>;

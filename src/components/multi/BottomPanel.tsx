@@ -54,6 +54,7 @@ export default function BottomPanel({
           onClick={() => { setActiveTab('script'); if (collapsed) toggleCollapsed(); }}
           icon={<CodeXml size={11} />}
           label={t('multi.bottomPanel.scriptExecution')}
+          testid="bottom-tab-script"
         />
         <TabButton
           active={activeTab === 'log'}
@@ -91,15 +92,17 @@ export default function BottomPanel({
   );
 }
 
-function TabButton({ active, onClick, icon, label }: {
+function TabButton({ active, onClick, icon, label, testid }: {
   active: boolean;
   onClick: () => void;
   icon: React.ReactNode;
   label: string;
+  testid?: string;
 }) {
   return (
     <button
       onClick={onClick}
+      data-testid={testid}
       className={`flex items-center gap-1.5 px-3 h-full text-[10px] font-bold uppercase tracking-wider border-b-2 transition-all ${
         active
           ? 'border-primary text-primary'

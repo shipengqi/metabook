@@ -1,0 +1,997 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Metabook · 产品介绍</title>
+<style>
+  :root {
+    --bg: #0a0e27;
+    --bg-alt: #111634;
+    --surface: rgba(255,255,255,0.04);
+    --surface-hover: rgba(255,255,255,0.08);
+    --border: rgba(255,255,255,0.1);
+    --text: #e8ecff;
+    --text-dim: #a0a8c8;
+    --primary: #6366f1;
+    --primary-glow: #818cf8;
+    --accent: #22d3ee;
+    --success: #10b981;
+    --warning: #f59e0b;
+    --gradient: linear-gradient(135deg, #6366f1 0%, #22d3ee 100%);
+    --gradient-warm: linear-gradient(135deg, #f59e0b 0%, #ef4444 100%);
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  html, body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+                 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+    overflow: hidden;
+    height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .deck {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  .slide {
+    position: absolute;
+    inset: 0;
+    padding: 60px 80px;
+    display: none;
+    flex-direction: column;
+    justify-content: center;
+    animation: slideIn 0.5s ease-out;
+    overflow: hidden;
+  }
+
+  .slide.active { display: flex; }
+
+  @keyframes slideIn {
+    from { opacity: 0; transform: translateY(20px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Background decoration */
+  .bg-blur {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(120px);
+    opacity: 0.4;
+    pointer-events: none;
+    z-index: 0;
+  }
+  .bg-blur.a { width: 400px; height: 400px; background: var(--primary); top: -100px; right: -100px; }
+  .bg-blur.b { width: 500px; height: 500px; background: var(--accent); bottom: -200px; left: -150px; opacity: 0.25; }
+
+  .content { position: relative; z-index: 1; }
+
+  /* Typography */
+  h1 { font-size: 88px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.05; }
+  h2 { font-size: 56px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; margin-bottom: 12px; }
+  h3 { font-size: 32px; font-weight: 600; letter-spacing: -0.01em; }
+  h4 { font-size: 22px; font-weight: 600; }
+  p  { font-size: 20px; line-height: 1.6; color: var(--text-dim); }
+
+  .eyebrow {
+    display: inline-block;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--primary-glow);
+    padding: 6px 14px;
+    background: rgba(99,102,241,0.12);
+    border: 1px solid rgba(99,102,241,0.3);
+    border-radius: 999px;
+    margin-bottom: 20px;
+  }
+
+  .gradient-text {
+    background: var(--gradient);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+
+  .subtitle {
+    font-size: 26px;
+    color: var(--text-dim);
+    margin-top: 24px;
+    max-width: 900px;
+    line-height: 1.5;
+  }
+
+  /* Cover slide */
+  .cover {
+    justify-content: center;
+    align-items: flex-start;
+  }
+  .cover .logo-mark {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 40px;
+  }
+  .logo-icon {
+    width: 56px; height: 56px;
+    background: var(--gradient);
+    border-radius: 16px;
+    display: grid;
+    place-items: center;
+    box-shadow: 0 20px 40px -10px rgba(99,102,241,0.5);
+  }
+  .logo-icon svg { width: 28px; height: 28px; }
+  .logo-text { font-size: 24px; font-weight: 700; letter-spacing: -0.01em; }
+
+  .cover h1 { margin-bottom: 20px; }
+  .cover .meta {
+    margin-top: 60px;
+    display: flex;
+    gap: 40px;
+    color: var(--text-dim);
+    font-size: 16px;
+  }
+  .cover .meta .dot { color: var(--primary); }
+
+  /* Grid layouts */
+  .grid { display: grid; gap: 24px; }
+  .grid-2 { grid-template-columns: 1fr 1fr; }
+  .grid-3 { grid-template-columns: repeat(3, 1fr); }
+  .grid-4 { grid-template-columns: repeat(4, 1fr); }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 28px;
+    transition: all 0.3s ease;
+    backdrop-filter: blur(10px);
+  }
+  .card:hover { background: var(--surface-hover); transform: translateY(-2px); }
+
+  .card .icon {
+    width: 48px; height: 48px;
+    border-radius: 12px;
+    background: rgba(99,102,241,0.15);
+    display: grid;
+    place-items: center;
+    margin-bottom: 20px;
+    color: var(--primary-glow);
+  }
+  .card .icon svg { width: 24px; height: 24px; }
+  .card h4 { margin-bottom: 10px; }
+  .card p { font-size: 16px; line-height: 1.5; }
+
+  /* Stat cards */
+  .stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 40px; }
+  .stat {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 32px;
+    text-align: left;
+  }
+  .stat .num {
+    font-size: 72px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    background: var(--gradient);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    line-height: 1;
+    margin-bottom: 8px;
+  }
+  .stat .num.warm {
+    background: var(--gradient-warm);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .stat .label { font-size: 18px; color: var(--text); font-weight: 600; margin-bottom: 6px; }
+  .stat .desc { font-size: 14px; color: var(--text-dim); }
+
+  /* Feature list */
+  .feature-list { display: flex; flex-direction: column; gap: 20px; margin-top: 32px; }
+  .feature-item {
+    display: flex;
+    gap: 20px;
+    align-items: flex-start;
+  }
+  .feature-check {
+    flex: 0 0 32px;
+    width: 32px; height: 32px;
+    border-radius: 10px;
+    background: rgba(16,185,129,0.15);
+    color: var(--success);
+    display: grid;
+    place-items: center;
+    margin-top: 2px;
+  }
+  .feature-check svg { width: 18px; height: 18px; }
+  .feature-item h4 { margin-bottom: 4px; font-size: 20px; }
+  .feature-item p { font-size: 16px; }
+
+  /* Two column layout */
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1.1fr;
+    gap: 60px;
+    align-items: center;
+  }
+
+  /* Script cards */
+  .script-card {
+    background: linear-gradient(135deg, rgba(99,102,241,0.08), rgba(34,211,238,0.04));
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 28px;
+    position: relative;
+    overflow: hidden;
+  }
+  .script-card::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 3px;
+    background: var(--gradient);
+  }
+  .script-card .emoji { font-size: 40px; margin-bottom: 12px; display: block; }
+  .script-card h4 { font-size: 22px; margin-bottom: 8px; }
+  .script-card p { font-size: 15px; }
+
+  /* Workflow */
+  .workflow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 40px;
+  }
+  .workflow-step {
+    flex: 1;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 24px;
+    text-align: center;
+  }
+  .workflow-step .step-num {
+    display: inline-block;
+    width: 36px; height: 36px;
+    border-radius: 50%;
+    background: var(--gradient);
+    color: white;
+    font-weight: 700;
+    line-height: 36px;
+    margin-bottom: 12px;
+  }
+  .workflow-step h4 { font-size: 16px; margin-bottom: 6px; }
+  .workflow-step p { font-size: 13px; }
+  .workflow-arrow {
+    color: var(--primary);
+    flex: 0 0 auto;
+    opacity: 0.5;
+  }
+
+  /* Comparison table */
+  .compare-table {
+    margin-top: 40px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    overflow: hidden;
+  }
+  .compare-row {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr 1fr;
+    padding: 20px 28px;
+    border-bottom: 1px solid var(--border);
+    align-items: center;
+  }
+  .compare-row:last-child { border-bottom: none; }
+  .compare-row.header {
+    background: rgba(255,255,255,0.03);
+    font-weight: 600;
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text-dim);
+  }
+  .compare-row .label { font-weight: 600; }
+  .compare-row .cell-hi { color: var(--accent); font-weight: 700; font-size: 22px; }
+  .compare-row .cell-lo { color: var(--text-dim); font-size: 16px; }
+
+  /* Tech stack */
+  .tech-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 30px;
+  }
+  .badge {
+    padding: 10px 18px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--text);
+  }
+  .badge.primary { border-color: rgba(99,102,241,0.4); color: var(--primary-glow); background: rgba(99,102,241,0.08); }
+
+  /* Value section */
+  .value-hero { text-align: center; align-items: center; }
+  .value-hero .content { max-width: 1000px; margin: 0 auto; }
+  .value-hero h2 { font-size: 64px; margin-bottom: 24px; }
+
+  /* Nav */
+  .nav {
+    position: fixed;
+    bottom: 24px;
+    right: 32px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: rgba(0,0,0,0.4);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--border);
+    padding: 8px 16px;
+    border-radius: 999px;
+    z-index: 100;
+    font-size: 13px;
+    color: var(--text-dim);
+  }
+  .nav button {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    width: 32px; height: 32px;
+    border-radius: 50%;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    transition: all 0.2s;
+  }
+  .nav button:hover { background: var(--primary); border-color: var(--primary); }
+  .nav button svg { width: 14px; height: 14px; }
+  .page-indicator { font-variant-numeric: tabular-nums; min-width: 40px; text-align: center; }
+
+  .progress-bar {
+    position: fixed;
+    top: 0; left: 0;
+    height: 3px;
+    background: var(--gradient);
+    z-index: 200;
+    transition: width 0.4s ease;
+  }
+
+  .slide-num {
+    position: absolute;
+    top: 40px;
+    right: 60px;
+    font-size: 14px;
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+    z-index: 2;
+  }
+
+  /* CTA slide */
+  .cta { text-align: center; align-items: center; }
+  .cta h1 { font-size: 96px; margin-bottom: 32px; }
+  .cta .subtitle { font-size: 24px; max-width: 700px; margin: 0 auto 60px; }
+  .cta-buttons { display: flex; gap: 20px; justify-content: center; }
+  .btn-primary {
+    padding: 18px 36px;
+    background: var(--gradient);
+    border: none;
+    border-radius: 14px;
+    color: white;
+    font-size: 18px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 20px 40px -10px rgba(99,102,241,0.5);
+  }
+  .btn-ghost {
+    padding: 18px 36px;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    color: var(--text);
+    font-size: 18px;
+    font-weight: 500;
+  }
+
+  /* Highlight box */
+  .highlight-box {
+    background: linear-gradient(135deg, rgba(99,102,241,0.15), rgba(34,211,238,0.05));
+    border: 1px solid rgba(99,102,241,0.3);
+    border-radius: 20px;
+    padding: 32px;
+    margin-top: 30px;
+  }
+  .highlight-box h4 {
+    color: var(--primary-glow);
+    margin-bottom: 12px;
+    font-size: 18px;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+  }
+
+  /* Mock UI */
+  .mock-ui {
+    background: linear-gradient(135deg, #1a1f3a 0%, #0f1329 100%);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 20px;
+    box-shadow: 0 30px 60px -20px rgba(0,0,0,0.6);
+  }
+  .mock-header {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 16px;
+  }
+  .mock-dot { width: 10px; height: 10px; border-radius: 50%; background: #444; }
+  .mock-dot:nth-child(1) { background: #ff5f57; }
+  .mock-dot:nth-child(2) { background: #ffbd2e; }
+  .mock-dot:nth-child(3) { background: #28c840; }
+  .mock-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+  }
+  .mock-phone {
+    aspect-ratio: 9/16;
+    background: linear-gradient(180deg, #2a3055 0%, #1a1f3a 100%);
+    border-radius: 8px;
+    border: 1px solid rgba(255,255,255,0.05);
+    position: relative;
+    overflow: hidden;
+  }
+  .mock-phone::after {
+    content: '';
+    position: absolute;
+    top: 30%; left: 20%; right: 20%;
+    height: 8px;
+    background: rgba(99,102,241,0.5);
+    border-radius: 4px;
+  }
+  .mock-phone::before {
+    content: '●';
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    color: #10b981;
+    font-size: 8px;
+  }
+
+  /* =====================================================
+     Print styles — export as landscape 16:9 PDF
+     Every slide becomes one page, backgrounds preserved.
+     ===================================================== */
+  @page {
+    size: 1920px 1080px;
+    margin: 0;
+  }
+
+  @media print {
+    html, body {
+      overflow: visible !important;
+      height: auto !important;
+      width: 1920px !important;
+      background: var(--bg) !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+
+    .deck {
+      width: 1920px !important;
+      height: auto !important;
+      overflow: visible !important;
+    }
+
+    /* Show every slide, stacked, one per printed page */
+    .slide {
+      display: flex !important;
+      position: relative !important;
+      inset: auto !important;
+      width: 1920px !important;
+      height: 1080px !important;
+      page-break-after: always;
+      page-break-inside: avoid;
+      break-after: page;
+      break-inside: avoid;
+      animation: none !important;
+      overflow: hidden !important;
+    }
+    .slide:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+
+    /* Hide interactive nav & progress bar in print */
+    .nav, .progress-bar { display: none !important; }
+
+    /* Keep blurred background decorations */
+    .bg-blur {
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+
+    /* Preserve gradient text */
+    .gradient-text, .stat .num {
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="progress-bar" id="progressBar"></div>
+<div class="deck" id="deck">
+
+  <!-- Slide 1: Cover -->
+  <section class="slide cover active">
+    <div class="bg-blur a"></div>
+    <div class="bg-blur b"></div>
+    <div class="content">
+      <div class="logo-mark">
+        <div class="logo-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="5" y="2" width="14" height="20" rx="2"/>
+            <line x1="12" y1="18" x2="12" y2="18"/>
+          </svg>
+        </div>
+        <div class="logo-text">Metabook</div>
+      </div>
+      <div class="eyebrow">Multi-Device Automation Platform</div>
+      <h1>让一台电脑<br/><span class="gradient-text">同时驾驭</span>数十部手机</h1>
+      <p class="subtitle">面向直播运营的桌面级群控与自动化脚本平台<br/>投屏 · 群控 · 脚本自动化，一站式解决方案</p>
+      <div class="meta">
+        <span><span class="dot">●</span> 产品介绍 v5</span>
+        <span><span class="dot">●</span> 2026</span>
+        <span><span class="dot">●</span> Confidential</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Slide 2: The Problem -->
+  <section class="slide">
+    <div class="bg-blur a"></div>
+    <div class="slide-num">02</div>
+    <div class="content">
+      <div class="eyebrow">Why Metabook</div>
+      <h2>直播运营的<span class="gradient-text">重复劳动困局</span></h2>
+      <p class="subtitle" style="margin-bottom: 20px;">一位运营，一部手机，一双手 —— 效率天花板显而易见</p>
+      <div class="grid grid-3" style="margin-top: 40px;">
+        <div class="card">
+          <div class="icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          </div>
+          <h4>人力投入巨大</h4>
+          <p>数十部设备意味着数十名手工操作员，人力成本随规模线性上升</p>
+        </div>
+        <div class="card">
+          <div class="icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+          </div>
+          <h4>操作节奏难控</h4>
+          <p>人工评论的间隔、频次、内容难以标准化，效果无法复制</p>
+        </div>
+        <div class="card">
+          <div class="icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>
+          </div>
+          <h4>缺乏统一视图</h4>
+          <p>同时监控数十个设备，无需在多个屏幕间来回切换</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Slide 3: Solution Overview -->
+  <section class="slide">
+    <div class="bg-blur b"></div>
+    <div class="slide-num">03</div>
+    <div class="content">
+      <div class="eyebrow">One Platform</div>
+      <h2>三大核心能力，<span class="gradient-text">一台电脑搞定</span></h2>
+      <div class="grid grid-3" style="margin-top: 50px;">
+        <div class="card">
+          <div class="icon" style="background: rgba(99,102,241,0.15); color: var(--primary-glow);">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="22" x2="16" y2="22"/><line x1="12" y1="18" x2="12" y2="22"/></svg>
+          </div>
+          <h4>投屏与群控</h4>
+          <p>基于 scrcpy 内核，所有 Android 设备实时投屏到 PC 端，一个界面看全场</p>
+        </div>
+        <div class="card">
+          <div class="icon" style="background: rgba(34,211,238,0.15); color: var(--accent);">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          </div>
+          <h4>脚本引擎</h4>
+          <p>嵌入式 Rhai 脚本运行时，直播间自动评论、点赞、关注一键批量执行</p>
+        </div>
+        <div class="card">
+          <div class="icon" style="background: rgba(16,185,129,0.15); color: var(--success);">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          </div>
+          <h4>数据留痕</h4>
+          <p>每次评论自动截图，可配置上传云端存储，全流程可追溯、可复盘</p>
+        </div>
+      </div>
+      <div class="highlight-box">
+        <h4>Product Positioning</h4>
+        <p style="color: var(--text); font-size: 20px;">Metabook 是一款<strong>桌面级 GUI 应用</strong> —— 轻量、稳定、跨平台。
+          把高性能投屏与自动化脚本的灵活性结合起来，一台 PC 即可完成过去数十人才能完成的运营动作。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Slide 4: Group Control -->
+  <section class="slide">
+    <div class="bg-blur a"></div>
+    <div class="slide-num">04</div>
+    <div class="content">
+      <div class="eyebrow">Feature · 01</div>
+      <div class="two-col">
+        <div>
+          <h2>群控模式<br/><span class="gradient-text">一屏统览全局</span></h2>
+          <p class="subtitle" style="font-size: 20px;">网格化布局，所有设备实时投屏，可同步操作、可单独干预</p>
+          <div class="feature-list">
+            <div class="feature-item">
+              <div class="feature-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>
+              <div><h4>多设备同步操作</h4><p>一次点击 / 输入，同步下发到选中的所有设备</p></div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>
+              <div><h4>设备分组管理</h4><p>按业务、账号、平台自由分组，切换直播场景更从容</p></div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>
+              <div><h4>独立控制窗口</h4><p>任意设备可弹出为独立窗口，精细操作不受网格约束</p></div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>
+              <div><h4>USB / WiFi 双连接</h4><p>ADB 有线连接稳定，WiFi 无线连接灵活，可混合使用</p></div>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="mock-ui">
+            <img src="metabook.png" alt="Metabook 多设备网格控制界面" style="width: 100%; height: auto; display: block; border-radius: 8px;" />
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Slide 5: Scripts -->
+  <section class="slide">
+    <div class="bg-blur b"></div>
+    <div class="slide-num">05</div>
+    <div class="content">
+      <div class="eyebrow">Feature · 02</div>
+      <h2>脚本自动化 · <span class="gradient-text">直播间三大利器</span></h2>
+      <p class="subtitle" style="font-size: 20px;">开箱即用的 Rhai 脚本，覆盖直播间最高频的三类互动动作</p>
+      <div class="grid grid-3" style="margin-top: 40px;">
+        <div class="script-card">
+          <span class="emoji">💬</span>
+          <h4>直播间自动评论</h4>
+          <p>预置话术库随机抽取，按配置间隔循环发送。评论内容、频次、话术池全部后台可配</p>
+        </div>
+        <div class="script-card">
+          <span class="emoji">👍</span>
+          <h4>自动点赞</h4>
+          <p>模拟真实用户点击节奏，可自定义单场次点赞总数与频率，规避风控</p>
+        </div>
+        <div class="script-card">
+          <span class="emoji">➕</span>
+          <h4>一键关注</h4>
+          <p>识别直播间关注按钮位置，批量设备同步执行关注动作，快速完成矩阵操作</p>
+        </div>
+      </div>
+      <div class="highlight-box">
+        <h4>Script Engine</h4>
+        <p style="color: var(--text); font-size: 18px;">
+          自研<strong>安全沙盒脚本引擎</strong>，脚本目录热加载 —— 新玩法上线无需重新打包应用。
+          客户可自行编写或委托定制脚本，不局限于直播场景，任意 App 的自动化操作均可覆盖。
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Slide 6: Configuration -->
+  <section class="slide">
+    <div class="bg-blur a"></div>
+    <div class="slide-num">06</div>
+    <div class="content">
+      <div class="eyebrow">Feature · 03</div>
+      <h2>后台配置 · <span class="gradient-text">运营完全可控</span></h2>
+      <p class="subtitle" style="font-size: 20px;">脚本行为不是黑盒。所有关键参数都在应用界面里，改完立即生效</p>
+      <div class="grid grid-2" style="margin-top: 40px;">
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></div>
+          <h4>评论间隔</h4>
+          <p>秒级精确控制两次评论之间的时间差，可设固定值或随机区间，避免过于规律</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg></div>
+          <h4>点赞次数</h4>
+          <p>单场次点赞上限自由设置，可按小时、场次配额分配，防止触发平台限制</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></div>
+          <h4>话术库管理</h4>
+          <p>评论内容配置在 JSON 文件中，一键切换不同直播场景的专属话术</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9h6v6H9z"/></svg></div>
+          <h4>UI 坐标校准</h4>
+          <p>点赞按钮、评论框、关注键的位置一次校准，全设备通用</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Slide 7: Performance / Stats -->
+  <section class="slide">
+    <div class="bg-blur b"></div>
+    <div class="slide-num">07</div>
+    <div class="content">
+      <div class="eyebrow">Performance</div>
+      <h2>实测性能 · <span class="gradient-text">效率碾压人工</span></h2>
+      <p class="subtitle" style="font-size: 20px;">单台设备的评论产能，可根据存储策略灵活切换</p>
+
+      <div class="stat-grid">
+        <div class="stat">
+          <div class="num warm">5-6</div>
+          <div class="label">条 / 分钟</div>
+          <div class="desc">评论 + 截图实时上传云端<br/>可实时查看评论效果</div>
+        </div>
+        <div class="stat">
+          <div class="num">10-15</div>
+          <div class="label">条 / 分钟</div>
+          <div class="desc">评论 + 截图本地保存<br/>吞吐最大化，适合冲量场景</div>
+        </div>
+        <div class="stat">
+          <div class="num">N×</div>
+          <div class="label">设备并发</div>
+          <div class="desc">上述吞吐 × 设备数<br/>10 台设备 = 每分钟 100-150 条</div>
+        </div>
+      </div>
+
+      <div class="highlight-box">
+        <h4>Scale Math</h4>
+        <p style="color: var(--text); font-size: 20px;">
+          <strong>10 台设备本地存储模式</strong>：每分钟最高 <span class="gradient-text" style="font-weight: 700;">150 左右条评论</span>，
+          相当于 <strong>30 位人工运营</strong>同时打字的产能 —— 一台 PC 一位运营即可完成。
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Slide 8: Workflow -->
+  <section class="slide">
+    <div class="bg-blur a"></div>
+    <div class="slide-num">08</div>
+    <div class="content">
+      <div class="eyebrow">How It Works</div>
+      <h2>工作流 · <span class="gradient-text">四步完成部署</span></h2>
+      <p class="subtitle" style="font-size: 20px;">从设备接入到脚本运行，无需任何编程基础</p>
+      <div class="workflow">
+        <div class="workflow-step">
+          <div class="step-num">1</div>
+          <h4>连接设备</h4>
+          <p>USB 或 WiFi 接入 Android 设备，一键识别</p>
+        </div>
+        <div class="workflow-arrow">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </div>
+        <div class="workflow-step">
+          <div class="step-num">2</div>
+          <h4>分组配置</h4>
+          <p>按业务组织设备，设置话术、间隔、次数</p>
+        </div>
+        <div class="workflow-arrow">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </div>
+        <div class="workflow-step">
+          <div class="step-num">3</div>
+          <h4>启动脚本</h4>
+          <p>选择评论 / 点赞 / 关注脚本，批量下发</p>
+        </div>
+        <div class="workflow-arrow">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+        </div>
+        <div class="workflow-step">
+          <div class="step-num">4</div>
+          <h4>执行留痕</h4>
+          <p>脚本日志实时输出，截图自动落盘</p>
+        </div>
+      </div>
+
+      <div class="grid grid-2" style="margin-top: 40px;">
+        <div class="card">
+          <h4 style="margin-bottom: 12px;">☁️ 云端存储模式</h4>
+          <p>每条评论截图自动上传云端存储，后台实时访问。</p>
+        </div>
+        <div class="card">
+          <h4 style="margin-bottom: 12px;">💾 本地存储模式</h4>
+          <p>截图直接落盘到指定目录，跳过网络 I/O，吞吐提升 2~3 倍。适合内部快速冲量、事后统一打包上传的场景。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Slide 9: Product Advantages -->
+  <section class="slide">
+    <div class="bg-blur a"></div>
+    <div class="slide-num">09</div>
+    <div class="content">
+      <div class="eyebrow">Why Metabook</div>
+      <h2>产品优势 · <span class="gradient-text">轻、快、稳、安全</span></h2>
+      <p class="subtitle" style="font-size: 20px;">为长期高强度使用而生 —— 每一处细节都经过打磨</p>
+
+      <div class="grid grid-2" style="margin-top: 40px;">
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
+          <h4>轻量高性能</h4>
+          <p>安装包体积极小，冷启动毫秒级，长时间运行内存占用稳定，普通办公 PC 即可流畅驱动数十台设备</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="22" x2="16" y2="22"/><line x1="12" y1="18" x2="12" y2="22"/></svg></div>
+          <h4>低延迟投屏</h4>
+          <p>自研投屏管线，60 FPS 高刷新率，画面延迟低至肉眼不可察，多设备并发同样流畅不卡顿</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+          <h4>安全可控</h4>
+          <p>脚本运行在受控沙盒中，无法访问用户敏感数据；应用本地部署，业务数据不出内网</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></div>
+          <h4>灵活可扩展</h4>
+          <p>脚本能力独立于应用主体，无需重新打包即可上线新玩法；参数、话术、坐标全部可配置</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/><path d="M6 8h.01M10 8h.01M14 8h.01"/></svg></div>
+          <h4>跨平台桌面</h4>
+          <p>同一套应用支持 Windows / macOS，界面提供中英双语，运营团队上手零门槛</p>
+        </div>
+        <div class="card">
+          <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></div>
+          <h4>企业级稳定</h4>
+          <p>严格的错误边界与超时回收机制，单台设备异常不影响全局，直播档期连续 8+ 小时无人值守运行</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Slide 10: Roadmap / Extensibility -->
+  <section class="slide">
+    <div class="bg-blur b"></div>
+    <div class="slide-num">10</div>
+    <div class="content">
+      <div class="eyebrow">Extensibility</div>
+      <h2>不止于当下 · <span class="gradient-text">可扩展的能力矩阵</span></h2>
+      <p class="subtitle" style="font-size: 20px;">脚本目录 = 能力目录。今天的三个脚本只是起点</p>
+
+      <div class="grid grid-2" style="margin-top: 40px;">
+        <div>
+          <h3 style="margin-bottom: 20px;">已交付</h3>
+          <div class="feature-list" style="margin-top: 0;">
+            <div class="feature-item">
+              <div class="feature-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>
+              <div><h4>直播间自动评论</h4></div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>
+              <div><h4>自动点赞</h4></div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>
+              <div><h4>一键关注</h4></div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>
+              <div><h4>直播间搜索定位</h4></div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>
+              <div><h4>截图云端上传</h4></div>
+            </div>
+          </div>
+        </div>
+        <div>
+          <h3 style="margin-bottom: 20px; color: var(--primary-glow);">路线图</h3>
+          <div class="feature-list" style="margin-top: 0;">
+            <div class="feature-item">
+              <div class="feature-check" style="background: rgba(99,102,241,0.15); color: var(--primary-glow);">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </div>
+              <div><h4>更多平台脚本</h4><p style="font-size: 15px;">微博 / 微信 / 抖音等多平台脚本目录</p></div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-check" style="background: rgba(99,102,241,0.15); color: var(--primary-glow);">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </div>
+              <div><h4>话术 AI 生成</h4><p style="font-size: 15px;">接入大模型，实时生成上下文相关的评论</p></div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-check" style="background: rgba(99,102,241,0.15); color: var(--primary-glow);">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </div>
+              <div><h4>通用脚本能力</h4><p style="font-size: 15px;">不局限于直播间 —— 电商、社交、办公、游戏挂机等任意 App 均可编写脚本</p></div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-check" style="background: rgba(99,102,241,0.15); color: var(--primary-glow);">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </div>
+              <div><h4>脚本定制服务</h4><p style="font-size: 15px;">按业务场景定制专属自动化脚本，快速落地</p></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Slide 11: CTA -->
+  <section class="slide cta">
+    <div class="bg-blur a"></div>
+    <div class="bg-blur b"></div>
+    <div class="slide-num">11</div>
+    <div class="content">
+      <div class="eyebrow">Let's Talk</div>
+      <h1><span class="gradient-text">让直播运营</span><br/>回归创意本身</h1>
+      <p class="subtitle">重复劳动交给 Metabook，你只需专注在<br/>话术设计、场次策划和数据分析上</p>
+      <div style="margin-top: 120px; color: var(--text-dim); font-size: 14px;">
+        Metabook · Multi-Device Automation Platform · v5
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<div class="nav">
+  <button onclick="prev()" aria-label="previous">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+  </button>
+  <span class="page-indicator"><span id="curr">1</span> / <span id="total">12</span></span>
+  <button onclick="next()" aria-label="next">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+  </button>
+</div>
+
+<script>
+  const slides = document.querySelectorAll('.slide');
+  const total = slides.length;
+  let idx = 0;
+  document.getElementById('total').textContent = total;
+
+  function go(i) {
+    idx = (i + total) % total;
+    slides.forEach((s, n) => s.classList.toggle('active', n === idx));
+    document.getElementById('curr').textContent = idx + 1;
+    document.getElementById('progressBar').style.width = ((idx + 1) / total * 100) + '%';
+  }
+  function next() { go(idx + 1); }
+  function prev() { go(idx - 1); }
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); next(); }
+    if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); prev(); }
+    if (e.key === 'Home') { go(0); }
+    if (e.key === 'End')  { go(total - 1); }
+  });
+
+  // Init progress bar
+  go(0);
+</script>
+</body>
+</html>

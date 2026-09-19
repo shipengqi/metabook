@@ -320,6 +320,7 @@ export const en = {
             reconnect: 'Reconnect',
             reconnectHint: 'The port may have changed. Update the address and connect.',
             disconnect: 'Disconnect & Remove',
+            mirrorFailedTitle: 'Mirror unavailable',
         },
         deviceGrid: {
             noDevices: 'No devices. Connect an Android device or refresh.',

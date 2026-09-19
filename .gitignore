@@ -49,3 +49,6 @@ automation/wb/
 automation/wechat/
 automation/screenshots/
 automation/**/__pycache__/
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/

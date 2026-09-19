@@ -131,6 +131,9 @@ export default function DeviceCard({
     <>
     <div
       ref={cardRef}
+      data-testid={`device-card-${serial}`}
+      data-testclass="device-card"
+      data-device-status={status}
       className={`relative flex flex-col rounded-lg border transition-all cursor-pointer select-none group
         ${isSelected
           ? 'border-primary bg-primary/5'

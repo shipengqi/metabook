@@ -12,7 +12,10 @@
     "test": "vitest run",
     "lint": "tsc --noEmit",
     "prepare-binaries": "node scripts/prepare-binaries.mjs",
-    "build:linux": "NO_STRIP=1 APPIMAGE_EXTRACT_AND_RUN=1 LINUXDEPLOY_EXCLUDE_LIBS=libwayland-client.so.0:libwayland-cursor.so.0:libwayland-egl.so.1:libwayland-server.so.0 npm run tauri build"
+    "build:linux": "NO_STRIP=1 APPIMAGE_EXTRACT_AND_RUN=1 LINUXDEPLOY_EXCLUDE_LIBS=libwayland-client.so.0:libwayland-cursor.so.0:libwayland-egl.so.1:libwayland-server.so.0 npm run tauri build",
+    "e2e:build": "npm run tauri build -- --debug --no-bundle --config src-tauri/tauri.e2e.conf.json",
+    "e2e:fake-bins": "npm --prefix e2e run fake-bins",
+    "e2e": "npm run e2e:fake-bins && npm run e2e:build && npm --prefix e2e run test"
   },
   "config": {
     "scrcpy_version": "4.1"
@@ -23,7 +26,7 @@
     "@tauri-apps/plugin-dialog": "2.7.3",
     "lucide-react": "1.41.0",
     "react": "19.3.0",
-    "react-dom": "19.2.8"
+    "react-dom": "19.3.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.11.4",

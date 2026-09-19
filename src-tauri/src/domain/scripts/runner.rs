@@ -132,10 +132,23 @@ fn compile_or_get_cached(
 /// Returns a `run_id` shared by every device task for this invocation.
 /// Callers pass that id back to `stop_script` to cancel all tasks.
 ///
-/// The function itself is `async` only because it awaits
-/// `ensure_control_alive_with_app` before fanning out — the actual
-/// script evaluation happens on a `spawn_blocking` thread and this
-/// function returns as soon as all tasks are dispatched.
+/// # Return-first, fan-out-later
+///
+/// The device fan-out (per-device `ensure_control_alive_with_app` +
+/// `spawn_device_task`) runs on a `tokio::spawn`ed task, NOT inline.
+/// This eliminates a listener/emit race in the frontend where the
+/// Rust side, blocked awaiting a fast-failing
+/// `ensure_control_alive_with_app`, would `app.emit("script-log", ...)`
+/// while the caller's `invoke("run_script")` promise was still
+/// in-flight. `useScriptEngine`'s listener gates on
+/// `if (prev.id !== id) return prev`, so any event that arrives
+/// before `setCurrentRun({id: runId})` runs is silently dropped.
+/// Emitting AFTER the runId round-trips to the frontend guarantees
+/// `currentRun.id` is set before any `script-log` event arrives.
+///
+/// Syntax / parse errors still surface synchronously (before the
+/// spawn) because they can be reported via the returned `Result`
+/// without needing the event channel.
 pub async fn launch(
     app: &AppHandle,
     script_path: String,
@@ -147,7 +160,8 @@ pub async fn launch(
 
     // Compile once (or hit the cache) — all devices for this launch
     // share the same `Arc<AST>`. Syntax / parse errors surface here,
-    // before any device task is spawned.
+    // before any device task is spawned, so they still route through
+    // `run_script`'s `Result` return rather than a `script-log` event.
     let script_path_buf = PathBuf::from(&script_path);
     let ast = compile_or_get_cached(&engine, &script_path_buf)?;
 
@@ -157,6 +171,44 @@ pub async fn launch(
     let script_runs = app.state::<ScriptRuns>();
     script_runs.runs.lock().insert(run_id.clone(), cancel.clone());
 
+    // Move the device fan-out onto a spawned task so `launch` can
+    // return `run_id` to the caller (and thus to the frontend, which
+    // then sets `currentRun.id`) BEFORE any `script-log` event fires.
+    // See the docblock above for the race we're avoiding.
+    //
+    // Sleep 100 ms at the top of the spawned task to give the
+    // frontend a chance to receive `run_id` AND route it into
+    // `useScriptEngine.setCurrentRun({id: runId, ...})` on the React
+    // render cycle. Without this, a fast-failing
+    // `ensure_control_alive_with_app` (e.g. scrcpy-server jar absent
+    // in e2e) can `emit("script-log", ...)` while `currentRun` is
+    // still `null` in the listener, causing the gating check
+    // `if (!prev || prev.id !== id) return prev` to drop the event.
+    // 100 ms is imperceptible to the user; the real script run
+    // itself takes seconds.
+    let app_clone = app.clone();
+    let run_id_clone = run_id.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        fan_out_devices(app_clone, devices, ast, scripts_dir, run_id_clone, cancel, engine).await;
+    });
+
+    Ok(run_id)
+}
+
+/// Iterate devices: preflight control socket, emit failure log lines,
+/// and spawn per-device blocking eval tasks. Extracted from `launch`
+/// so the outer function can return `run_id` before this runs (see
+/// `launch`'s docblock).
+async fn fan_out_devices(
+    app: AppHandle,
+    devices: Vec<String>,
+    ast: Arc<rhai::AST>,
+    scripts_dir: String,
+    run_id: String,
+    cancel: CancellationToken,
+    engine: Arc<rhai::Engine>,
+) {
     for device in devices.iter() {
         let device = device.clone();
         let ast = ast.clone();
@@ -192,8 +244,6 @@ pub async fn launch(
             engine,
         });
     }
-
-    Ok(run_id)
 }
 
 /// Per-device spawn context. Owned by `spawn_device_task`; every field

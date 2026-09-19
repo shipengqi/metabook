@@ -1,0 +1,23 @@
+# Workspace for the two argv-driven fake binaries used by the e2e
+# harness. See docs/adr/ADR-010-e2e-with-tauri-driver.md for the
+# rationale (PATH shim beats per-command short-circuit).
+#
+# These crates are NEVER built by the main `src-tauri` workspace —
+# they're independent so their dependencies (currently: none) don't
+# leak into the release binary and their compile time doesn't tax
+# regular `cargo build` runs.
+[workspace]
+resolver = "2"
+members = ["fake-adb", "fake-scrcpy"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[profile.release]
+# Fake binaries are only used in CI; size is nice-to-have but not
+# critical. Keep opt-level=1 for fast CI compile.
+opt-level = 1
+lto = false
+codegen-units = 16

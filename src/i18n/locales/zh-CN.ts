@@ -322,6 +322,7 @@ export const zhCN: Translations = {
             reconnect: '重新连接',
             reconnectHint: '端口可能已变更，修改地址后重新连接。',
             disconnect: '断开并删除',
+            mirrorFailedTitle: '镜像不可用',
         },
         deviceGrid: {
             noDevices: '暂无设备，请连接 Android 设备或刷新',

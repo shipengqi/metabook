@@ -46,6 +46,12 @@ jobs:
         run: cargo clippy
         working-directory: src-tauri
 
+      # Rust integration tests (command_surface, error_wire,
+      # adb_bridge_wired_into_domain). Zero-cost given the cache above.
+      - name: Test Backend (Rust)
+        run: cargo test
+        working-directory: src-tauri
+
   build-check:
     runs-on: ubuntu-22.04
     env:
@@ -80,3 +86,173 @@ jobs:
         env:
           VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
           VITE_VALIDATE_URL: ${{ secrets.VITE_VALIDATE_URL }}
+
+  # End-to-end tests via WebdriverIO + tauri-driver.
+  #
+  # macOS is intentionally excluded — Apple ships no WKWebViewDriver,
+  # so tauri-driver has no way to attach on darwin (see tauri#7068 and
+  # docs/adr/ADR-010-e2e-with-tauri-driver.md). Linux runs (headless
+  # via xvfb + webkit2gtk-driver) are possible but deferred to a
+  # follow-up PR; Windows is where the app ships to real users.
+  e2e-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PKG_CONFIG_ALLOW_CROSS: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            e2e/fake-bins -> target
+
+      # `tauri-driver` binary is the W3C-WebDriver proxy tauri-driver
+      # forwards to msedgedriver (WebView2) on Windows. Cache-hit
+      # short-circuits the `cargo install`.
+      - name: Cache tauri-driver
+        id: cache-tauri-driver
+        uses: actions/cache@v4
+        with:
+          path: ~\.cargo\bin\tauri-driver.exe
+          key: tauri-driver-${{ runner.os }}-v1
+
+      - name: Install tauri-driver
+        if: steps.cache-tauri-driver.outputs.cache-hit != 'true'
+        run: cargo install tauri-driver --locked
+
+      # msedgedriver must match the WebView2 Runtime shipped with
+      # windows-latest (first three version segments must agree — see
+      # https://learn.microsoft.com/en-us/microsoft-edge/webdriver/).
+      # Read the version out of the WebView2 registry, download the
+      # matching driver zip from the official Edge WebDriver CDN, and
+      # place `msedgedriver.exe` on PATH.
+      #
+      # Why not `cargo install msedgedriver-tool`? That crate name
+      # isn't published on crates.io (a common CI recipe elsewhere
+      # relies on a GitHub-only fork). Downloading the official
+      # driver directly avoids a third-party dependency and stays
+      # aligned with Microsoft's supported distribution channel.
+      - name: Install msedgedriver matching WebView2
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          # Fall back to the Edge-Stable channel key if WebView2 isn't
+          # under the runtime GUID above (windows-latest images
+          # occasionally shuffle which key is present).
+          if (-not (Test-Path $key)) {
+              $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}'
+          }
+          $version = (Get-ItemProperty -Path $key -Name pv).pv
+          Write-Host "WebView2 / Edge version: $version"
+          # Microsoft decommissioned the old `msedgedriver.azureedge.net`
+          # CDN in 2024/2025; the current host is
+          # `msedgedriver.microsoft.com` (catalog: https://msedgedriver.microsoft.com/catalog/).
+          # See KB0041 at https://help.promenta.com/overview-kb/kbase/kb0041-edge-webdriver-download-url/.
+          $url = "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip"
+          $zip = "$env:RUNNER_TEMP\msedgedriver.zip"
+          $out = "$env:RUNNER_TEMP\msedgedriver"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $out -Force
+          Write-Host "$out" | Out-File -FilePath $env:GITHUB_PATH -Append
+          & "$out\msedgedriver.exe" --version
+
+      - name: Install npm dependencies (root)
+        run: npm ci
+
+      # `--ignore-scripts` skips edgedriver / geckodriver postinstalls
+      # (they'd download Chrome/Firefox/Edge drivers we don't use — we
+      # drive Tauri via the msedgedriver we installed above under
+      # tauri-driver's control).
+      - name: Install npm dependencies (e2e)
+        run: npm ci --ignore-scripts
+        working-directory: e2e
+
+      - name: Build fake-adb / fake-scrcpy
+        run: cargo build --release
+        working-directory: e2e/fake-bins
+
+      # `tauri.windows.conf.json` declares `binaries/scrcpy-bin/**/*` as a
+      # bundle resource; the Windows build script rejects an empty glob
+      # (see scripts/prepare-binaries.mjs). Download + unpack scrcpy so
+      # the glob resolves — the e2e run itself uses fake-scrcpy from
+      # e2e/fake-bins, so the real binary is only there to satisfy the
+      # bundler's resource validation.
+      - name: Prepare scrcpy binaries
+        run: npm run prepare-binaries
+
+      # Build with `tauri.e2e.conf.json` overlay: overrides `app.windows`
+      # to drop the splashscreen and reveal `main` at startup. See
+      # src-tauri/tauri.e2e.conf.json for the rationale.
+      #
+      # `--debug` (not `--release`): the metabook release profile is
+      # aggressive (`panic = "abort"`, `strip = "symbols"`, `lto`),
+      # and empirically WebView2 under msedgedriver stayed on
+      # `about:blank` with the release binary. Tauri's own api-e2e
+      # workflow also uses `--debug` for the same reason (see
+      # https://github.com/tauri-apps/tauri/blob/dev/packages/api-e2e/wdio.conf.ts).
+      # The e2e binary is not shipped to users, so we accept the
+      # larger debug binary in exchange for a driveable webview.
+      - name: Build Metabook (debug, no bundle) with e2e overlay
+        run: npm run tauri build -- --debug --no-bundle --config src-tauri/tauri.e2e.conf.json
+        env:
+          VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
+          VITE_VALIDATE_URL: ${{ secrets.VITE_VALIDATE_URL }}
+
+      # windows-latest processes run at HIGH integrity by default.
+      # msedgedriver hands WebView2 its `--remote-debugging-port` via
+      # `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, but WebView2 IGNORES
+      # that variable in an elevated (HIGH integrity) process — so
+      # DevTools never comes up and msedgedriver times out with
+      # "DevToolsActivePort file doesn't exist" (the same failure the
+      # tauri-apps/webdriver-example CI has had on windows-latest for
+      # months).
+      #
+      # Fix: install gsudo, widen the workspace ACL so a de-elevated
+      # process can still read/write it, and run the suite at Medium
+      # integrity. Install + sudo call MUST live in the same step —
+      # winget puts gsudo's `sudo` shim under
+      # %LOCALAPPDATA%\Microsoft\WinGet\Links, which is not on GHA's
+      # step-inherited PATH. This mirrors the working incantation in
+      # https://github.com/tauri-apps/tauri/blob/dev/.github/workflows/test-api-e2e.yml
+      # See also:
+      #   https://github.com/tauri-apps/wry/issues/1782
+      #   https://github.com/MicrosoftEdge/WebView2Feedback/issues/5645
+      - name: Run e2e specs (Medium integrity via gsudo)
+        shell: pwsh
+        working-directory: e2e
+        run: |
+          winget install gerardog.gsudo --accept-source-agreements --accept-package-agreements
+          icacls "$env:GITHUB_WORKSPACE" /grant "Everyone:(OI)(CI)F"
+          sudo --integrity Medium npm run test
+
+      - name: Upload screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-screenshots
+          path: e2e/screenshots/
+          if-no-files-found: ignore
+
+      # tauri-driver stdout/stderr per session — the source of truth
+      # for diagnosing "session not created / DevToolsActivePort" and
+      # msedgedriver connection failures. Uploaded always (not just on
+      # failure) so we can compare pass runs to fail runs.
+      - name: Upload tauri-driver logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-tauri-driver-logs
+          path: e2e/logs/
+          if-no-files-found: ignore

@@ -531,8 +531,13 @@ mod tests {
         assert_eq!(r.len(), 0, "empty slot must be pruned");
     }
 
-    #[test]
-    fn two_child_slots_stay_independent() {
+    // `#[tokio::test]` (not `#[test]`) because `tokio::process::Child`'s
+    // Drop path uses `pidfd_reaper` on Linux and MUST run inside a Tokio
+    // runtime — otherwise the drop of any `Child` we spawn here panics
+    // with "there is no reactor running, must be called from the context
+    // of a Tokio 1.x runtime" (seen in CI lint-and-test on Linux runners).
+    #[tokio::test]
+    async fn two_child_slots_stay_independent() {
         let r = DeviceRegistry::new();
         let mirror = spawn_dummy_child();
         let headless = spawn_dummy_child();
@@ -663,8 +668,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn drain_all_children_sync_returns_every_child_and_prunes() {
+    // `#[tokio::test]` for the same reason as `two_child_slots_stay_independent`
+    // above: dropping any `tokio::process::Child` on Linux runs the
+    // `pidfd_reaper` path that requires a Tokio runtime.
+    #[tokio::test]
+    async fn drain_all_children_sync_returns_every_child_and_prunes() {
         let r = DeviceRegistry::new();
         r.insert_mirror_child("dev-A", spawn_dummy_child());
         r.insert_headless_child("dev-A", spawn_dummy_child());

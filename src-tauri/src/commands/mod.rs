@@ -53,7 +53,35 @@ pub fn greet(name: &str) -> String {
 /// Legacy binary-lookup shim. Delegates to the process-wide
 /// {@link BinaryResolver}. Kept `pub(crate)` so existing call sites
 /// under `commands/*` compile unchanged.
+///
+/// # E2E shim
+///
+/// If **both** `METABOOK_E2E=1` and `METABOOK_E2E_BIN_DIR=<dir>` are
+/// set at process start, this function first looks for `<dir>/<name>[.exe]`
+/// and — if that file exists — returns its path, short-circuiting the
+/// resolver's usual 5-tier fallback. This is the sole seam through
+/// which the e2e harness redirects `adb` and `scrcpy` invocations to
+/// argv-driven fake binaries (see `e2e/fake-bins/`). Every other
+/// production call path is untouched.
+///
+/// The guard is deliberately two independent env vars — a release
+/// binary launched by a user cannot accidentally take this branch
+/// without both being set together. See `docs/adr/ADR-010`.
 pub(crate) fn get_binary_path(binary_name: &str, custom_folder: Option<String>) -> String {
+    if std::env::var_os("METABOOK_E2E").is_some() {
+        if let Some(dir) = std::env::var_os("METABOOK_E2E_BIN_DIR") {
+            let exe_ext = std::env::consts::EXE_EXTENSION;
+            let file_name = if exe_ext.is_empty() {
+                binary_name.to_string()
+            } else {
+                format!("{binary_name}.{exe_ext}")
+            };
+            let candidate = PathBuf::from(dir).join(file_name);
+            if candidate.exists() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
     resolver().resolve(binary_name, custom_folder.as_deref())
 }
 

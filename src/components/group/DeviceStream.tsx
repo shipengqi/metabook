@@ -6,6 +6,8 @@ import React from 'react';
 import { Channel } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useTauriClient } from '../../services/TauriClientContext';
+import { isAppError, appErrorMessage } from '../../services/appError';
+import { useI18n } from '../../i18n';
 
 /**
  * Shape of `DeviceStreamConfig` on the Rust side (see commands.rs).
@@ -56,8 +58,16 @@ export default function DeviceStream({
   const pendingFrameRef = React.useRef<VideoFrame | null>(null);
   const rafRef = React.useRef<number>(0);
   const tauri = useTauriClient();
+  const { t } = useI18n();
   const [size, setSize] = React.useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [preempted, setPreempted] = React.useState(false);
+  // Surface start_mirror_stream failures in the DOM. Prior to this the
+  // catch below was a bare `console.error`, so a failed mirror left the
+  // card stuck on the "正在连接..." placeholder forever with no signal
+  // to the user (or to e2e specs) that anything was wrong. `kind`
+  // carries the Rust AppErrorKind for callers/tests that want to
+  // branch on the failure category without parsing the message.
+  const [error, setError] = React.useState<{ kind: string; message: string } | null>(null);
   // Bumped whenever we want to force a fresh start attempt (e.g. after a
   // stream-released event indicates the higher-priority consumer is gone).
   const [restartTick, setRestartTick] = React.useState(0);
@@ -79,6 +89,9 @@ export default function DeviceStream({
     let preemptedLocal = false;
 
     setPreempted(false);
+    // Clear any lingering error from a previous session so a
+    // config/device/restart-tick change gets a fresh chance to succeed.
+    setError(null);
 
     const teardown = () => {
       // Rust side detects Channel drop and exits the read loop on its own,
@@ -166,7 +179,14 @@ export default function DeviceStream({
         onListenerReady?.();
       })
       .catch(e => {
-        if (!cancelled) console.error('[DeviceStream] start_mirror_stream failed:', e);
+        if (cancelled) return;
+        console.error('[DeviceStream] start_mirror_stream failed:', e);
+        // Surface the failure in the DOM. Before this catch was
+        // silent, so callers only found out via the browser console
+        // — the card stayed on "正在连接..." indefinitely. The
+        // e2e spec (`mirror.spec.ts`) asserts on `data-error-kind`.
+        const kind = isAppError(e) ? e.kind : 'other';
+        setError({ kind, message: appErrorMessage(e) });
       });
 
     return () => {
@@ -285,7 +305,27 @@ export default function DeviceStream({
         onMouseLeave={interactive ? handleMouseLeave : undefined}
         onKeyDown={interactive ? handleKeyDown : undefined}
       />
-      {preempted && (
+      {error && (
+        <div
+          data-testid="mirror-error"
+          data-error-kind={error.kind}
+          className="absolute inset-0 flex flex-col items-center justify-center bg-red-950/70 backdrop-blur-sm text-center px-3 pointer-events-none"
+        >
+          <div
+            className="text-red-100 text-xs font-bold tracking-wider"
+            style={{ textShadow: '0 1px 3px rgba(0,0,0,0.9), 0 0 8px rgba(0,0,0,0.7)' }}
+          >
+            {t('multi.deviceCard.mirrorFailedTitle')}
+          </div>
+          <div
+            className="text-red-100/90 text-[10px] mt-1 line-clamp-3 break-words"
+            style={{ textShadow: '0 1px 2px rgba(0,0,0,0.9)' }}
+          >
+            {error.message}
+          </div>
+        </div>
+      )}
+      {!error && preempted && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/40 backdrop-blur-sm text-center px-3 pointer-events-none">
           <div className="text-white text-xs font-bold tracking-wider" style={{ textShadow: '0 1px 3px rgba(0,0,0,0.9), 0 0 8px rgba(0,0,0,0.7)' }}>
             控制窗口使用中
@@ -295,7 +335,7 @@ export default function DeviceStream({
           </div>
         </div>
       )}
-      {!preempted && size.w === 0 && (
+      {!error && !preempted && size.w === 0 && (
         <div className="absolute inset-0 flex items-center justify-center text-zinc-500 text-xs">
           正在连接...
         </div>

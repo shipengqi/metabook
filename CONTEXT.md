@@ -197,15 +197,12 @@ A `#[tauri::command]` function registered in
 name-set consistency.
 
 ### Envelope
-A command's return-value JSON shape. Three legacy styles coexist:
-
-- `serde_json::Value` `{ success, message }` — most legacy ADB
-  commands.
-- `Result<T, String>` — modern commands.
-- `Result<Value, String>` — hybrid.
-
-**Frozen** until PR-7's `AppError` migration finishes. Adding a new
-envelope style is not allowed.
+A command's return-value JSON shape. Since PR-18 there is exactly one:
+`AppResult<T>` — Ok is `T` (a `commands/wire.rs` struct or a Style-N
+primitive: `String`, `()`, `(u32,u32)`, `Vec<u8>`, `Vec<BatchResult>`),
+Err is `{ kind, message }` via `AppError`. See CLAUDE.md Invariant #3
+and ADR-005. Adding a new envelope style is not allowed;
+`tests/command_surface.rs` enforces this.
 
 ### TauriClient (`src/services/tauriClient.ts`)
 The single seam through which every TypeScript component reaches
