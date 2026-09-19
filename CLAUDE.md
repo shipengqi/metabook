@@ -139,11 +139,21 @@ Docs: `docs/ipc-surface.md` (authoritative Tauri command list), `docs/adr/`.
   `docs/ipc-surface.md`.
 - **E2E**: `npm run e2e` — WebdriverIO + `tauri-driver` against the release
   binary; `adb`/`scrcpy` swapped for fakes in `e2e/fake-bins/`. See
-  [ADR-010](docs/adr/ADR-010-e2e-with-tauri-driver.md). Key rules:
+  [ADR-010 §Conventions established](docs/adr/ADR-010-e2e-with-tauri-driver.md#conventions-established).
+  Key rules:
   - `METABOOK_E2E=1` + `METABOOK_E2E_BIN_DIR=<abs>` reroutes `get_binary_path`.
-  - `data-testid`s live in `e2e/helpers/testids.ts` — single source of truth.
   - **macOS unsupported** (no `WKWebViewDriver`); CI `e2e-windows` is the truth.
-  - New feature PRs SHOULD include an e2e spec, or explain why.
+  - `data-testid` values live in **`e2e/helpers/testids.ts`** — single source
+    of truth. Apply them only to nodes a spec locates; production CSS MUST NOT
+    select on `data-testid`.
+  - Per-instance identifiers use `data-testid="<name>-<param>"` (e.g.
+    `device-card-emulator-5554`). "All instances of a widget" use the
+    side-channel `data-testclass="<name>"` — see `DeviceCard.tsx`.
+  - Selectors go through **Page Objects** in `e2e/pageobjects/` (e.g.
+    `DeviceGridPage.ts`, `HeaderPage.ts`) — specs MUST NOT call
+    `$('[data-testid=...]')` directly.
+  - New feature PRs SHOULD include at least one e2e spec touching the new
+    flow, or explain in the PR description why it's covered elsewhere.
 
 ---
 
