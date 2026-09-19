@@ -8,12 +8,16 @@ name: E2E Flake Check
 #  - Keeps PR CI single-shot (one job, one artifact) — the flake sampler is a
 #    short-lived investigative tool, not part of the merge gate.
 #  - GitHub Actions expressions have no `range()`; a fixed literal matrix
-#    plus per-job `if:` gating is the only supported shape for a
-#    variable-N fan-out (see docs/e2e-handover.md §1.4 P1.1).
+#    plus per-step gating is the only supported shape for a variable-N
+#    fan-out (see docs/e2e-handover.md §1.4 P1.1).
 #
 # Usage: GitHub UI → Actions → "E2E Flake Check" → Run workflow → pick
-# `iterations` (1/3/5/10). All ten matrix legs are declared; jobs with
-# `iteration > iterations` short-circuit via the `if:` guard.
+# `iterations` (1/3/5/10). All ten matrix legs are always spawned; the
+# first step in each leg computes `steps.gate.outputs.enabled` and every
+# subsequent step guards on it, so legs with `iteration > iterations`
+# finish in seconds without running the suite. Job-level `if:` cannot
+# reference `matrix.*` — GHA evaluates job.if BEFORE matrix expansion,
+# so gating MUST live inside the steps list.
 #
 # Every step below is copy-pasted from pull_request.yml::e2e-windows. If you
 # fix a step there (msedgedriver URL, gsudo incantation, cache key), copy
@@ -37,10 +41,6 @@ on:
 
 jobs:
   e2e-windows-flake:
-    # `iteration <= iterations` filter — matrix is fixed at 10, `if:` gates
-    # extras off. `fromJson` because `github.event.inputs.iterations` is a
-    # string and JS-style string comparison would order "10" < "9".
-    if: matrix.iteration <= fromJson(github.event.inputs.iterations || '10')
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
@@ -50,18 +50,44 @@ jobs:
     env:
       PKG_CONFIG_ALLOW_CROSS: 1
     steps:
+      # `matrix` is NOT available in job-level `if:` (GHA evaluates
+      # job.if BEFORE matrix expansion — see actions/runner#1985). So
+      # every leg [1..10] is always created; this gate step decides
+      # whether the rest of the job runs. Legs above `iterations`
+      # short-circuit after this step and finish in seconds.
+      #
+      # `fromJson(...)` coerces the string input to an integer so the
+      # comparison is numeric — plain string comparison would order
+      # "10" < "9" and drop leg 10.
+      - name: Gate on iterations input
+        id: gate
+        shell: bash
+        run: |
+          limit=$(echo '${{ github.event.inputs.iterations || '10' }}' | tr -d '"')
+          if [ "${{ matrix.iteration }}" -le "$limit" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Iteration ${{ matrix.iteration }} of $limit — running."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Iteration ${{ matrix.iteration }} > $limit — skipping."
+          fi
+
       - uses: actions/checkout@v7
+        if: steps.gate.outputs.enabled == 'true'
 
       - name: Setup Node
+        if: steps.gate.outputs.enabled == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: 'npm'
 
       - name: Install Rust
+        if: steps.gate.outputs.enabled == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Rust Cache
+        if: steps.gate.outputs.enabled == 'true'
         uses: swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -72,6 +98,7 @@ jobs:
       # forwards to msedgedriver (WebView2) on Windows. Cache-hit
       # short-circuits the `cargo install`.
       - name: Cache tauri-driver
+        if: steps.gate.outputs.enabled == 'true'
         id: cache-tauri-driver
         uses: actions/cache@v4
         with:
@@ -79,7 +106,7 @@ jobs:
           key: tauri-driver-${{ runner.os }}-v1
 
       - name: Install tauri-driver
-        if: steps.cache-tauri-driver.outputs.cache-hit != 'true'
+        if: steps.gate.outputs.enabled == 'true' && steps.cache-tauri-driver.outputs.cache-hit != 'true'
         run: cargo install tauri-driver --locked
 
       # msedgedriver must match the WebView2 Runtime shipped with
@@ -87,6 +114,7 @@ jobs:
       # https://learn.microsoft.com/en-us/microsoft-edge/webdriver/).
       # See pull_request.yml for the full rationale.
       - name: Install msedgedriver matching WebView2
+        if: steps.gate.outputs.enabled == 'true'
         shell: pwsh
         run: |
           $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
@@ -104,24 +132,29 @@ jobs:
           & "$out\msedgedriver.exe" --version
 
       - name: Install npm dependencies (root)
+        if: steps.gate.outputs.enabled == 'true'
         run: npm ci
 
       # `--ignore-scripts` skips edgedriver / geckodriver postinstalls
       # (they'd download Chrome/Firefox/Edge drivers we don't use).
       - name: Install npm dependencies (e2e)
+        if: steps.gate.outputs.enabled == 'true'
         run: npm ci --ignore-scripts
         working-directory: e2e
 
       - name: Build fake-adb / fake-scrcpy
+        if: steps.gate.outputs.enabled == 'true'
         run: cargo build --release
         working-directory: e2e/fake-bins
 
       # Real scrcpy is only there to satisfy the bundler's resource glob;
       # the e2e run itself uses fake-scrcpy from e2e/fake-bins.
       - name: Prepare scrcpy binaries
+        if: steps.gate.outputs.enabled == 'true'
         run: npm run prepare-binaries
 
       - name: Build Metabook (debug, no bundle) with e2e overlay
+        if: steps.gate.outputs.enabled == 'true'
         run: npm run tauri build -- --debug --no-bundle --config src-tauri/tauri.e2e.conf.json
         env:
           VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
@@ -133,6 +166,7 @@ jobs:
       # docs/e2e-handover.md §3.1. `winget install` + `sudo` MUST live in
       # the same step (winget PATH is not inherited).
       - name: Run e2e specs (Medium integrity via gsudo)
+        if: steps.gate.outputs.enabled == 'true'
         shell: pwsh
         working-directory: e2e
         run: |
@@ -144,7 +178,7 @@ jobs:
       # duplicate names within a run, and 10 parallel legs would otherwise
       # collide.
       - name: Upload screenshots on failure
-        if: failure()
+        if: steps.gate.outputs.enabled == 'true' && failure()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-screenshots-iter${{ matrix.iteration }}
@@ -152,7 +186,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload tauri-driver logs
-        if: always()
+        if: steps.gate.outputs.enabled == 'true' && always()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-tauri-driver-logs-iter${{ matrix.iteration }}

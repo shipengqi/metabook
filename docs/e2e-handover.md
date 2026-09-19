@@ -56,7 +56,7 @@ src/components/multi/DeviceCard.tsx:135  data-testclass="device-card"
 ### 1.4 未做的动作
 
 - **flake baseline 待跑数字**：PR-E 已交付独立的 `flake-check.yml`（`workflow_dispatch` + 固定 10-way matrix + per-iteration artifact 名）。**下一步**：手动触发一次 `iterations=10`，把 pass rate 记回本节。
-- **`workflow_dispatch` trigger 已加**（PR-E）：独立到 `.github/workflows/flake-check.yml`，`pull_request.yml` 保持单发不受污染。选 `iterations` 时 1/3/5/10 都行，`if: matrix.iteration <= fromJson(...)` 过滤（GitHub Actions 无 `range()`，只能这么做——参见 workflow 内联注释）。
+- **`workflow_dispatch` trigger 已加**（PR-E）：独立到 `.github/workflows/flake-check.yml`，`pull_request.yml` 保持单发不受污染。选 `iterations` 时 1/3/5/10 都行，过滤是**每 step 级** —— matrix 上下文在 job-level `if:` 里不可用（GHA 在 matrix 展开**前**求值 job.if），所以第一个 step (`gate`) 计算 `enabled`，后续每个 step 都 `if: steps.gate.outputs.enabled == 'true'`。GitHub Actions 无 `range()`，这是唯一支持的形状，详见 workflow 内联注释。
 - **Page Objects 已抽取**（PR-D）：`e2e/pageobjects/` 下有 `HeaderPage.ts`、`DeviceGridPage.ts` 等；spec 现在只经 Page Object，禁止直接 `$('[data-testid=...]')`（已在 CLAUDE.md 记录）。
 
 ---
@@ -73,7 +73,7 @@ src/components/multi/DeviceCard.tsx:135  data-testclass="device-card"
 
 **目标**：连跑 e2e-windows job 10 次，测出 pass rate。<95% 就先修 flake 再做别的。
 
-**PR-E 已交付**：独立 workflow `.github/workflows/flake-check.yml`（不污染 pull_request.yml），`workflow_dispatch` + 固定 `[1..10]` matrix + `if: matrix.iteration <= fromJson(inputs.iterations || '10')`。artifact 名带 `-iter${{ matrix.iteration }}` 后缀避免冲突。**下一步**：手动触发 → 记 pass rate → §1.4 补数字。下面的原始说明保留作历史参考——注意其中 §2 的 `range()` 警告已在 PR-E 用固定 matrix 方案落地。
+**PR-E 已交付**：独立 workflow `.github/workflows/flake-check.yml`（不污染 pull_request.yml），`workflow_dispatch` + 固定 `[1..10]` matrix + **per-step** gate（每个 step 都 `if: steps.gate.outputs.enabled == 'true'` —— job-level `if:` 拿不到 `matrix.*`）。artifact 名带 `-iter${{ matrix.iteration }}` 后缀避免冲突。**下一步**：手动触发 → 记 pass rate → §1.4 补数字。下面的原始说明保留作历史参考——注意其中 §2 的 `range()` 警告已在 PR-E 用固定 matrix 方案落地，`if: matrix.iteration <= ...` 那种 job-level 写法**不可行**（会被 GHA 拒绝：`Unrecognized named-value: 'matrix'`）。
 
 **步骤**：
 
