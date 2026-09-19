@@ -42,6 +42,15 @@ export const testIds = {
      * "something failed" without parsing the human-readable message.
      */
     mirrorError: 'mirror-error',
+    /**
+     * Per-device mirror canvas (`<canvas>` inside `DeviceStream`).
+     * Carries a `data-stream-ready="true"` attribute once
+     * `startMirrorStream` has resolved AND the video meta header has
+     * been received (dimensions > 0). Specs use readiness to gate
+     * `send_touch` invocations — dispatching to an un-ready control
+     * socket returns `AppError::DeviceNotConnected`.
+     */
+    mirrorCanvasOf: (serial: string) => `mirror-canvas-${serial}`,
 
     // ── BottomPanel ────────────────────────────────────────────────
     /**

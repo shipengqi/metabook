@@ -30,6 +30,48 @@ import { spawn, type ChildProcess } from 'node:child_process';
 const REPO_ROOT = path.resolve(__dirname, '..');
 const FAKE_BIN_DIR = path.join(REPO_ROOT, 'e2e/fake-bins/target/release');
 const FIXTURES_SCRIPTS_DIR = path.join(REPO_ROOT, 'e2e/fixtures/scripts');
+
+/**
+ * Source path of the empty `scrcpy-server` sibling file that gates
+ * `locate_server_jar` (see `src-tauri/src/domain/scrcpy_server.rs`).
+ * Git-tracked at `e2e/fake-bins/scrcpy-server`; wdio's `beforeSession`
+ * copies it to `FAKE_BIN_DIR/scrcpy-server` for specs that need the
+ * happy path (mirror-input.spec.ts) and removes any existing copy for
+ * specs that assert the missing-jar failure path (mirror.spec.ts).
+ */
+const SIBLING_JAR_SRC = path.join(REPO_ROOT, 'e2e/fake-bins/scrcpy-server');
+const SIBLING_JAR_DST = path.join(FAKE_BIN_DIR, 'scrcpy-server');
+
+/**
+ * Path the fake-adb daemon appends parsed control frames to. Kept in
+ * sync with `e2e/fake-bins/fake-adb/src/main.rs::jsonl_path`. Cleared
+ * in `beforeSession` so each spec starts with an empty ledger; the
+ * mirror-input spec reads the file to assert round-trip.
+ */
+const DAEMON_JSONL = path.join(os.tmpdir(), 'fake-scrcpy-events.jsonl');
+
+/**
+ * Decide whether the spec batch about to run needs the sibling
+ * `scrcpy-server` jar present next to fake-scrcpy.
+ *
+ * The current split:
+ *   - `mirror-input.spec.ts` — needs the jar (happy path: mirror
+ *     succeeds, canvas becomes ready, control socket accepts frames).
+ *   - `mirror.spec.ts` — needs the jar absent (asserts
+ *     `AppError::BinaryNotFound` surfaces as the `mirror-error`
+ *     overlay).
+ *   - Every other spec — jar presence is a don't-care; default to
+ *     absent so specs added later inherit the safer failure mode
+ *     (any accidental mirror start will surface visibly rather than
+ *     silently succeed with a fake).
+ *
+ * If a future spec needs the jar, extend the allowlist below rather
+ * than inverting the default. Two-way switching keeps mirror.spec's
+ * regression guard intact.
+ */
+function specsNeedSiblingJar(specs: string[]): boolean {
+    return specs.some(s => path.basename(s) === 'mirror-input.spec.ts');
+}
 const APP_BINARY = (() => {
     const isWin = os.platform() === 'win32';
     const name = isWin ? 'metabook.exe' : 'metabook';
@@ -59,6 +101,64 @@ if (!fs.existsSync(FAKE_BIN_DIR)) {
 }
 
 let tauriDriver: ChildProcess | null = null;
+
+/**
+ * Kill every straggling fake-adb daemon process. Called from
+ * `afterSession` because fake-adb's DETACHED_PROCESS-spawned socket
+ * daemons outlive the app process tree and taskkill on tauri-driver's
+ * PID doesn't reach them.
+ *
+ * # Image name is `adb.exe`, not `fake-adb.exe`
+ *
+ * The fake binary's Cargo `[[bin]] name` is `adb` (see
+ * `e2e/fake-bins/fake-adb/Cargo.toml`) — this matters because
+ * `get_binary_path` looks up binaries by their bare name (`adb.exe`,
+ * `scrcpy.exe`) with no `fake-` prefix. The daemon self-spawn uses
+ * `env::current_exe()`, so the daemon process inherits the same
+ * image name. Sweeping by `adb.exe` is therefore the correct query.
+ *
+ * **Safety**: on the windows-latest CI runner there is no Android
+ * SDK installed and thus no real `adb.exe`, so a broad image-name
+ * kill only hits our own daemons. If this suite is ever run on a
+ * dev machine with a real adb, extend to check the parent chain or
+ * the executable path — but that's outside the CI-only scope
+ * documented in ADR-010.
+ *
+ * On Windows: `taskkill /F /IM adb.exe /T` — `/F` forces, `/IM`
+ * targets by image name, `/T` walks any grandchildren. Non-zero
+ * exit (128 = "no such process") is fine and expected when no
+ * daemon spawned (e.g. specs that never hit the mirror path).
+ *
+ * On POSIX: local dev only — fake `adb` isn't in the process tree
+ * of anything long-lived, so this is best-effort.
+ */
+function sweepFakeAdbDaemons() {
+    if (os.platform() === 'win32') {
+        const cp = require('node:child_process') as typeof import('node:child_process');
+        // stdio: 'ignore' — successful sweeps print noisy per-PID
+        // "SUCCESS:" lines that clutter the CI log; failures land in
+        // the exit code, checked below.
+        const res = cp.spawnSync('taskkill', ['/F', '/IM', 'adb.exe', '/T'], {
+            stdio: 'ignore',
+        });
+        // taskkill exit codes: 0 = killed >=1; 128 = "not found".
+        // Anything else is worth logging but not fatal.
+        if (res.status !== 0 && res.status !== 128) {
+            console.error(
+                `[e2e] fake-adb sweep exited ${res.status} (0 or 128 expected)`
+            );
+        }
+    } else {
+        try {
+            const cp = require('node:child_process') as typeof import('node:child_process');
+            // Match on the private daemon argv rather than the bare
+            // `adb` name to avoid killing a developer's real adb.
+            cp.spawnSync('pkill', ['-f', '__socket-daemon'], { stdio: 'ignore' });
+        } catch {
+            // pkill absent on some minimal POSIX shells — ignore.
+        }
+    }
+}
 
 export const config: WebdriverIO.Config = {
     runner: 'local',
@@ -125,7 +225,44 @@ export const config: WebdriverIO.Config = {
     // caps). We work around this by setting the two shim vars on the
     // *tauri-driver child's* env, so the inheritance chain
     // (tauri-driver → msedgedriver → metabook.exe) sees them.
-    beforeSession() {
+    beforeSession(_config, _capabilities, specs) {
+        // ── Fixture switch: sibling scrcpy-server jar ─────────────────
+        // `locate_server_jar` picks the mirror binary up ONLY if a
+        // sibling `scrcpy-server` file exists next to it. We toggle
+        // that per spec so mirror.spec.ts keeps asserting the
+        // BinaryNotFound path while mirror-input.spec.ts exercises
+        // the happy path. Both branches are idempotent — copyFile
+        // overwrites, rmSync(force:true) tolerates absence — so a
+        // previous session's residue never leaks.
+        try {
+            if (specsNeedSiblingJar(specs)) {
+                fs.mkdirSync(FAKE_BIN_DIR, { recursive: true });
+                fs.copyFileSync(SIBLING_JAR_SRC, SIBLING_JAR_DST);
+                console.log(`[e2e] fixture: copied sibling jar → ${SIBLING_JAR_DST}`);
+            } else {
+                fs.rmSync(SIBLING_JAR_DST, { force: true });
+                console.log(`[e2e] fixture: removed sibling jar at ${SIBLING_JAR_DST}`);
+            }
+        } catch (e) {
+            // Fatal for the spec — but throwing here confuses wdio's
+            // spec-runner state machine. Log loudly; the spec's own
+            // assertion will fail informatively when the fixture is
+            // wrong.
+            console.error('[e2e] sibling jar fixture switch failed:', e);
+        }
+
+        // ── Daemon event log: clear before each session ──────────────
+        // `fake-adb __socket-daemon` appends to this file with no
+        // truncation. Without a clean slate, mirror-input.spec.ts
+        // could observe frames from a previous spec's stray daemon
+        // (unlikely once the taskkill in afterSession lands, but the
+        // rm is cheap insurance and self-documents the contract).
+        try {
+            fs.rmSync(DAEMON_JSONL, { force: true });
+        } catch (e) {
+            console.error('[e2e] daemon jsonl clear failed:', e);
+        }
+
         const childEnv = {
             ...process.env,
             METABOOK_E2E: '1',
@@ -183,6 +320,12 @@ export const config: WebdriverIO.Config = {
     afterSession() {
         if (!tauriDriver || tauriDriver.killed) {
             tauriDriver = null;
+            // Even if tauri-driver already died, fake-adb daemons
+            // spawned during the session are detached from the app's
+            // process tree and MUST be swept explicitly — otherwise
+            // the next spec starts with a stale daemon holding the
+            // previous session's ports.
+            sweepFakeAdbDaemons();
             return;
         }
         const pid = tauriDriver.pid;
@@ -206,6 +349,13 @@ export const config: WebdriverIO.Config = {
             tauriDriver.kill('SIGTERM');
         }
         tauriDriver = null;
+
+        // fake-adb spawns detached daemon children (see
+        // `e2e/fake-bins/fake-adb/src/main.rs::spawn_socket_daemon`)
+        // using DETACHED_PROCESS. Those children are NOT descendants
+        // of tauri-driver's PID tree — the taskkill /T /F above
+        // doesn't reach them. Sweep by image name as a broom pass.
+        sweepFakeAdbDaemons();
     },
 
     // Session-open workaround for windows-latest.
