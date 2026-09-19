@@ -50,14 +50,14 @@ src/components/multi/DeviceCard.tsx:135  data-testclass="device-card"
 | Spec | 现状 | 缺口 |
 |---|---|---|
 | `boot.spec.ts` | ✅ **合格**：断言 version pill 文本 + 两张 device card 出现 | 无（这条最扎实） |
-| `mirror.spec.ts` | ⚠️ **降级**：只断言"点了 card 不抛异常"。**没有**任何镜像状态断言、canvas 交互、input 事件断言 | fake-scrcpy 缺 control socket → 优先级 2 |
-| `multi-script.spec.ts` | ⚠️ **降级到几乎为 0**：只断言 grid 有 ≥2 张 card（和 boot.spec 重复） | 缺 `METABOOK_E2E_SCRIPTS_DIR` 注入、缺 hello.rhai fixture、缺 script panel testid → 优先级 2 & 3 |
+| `mirror.spec.ts` | ✅ **合格**（PR-C 后）：断言 `start_mirror_stream` 错误路径 —— 点击 card 后前端观察到 fake-scrcpy 无 control socket 的可控失败 | 完整通路（发送 InjectTouchEvent 帧并断言）仍待 P2.1 fake-scrcpy control socket |
+| `multi-script.spec.ts` | ✅ **合格**（PR-D / 47bd290 后）：真实断言 —— 底部脚本面板展开、脚本列表可见、run/stop 状态回滚 | 加载并执行 hello.rhai 还差 `METABOOK_E2E_SCRIPTS_DIR` 注入 + fixture → 优先级 3 |
 
 ### 1.4 未做的动作
 
-- **flake baseline 未测**：CI 只在 PR 上跑过约 20 次左右，成功率不明。上次绿之后没有连续跑。
-- **`workflow_dispatch` trigger 未加**：pull_request.yml 目前只有 `on: pull_request`。要连跑 10 次做 flake 采样，需要先加 dispatch trigger。
-- **Page Objects 未抽取**：3 条 spec 直接用 `$('[data-testid=...]')`。数量还少，是重构最佳时机。
+- **flake baseline 待跑数字**：PR-E 已交付独立的 `flake-check.yml`（`workflow_dispatch` + 固定 10-way matrix + per-iteration artifact 名）。**下一步**：手动触发一次 `iterations=10`，把 pass rate 记回本节。
+- **`workflow_dispatch` trigger 已加**（PR-E）：独立到 `.github/workflows/flake-check.yml`，`pull_request.yml` 保持单发不受污染。选 `iterations` 时 1/3/5/10 都行，`if: matrix.iteration <= fromJson(...)` 过滤（GitHub Actions 无 `range()`，只能这么做——参见 workflow 内联注释）。
+- **Page Objects 已抽取**（PR-D）：`e2e/pageobjects/` 下有 `HeaderPage.ts`、`DeviceGridPage.ts` 等；spec 现在只经 Page Object，禁止直接 `$('[data-testid=...]')`（已在 CLAUDE.md 记录）。
 
 ---
 
@@ -69,9 +69,11 @@ src/components/multi/DeviceCard.tsx:135  data-testclass="device-card"
 
 ### 🟥 优先级 1：稳定性 & 可维护性（**先做这一档**）
 
-#### P1.1 抓 flake baseline
+#### P1.1 抓 flake baseline ✅ 工具就位（PR-E），采样数字待补
 
 **目标**：连跑 e2e-windows job 10 次，测出 pass rate。<95% 就先修 flake 再做别的。
+
+**PR-E 已交付**：独立 workflow `.github/workflows/flake-check.yml`（不污染 pull_request.yml），`workflow_dispatch` + 固定 `[1..10]` matrix + `if: matrix.iteration <= fromJson(inputs.iterations || '10')`。artifact 名带 `-iter${{ matrix.iteration }}` 后缀避免冲突。**下一步**：手动触发 → 记 pass rate → §1.4 补数字。下面的原始说明保留作历史参考——注意其中 §2 的 `range()` 警告已在 PR-E 用固定 matrix 方案落地。
 
 **步骤**：
 
@@ -111,7 +113,7 @@ src/components/multi/DeviceCard.tsx:135  data-testclass="device-card"
    - 看 `logs/*__metabook-boot.log` 里 Rust 侧看到的 argv/env
    - 常见 flake 源见 P1.3
 
-#### P1.2 提高关键 timeout 值（预防冷 CI runner 上的 flake）
+#### P1.2 提高关键 timeout 值（预防冷 CI runner 上的 flake）✅ 已完成
 
 `e2e/wdio.conf.ts`：
 
@@ -131,7 +133,7 @@ connectionRetryTimeout: 120_000,  // OK
 | msedgedriver 端口 4444 未释放 | `can not listen to address: 127.0.0.1:4444` | 已用 `taskkill /T /F` 修，如再发生查 tauri-driver 是否成功启动 |
 | tauri.localhost protocol handler 偶尔返回 404 | `#root` 在但无子节点 | 尝试 `http://tauri.localhost/index.html`（trailing slash 变种） |
 
-#### P1.4 Page Objects 抽取
+#### P1.4 Page Objects 抽取 ✅ 已完成
 
 **Rationale**：现在 3 条 spec 都直接 `$('[data-testid=device-grid]')`。等到 10 条时抽取会碰组件重构痛点。
 
@@ -283,7 +285,7 @@ expect(events).toContainEqual(expect.objectContaining({
 
 **目标**：从此以后每个功能 PR 都自带 e2e。
 
-#### P4.1 PR template 加 checkbox
+#### P4.1 PR template 加 checkbox ✅ 已完成（feae872）
 
 新建 `.github/pull_request_template.md`（如已存在则 append）：
 ```markdown
@@ -293,7 +295,7 @@ expect(events).toContainEqual(expect.objectContaining({
 - [ ] Or: explain below why an e2e spec is not appropriate (dialog-triggered flow, purely internal refactor, etc.)
 ```
 
-#### P4.2 更新 CLAUDE.md 里的 Testing 段
+#### P4.2 更新 CLAUDE.md 里的 Testing 段 ✅ 已完成（feae872）
 
 已经写好了。**只需要**：等 P1-P3 完成后，把 ADR-010 里的"MVP / 降级"字样删掉，把"fake-scrcpy control socket TODO"标记为已完成。
 
@@ -406,7 +408,7 @@ npm run e2e:build
 ### CI
 
 - 触发常规 CI：push 到 `feat/e2e` 分支或开 PR
-- 触发 flake sampling（**待 P1.1 添加 workflow_dispatch 后**）：GitHub Actions → flake-check → Run workflow → 输入 iterations
+- 触发 flake sampling（PR-E 已就位）：GitHub Actions → **E2E Flake Check** → Run workflow → 选 `iterations` (1/3/5/10)。artifact 分别以 `e2e-tauri-driver-logs-iter<N>` / `e2e-screenshots-iter<N>` 命名。
 - 下载 CI artifact：Actions job → 底部 Artifacts → `e2e-screenshots` / `e2e-tauri-driver-logs`
 
 ### 诊断某次 e2e CI 失败
