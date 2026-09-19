@@ -243,56 +243,91 @@ export const config: WebdriverIO.Config = {
             console.error('[e2e] pre-nav failed:', e);
         }
 
-        // Inject `window.__METABOOK_E2E__` + scripts dir BEFORE React
-        // mounts. `MultiDeviceProvider`'s useState initialisers read
-        // these ONCE, so setting them post-mount would be a no-op.
-        // Ordering: `browser.url(...)` above triggers a fresh document
-        // load; `browser.execute(...)` here runs in that new page
-        // context prior to the `waitUntil` below observing #root's
-        // children. Forward slashes work across Windows and POSIX —
-        // Rust's `Path::new` normalises either separator.
+        // Wait for React to mount the FIRST time. We need to be on the
+        // tauri.localhost origin (so localStorage is scoped to it)
+        // AND have `executeScript` land in the real page, not a
+        // half-parsed intermediate context. `browser.url(...)` above
+        // returns once WebView2's pageLoadStrategy fires ('normal' =
+        // load event), but the underlying msedgedriver + WebView2
+        // attach path sometimes resolves that promise before React's
+        // first commit — the initial CI failure of PR-C was exactly
+        // this: window props injected AFTER `MultiDeviceProvider`'s
+        // `useState(() => ...)` already read undefined. Wait for
+        // #root to have children first so the origin + JS context is
+        // definitely settled.
+        const waitForRoot = async () => {
+            await b.waitUntil(
+                async () => {
+                    try {
+                        return (await b.executeAsync(
+                            'var done = arguments[arguments.length - 1];' +
+                            'try { var el = document.getElementById("root");' +
+                            '  done(!!(el && el.childElementCount > 0)); }' +
+                            'catch (_) { done(false); }'
+                        )) as boolean;
+                    } catch {
+                        // Mid-navigation script contexts throw; treat as "not ready".
+                        return false;
+                    }
+                },
+                {
+                    timeout: 45_000,
+                    interval: 250,
+                    timeoutMsg:
+                        'Metabook #root never rendered — the WebView2 page did not load its React app.',
+                }
+            );
+        };
+        await waitForRoot();
+
+        // Inject e2e seam values into localStorage on the
+        // tauri.localhost origin, then reload so React re-mounts with
+        // the values in place. localStorage survives the reload;
+        // `window.*` properties would not, and injecting into `window`
+        // after the first mount is a no-op (see `services/e2e.ts`
+        // top-level docblock).
+        //
+        // Forward slashes work across Windows and POSIX — Rust's
+        // `Path::new` normalises either separator.
         //
         // Seam: all frontend e2e branches route through
         // `src/services/e2e.ts` — see ADR-010 §"Frontend e2e branches".
         const scriptsDirForwardSlash = FIXTURES_SCRIPTS_DIR.replace(/\\/g, '/');
         try {
             await b.execute(function (scriptsDir: string) {
-                (window as unknown as {
-                    __METABOOK_E2E__: boolean;
-                    __METABOOK_E2E_SCRIPTS_DIR__: string;
-                }).__METABOOK_E2E__ = true;
-                (window as unknown as {
-                    __METABOOK_E2E__: boolean;
-                    __METABOOK_E2E_SCRIPTS_DIR__: string;
-                }).__METABOOK_E2E_SCRIPTS_DIR__ = scriptsDir;
+                try {
+                    window.localStorage.setItem('__metabook_e2e__', '1');
+                    window.localStorage.setItem('__metabook_e2e_scripts_dir__', scriptsDir);
+                } catch (err) {
+                    // Any storage failure here is fatal for the spec,
+                    // but we can't throw from inside execute() —
+                    // surface it via console.error which is teed to
+                    // the tauri-driver log file in beforeSession.
+                    // eslint-disable-next-line no-console
+                    console.error('[e2e-inject] localStorage.setItem failed:', err);
+                }
             }, scriptsDirForwardSlash);
         } catch (e) {
-            console.error('[e2e] window flag injection failed:', e);
+            console.error('[e2e] localStorage seed failed:', e);
         }
 
-        // Now wait for React to mount. If Metabook is on the real
-        // page this normally happens within a second or two.
-        await b.waitUntil(
-            async () => {
-                try {
-                    return (await b.executeAsync(
-                        'var done = arguments[arguments.length - 1];' +
-                        'try { var el = document.getElementById("root");' +
-                        '  done(!!(el && el.childElementCount > 0)); }' +
-                        'catch (_) { done(false); }'
-                    )) as boolean;
-                } catch {
-                    // Mid-navigation script contexts throw; treat as "not ready".
-                    return false;
-                }
-            },
-            {
-                timeout: 45_000,
-                interval: 250,
-                timeoutMsg:
-                    'Metabook #root never rendered — the WebView2 page did not load its React app.',
-            }
-        );
+        // Force a reload so `MultiDeviceProvider`'s useState init
+        // (and any other `services/e2e.ts` consumer) reads the freshly
+        // seeded storage values. Prefer `location.reload()` over a
+        // second `browser.url(...)` because the latter drops the
+        // browser-tab history and interacts oddly with WebView2's
+        // custom-protocol resolver on some builds.
+        try {
+            await b.execute(function () {
+                window.location.reload();
+            });
+        } catch (e) {
+            console.error('[e2e] reload after seed failed:', e);
+        }
+
+        // Wait for React to mount the SECOND time. This mount observes
+        // the seeded localStorage values.
+        await waitForRoot();
     },
 
     afterTest: async function (test, _ctx, { passed }) {

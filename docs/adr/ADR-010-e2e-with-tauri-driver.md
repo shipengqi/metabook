@@ -66,16 +66,16 @@ adapted for a Tauri app's internal path resolver.
 
 ### Frontend e2e branches — the `src/services/e2e.ts` seam
 
-The frontend has ONE seam where e2e-injected state (via `window.*`
-props set from wdio's `before` hook) alters behaviour:
+The frontend has ONE seam where e2e-injected state alters behaviour:
 `src/services/e2e.ts`. Two branches route through it today:
 
 - **`e2eScriptsDir()`** — `MultiDeviceProvider`'s `scriptsDir`
   `useState` initialiser falls back to
-  `window.__METABOOK_E2E_SCRIPTS_DIR__` before localStorage. The
-  multi-script spec (`e2e/specs/multi-script.spec.ts`) uses this to
-  point ScriptPanel at `e2e/fixtures/scripts/` without triggering
-  the native folder-picker dialog.
+  `localStorage['__metabook_e2e_scripts_dir__']` before its regular
+  `scriptsDir` localStorage key. The multi-script spec
+  (`e2e/specs/multi-script.spec.ts`) uses this to point ScriptPanel
+  at `e2e/fixtures/scripts/` without triggering the native
+  folder-picker dialog.
 - **`isE2E()`** — `MultiDeviceProvider` OR-derives
   `apiKeyValid = apiKeyValid || isE2E()` so the Run-script gate
   clears without requiring `VITE_API_KEY` / `VITE_VALIDATE_URL`
@@ -83,10 +83,23 @@ props set from wdio's `before` hook) alters behaviour:
   itself is untouched.
 
 The seam is deliberately narrow: NEW e2e-only frontend branches MUST
-go through helpers in `src/services/e2e.ts`, not inline `window.*`
-checks scattered at call sites. When a helper needs a semantic
-change (e.g. the future move of API-key config from build-time env
-to user-configured runtime storage) the audit is one file.
+go through helpers in `src/services/e2e.ts`, not inline
+`localStorage.getItem(...)` checks scattered at call sites. When a
+helper needs a semantic change (e.g. the future move of API-key
+config from build-time env to user-configured runtime storage) the
+audit is one file.
+
+**Why localStorage and not `window.*`.** An earlier iteration set
+`window.__METABOOK_E2E__` from wdio's `before` hook via
+`browser.execute(...)`. That relied on the injection running BEFORE
+React's first commit, but msedgedriver's WebView2 attach path
+sometimes resolves `browser.url(...)` after React has already
+mounted — so `MultiDeviceProvider`'s `useState` initialiser read
+pre-injection `undefined` and the spec saw an empty script list.
+localStorage survives a subsequent `location.reload()`; the wdio
+`before` hook now waits for the first mount, seeds localStorage,
+reloads, and waits for the second mount to observe the seeded
+values.
 
 ### Scope of the two fake binaries
 

@@ -5,17 +5,32 @@
  *
  * # Contract
  *
- * The e2e wdio config (`e2e/wdio.conf.ts`) injects a small script
- * before every spec via `browser.execute(...)` that sets:
+ * The e2e wdio config (`e2e/wdio.conf.ts`) writes to localStorage
+ * before every spec:
  *
- *   window.__METABOOK_E2E__ = true;
- *   window.__METABOOK_E2E_SCRIPTS_DIR__ = "<abs path>";
+ *   localStorage['__metabook_e2e__']            = '1';
+ *   localStorage['__metabook_e2e_scripts_dir__'] = '<abs path>';
+ *
+ * ...then forces a `location.reload()` so React re-mounts with those
+ * values already present in storage.
  *
  * All frontend e2e branches route through the helpers here rather
- * than reading `window.*` at their call sites — that way when the
- * e2e vs prod split needs to move (or a helper needs a fallback),
- * there's ONE file to touch. When a new branch appears, add it here,
- * not inline at the call site.
+ * than reading `localStorage` directly at their call sites — that way
+ * when the e2e vs prod split needs to move (or a helper needs a
+ * fallback), there's ONE file to touch. When a new branch appears,
+ * add it here, not inline at the call site.
+ *
+ * # Why localStorage and not `window.__METABOOK_E2E__`
+ *
+ * An earlier iteration set `window` properties from wdio's `before`
+ * hook. That relied on `browser.execute(...)` running BEFORE
+ * `MultiDeviceProvider`'s `useState` initialiser fires. In practice
+ * `browser.url('http://tauri.localhost/')` returned only after the
+ * WebView2 pageLoadStrategy fired (document readyState 'complete'),
+ * by which time React had already mounted — so the `useState` init
+ * read pre-injection `undefined` and the spec saw an empty script
+ * list. localStorage survives the reload; the second mount observes
+ * the values reliably.
  *
  * # Why not `import.meta.env`
  *
@@ -33,28 +48,31 @@
  * *react* to the flag flipping mid-session, promote to a hook.
  */
 
-declare global {
-    interface Window {
-        __METABOOK_E2E__?: boolean;
-        __METABOOK_E2E_SCRIPTS_DIR__?: string;
-    }
-}
+/** localStorage key set by wdio to mark the process as e2e-hosted. */
+const LS_E2E = '__metabook_e2e__';
+/** localStorage key set by wdio to override the scripts directory. */
+const LS_E2E_SCRIPTS_DIR = '__metabook_e2e_scripts_dir__';
 
 /** True iff the process is running under the e2e harness. */
 export function isE2E(): boolean {
-    return typeof window !== 'undefined' && window.__METABOOK_E2E__ === true;
+    if (typeof window === 'undefined') return false;
+    try {
+        return window.localStorage.getItem(LS_E2E) === '1';
+    } catch {
+        return false;
+    }
 }
 
 /**
  * Scripts directory injected by wdio for the script-panel spec.
- * Returns `undefined` outside e2e — production reads localStorage.
+ * Returns `undefined` outside e2e — production reads its regular
+ * `scriptsDir` localStorage key (see `MultiDeviceProvider`).
  */
 export function e2eScriptsDir(): string | undefined {
     if (!isE2E()) return undefined;
-    return window.__METABOOK_E2E_SCRIPTS_DIR__;
+    try {
+        return window.localStorage.getItem(LS_E2E_SCRIPTS_DIR) ?? undefined;
+    } catch {
+        return undefined;
+    }
 }
-
-// Empty export marks this as a module (needed for the `declare global`
-// augmentation above to be picked up as a module augmentation rather
-// than a script-file declaration).
-export {};
