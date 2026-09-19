@@ -34,6 +34,14 @@ export const testIds = {
     mirrorStartBtn: 'mirror-start-btn',
     mirrorStopBtn: 'mirror-stop-btn',
     mirrorStatus: 'mirror-status',
+    /**
+     * DeviceStream mirror-failure overlay. Rendered when
+     * `startMirrorStream` rejects. Carries an extra
+     * `data-error-kind="<AppErrorKind>"` attribute so specs can
+     * distinguish binaryNotFound / spawnFailed / etc. from a bare
+     * "something failed" without parsing the human-readable message.
+     */
+    mirrorError: 'mirror-error',
 
     // ── ScriptPanel ────────────────────────────────────────────────
     scriptList: 'script-list',
