@@ -13,13 +13,12 @@
  * ship a `hello.rhai` fixture under `e2e/fixtures/`, then assert on
  * script-run/stop from the panel.
  */
-import { testIds } from '../helpers/testids';
+import DeviceGridPage from '../pageobjects/DeviceGridPage';
 
 describe('multi-device + script (degraded)', () => {
     it('renders multi-device view with the seeded fake devices', async () => {
-        const grid = await $(`[data-testid="${testIds.deviceGrid}"]`);
-        await grid.waitForExist({ timeout: 30_000 });
-        const cards = await $$('[data-testclass="device-card"]');
+        await DeviceGridPage.grid.waitForExist({ timeout: 30_000 });
+        const cards = await DeviceGridPage.cards;
         expect(await cards.length).toBeGreaterThanOrEqual(2);
     });
 });

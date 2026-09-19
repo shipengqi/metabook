@@ -16,13 +16,11 @@
  * the "expect failure alert" assertion with a "mirror status =
  * running + canvas click emits send_touch" assertion.
  */
-import { testIds } from '../helpers/testids';
+import DeviceGridPage from '../pageobjects/DeviceGridPage';
 
 describe('mirror (degraded)', () => {
     it('lets the user select a device card', async () => {
-        const card = await $(
-            `[data-testid="${testIds.deviceCardOf('emulator-5554')}"]`
-        );
+        const card = await DeviceGridPage.cardOf('emulator-5554');
         await card.waitForClickable({ timeout: 30_000 });
         await card.click();
         // We don't yet expose selection state via a testid — this

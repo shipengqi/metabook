@@ -92,7 +92,12 @@ export const config: WebdriverIO.Config = {
     logLevel: 'info',
     bail: 0,
     baseUrl: '',
-    waitforTimeout: 15_000,
+    // Bumped from 15s → 30s to give the Windows CI runner headroom on
+    // the msedgedriver + WebView2 attach path. Manual sampling on
+    // feat/e2e showed 5/5 green at 15s, but Windows GHA runners
+    // occasionally spike >15s on cold boot. Cost of a false-positive
+    // failure is bounded to 15s extra wait, which is acceptable.
+    waitforTimeout: 30_000,
     connectionRetryTimeout: 120_000,
     connectionRetryCount: 3,
 
