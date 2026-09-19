@@ -45,7 +45,10 @@
 //! Daemon cleanup: children are `detached_process`-spawned so they
 //! outlive their parent, but they're leaked processes from Windows'
 //! point of view once the test session ends. `wdio.conf.ts::afterSession`
-//! runs `taskkill /F /IM fake-adb.exe /T` as a broom.
+//! runs `taskkill /F /IM adb.exe /T` as a broom (this crate compiles
+//! to `adb.exe`, not `fake-adb.exe` — see the `[[bin]] name = "adb"`
+//! in Cargo.toml, chosen so the `get_binary_path` PATH shim finds it
+//! under its real name).
 //!
 //! # What's NOT here
 //!

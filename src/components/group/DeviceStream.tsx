@@ -294,6 +294,16 @@ export default function DeviceStream({
     <div className={`relative w-full h-full flex items-center justify-center bg-black ${className}`}>
       <canvas
         ref={canvasRef}
+        // Per-instance e2e hook: `mirror-canvas-<serial>` + a
+        // `data-stream-ready` boolean attribute that flips to `true` once
+        // the video meta header lands (size.w/size.h > 0). The mirror
+        // input round-trip spec (`e2e/specs/mirror-input.spec.ts`) gates
+        // its `send_touch` invocations on this attribute — the control
+        // socket isn't in the DeviceRegistry until `start_mirror_stream`
+        // has finished both connections. Production CSS must not select
+        // on `data-testid` (ADR-010 §Conventions established).
+        data-testid={`mirror-canvas-${device}`}
+        data-stream-ready={size.w > 0 && size.h > 0 ? 'true' : 'false'}
         width={size.w || 1080}
         height={size.h || 1920}
         tabIndex={interactive ? 0 : -1}
