@@ -366,9 +366,13 @@ export const config: WebdriverIO.Config = {
         try {
             const url = await browser.getUrl();
             const source = await browser.getPageSource();
+            // 64 KiB is enough to include the BottomPanel + ScriptPanel
+            // subtree so failure snapshots contain the script-log
+            // area. 4 KB truncated at <head>. Local dev artifact only;
+            // CI upload is bounded elsewhere.
             fs.writeFileSync(
                 path.join(logsDir, `${name}__wdio-view.log`),
-                `url=${url}\n\n=== pageSource (first 4KB) ===\n${source.slice(0, 4096)}\n`
+                `url=${url}\n\n=== pageSource (first 64KB) ===\n${source.slice(0, 65536)}\n`
             );
         } catch (e) {
             console.error('[e2e] wdio-view dump failed:', e);
