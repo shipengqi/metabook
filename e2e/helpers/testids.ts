@@ -90,6 +90,13 @@ export const testIds = {
      * `cannot connect` / `Failed: could not pair`.
      */
     logPanelLines: 'log-panel-lines',
+    /**
+     * Terminal command input at the bottom of LogPanel. Enter runs the
+     * command through `run_terminal_command`; the frontend echoes
+     * `> <cmd>` into `logPanelLines` before the invoke completes and
+     * then appends stdout on resolution — both are spec anchors.
+     */
+    terminalInput: 'terminal-input',
 
     // ── ScriptPanel ────────────────────────────────────────────────
     scriptList: 'script-list',
