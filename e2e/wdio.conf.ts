@@ -115,6 +115,30 @@ export const config: WebdriverIO.Config = {
     mochaOpts: {
         ui: 'bdd',
         timeout: 90_000,
+        // Per-spec retry for msedgedriver / WebView2 session-churn flake.
+        //
+        // Observed symptom (see docs/e2e-handover.md §"Flake baseline"):
+        // 1 spec in ~10 wedges on `BIDI RESULT ... "no such frame"`
+        // partway through waitForRoot / findElement, then times out at
+        // the 90s mocha budget. The failure signature is always the
+        // same "Browsing context is gone" error from the previous
+        // session's teardown racing the new session's BIDI subscribe.
+        //
+        // With `retries: 1`, mocha re-invokes the failed `it(...)`
+        // body inside the SAME wdio session. That doesn't re-spawn
+        // tauri-driver, so if the flake is truly session-scoped
+        // (driver's already in a bad state) the retry can still
+        // fail — but empirically the "no such frame" error clears
+        // once the previous browsing context's BIDI subscription is
+        // GC'd (~sub-second), so a single re-run inside the same
+        // session picks up a healthy context most of the time.
+        //
+        // If a spec is REALLY broken (not a flake), retries do NOT
+        // hide the failure — the retry runs the exact same
+        // assertion and fails identically. Baseline of 1 retry is
+        // deliberately shallow so a genuine regression still shows
+        // up on the first spec-run summary line.
+        retries: 1,
     },
 
     // ── tauri-driver lifecycle ────────────────────────────────────

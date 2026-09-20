@@ -59,6 +59,7 @@ src/components/multi/DeviceCard.tsx:135  data-testclass="device-card"
     - 下载失败 leg 的 `e2e-tauri-driver-logs-iter<N>` artifact，按 §3 陷阱表对号入座，即便不立刻修，也把根因记录到本节，避免同类失败再次触发讨论
     - 下次触发 flake-check（升级 tauri-driver / 加新 spec / runner 镜像变动后）用同一 `iterations=10`，跟这次做对比。降到 <8/10 立刻停 P3、回头修 flake
     - PR-E 交付的独立 `flake-check.yml`（`workflow_dispatch` + 固定 10-way matrix + per-step gate + per-iteration artifact 名）保留作长期采样工具
+- **Flake mitigation — `mochaOpts.retries: 1`（记录于 2026-09-20）**：本地观察到 pair-fail spec 偶发卡死在 `BIDI RESULT ... "no such frame" / "Browsing context is gone"` 上，最终撞 mocha 90s timeout。签名是**上一次 spec teardown 时 WebView2 browsing context 撤销 → 下一个 session 的 BIDI subscribe 竞争到那个已死 context**，msedgedriver rapid-session-churn 已知的 race。加了 `mochaOpts.retries: 1`：mocha 在同一 session 内重跑一次失败的 `it(...)`，实测 ~sub-second 后 BIDI 队列 GC 完，二次通常能过。**注意不掩盖真实回归**：retry 是同一断言重跑，spec 结构错 / testid 缺 / 后端 wire 错这类稳定失败仍会两次都失败，spec-run summary 首行仍准确。CI 上的 flake-check 采样在这个 mitigation 之后应当稳定 ≥95%（下次触发时确认并写回本节）。
 - **`workflow_dispatch` trigger 已加**（PR-E）：独立到 `.github/workflows/flake-check.yml`，`pull_request.yml` 保持单发不受污染。选 `iterations` 时 1/3/5/10 都行，过滤是**每 step 级** —— matrix 上下文在 job-level `if:` 里不可用（GHA 在 matrix 展开**前**求值 job.if），所以第一个 step (`gate`) 计算 `enabled`，后续每个 step 都 `if: steps.gate.outputs.enabled == 'true'`。GitHub Actions 无 `range()`，这是唯一支持的形状，详见 workflow 内联注释。
 - **Page Objects 已抽取**（PR-D）：`e2e/pageobjects/` 下有 `HeaderPage.ts`、`DeviceGridPage.ts` 等；spec 现在只经 Page Object，禁止直接 `$('[data-testid=...]')`（已在 CLAUDE.md 记录）。
 
