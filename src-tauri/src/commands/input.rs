@@ -123,15 +123,25 @@ pub(crate) async fn send_hid_swipe(
     Ok(())
 }
 
-/// Send a tap (touch down + up) at (x, y).
-#[tauri::command]
-pub async fn send_touch(
-    registry: State<'_, DeviceRegistry>,
-    device: String,
+/// Body of `send_touch` extracted so integration tests can drive it
+/// without a Tauri app harness. `State<'_, T>` has no public
+/// constructor, so tests reach `send_touch_impl` directly with a
+/// borrowed `DeviceRegistry` — the wrapper below is a one-line thin
+/// adapter that hands ownership of `State`'s deref target to us.
+///
+/// Semantics MUST stay in lockstep with `send_touch`: this function is
+/// the sole place the DOWN → 50 ms sleep → UP sequence is defined for
+/// the mouse-tap contract. See
+/// `#[cfg(test)] mod tests::send_touch_impl_emits_down_then_up_frames`
+/// below for the assertion that guards the emission order + pointer_id
+/// + coordinates + button flags.
+pub(crate) async fn send_touch_impl(
+    registry: &DeviceRegistry,
+    device: &str,
     x: i32,
     y: i32,
 ) -> AppResult<()> {
-    let (tx, w, h) = get_control_tx(&registry, &device).map_err(device_not_connected)?;
+    let (tx, w, h) = get_control_tx(registry, device).map_err(device_not_connected)?;
     let pressure = half::f16::from_f32(1.0);
     // `?` on `tx.send(...)` routes through
     // `From<broadcast::SendError<_>>` → AppError::DeviceNotConnected.
@@ -155,6 +165,17 @@ pub async fn send_touch(
         buttons: MotionEventButtons::empty(),
     })?;
     Ok(())
+}
+
+/// Send a tap (touch down + up) at (x, y).
+#[tauri::command]
+pub async fn send_touch(
+    registry: State<'_, DeviceRegistry>,
+    device: String,
+    x: i32,
+    y: i32,
+) -> AppResult<()> {
+    send_touch_impl(&registry, &device, x, y).await
 }
 
 /// Send a swipe from (x1,y1) to (x2,y2) over duration_ms milliseconds.
@@ -260,4 +281,146 @@ pub async fn send_key(
         metastate: MetaState::NONE,
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Command-body tests. Drive `send_touch_impl` directly (rather
+    //! than the `#[tauri::command]` wrapper, which needs a Tauri app
+    //! harness for `State<'_, _>`) and observe the resulting broadcast
+    //! frames via a co-owned `broadcast::Receiver`.
+    //!
+    //! The e2e attempt at this same assertion (PR-F on the deleted
+    //! `feat/e2e-phase2` branch) stalled on Windows-specific process
+    //! timing. Landing the same guarantee here — on the pure
+    //! `send_touch_impl` seam — is faster, deterministic, and catches
+    //! a `commands::input` regression regardless of whether the mirror
+    //! subsystem is wired up. See docs/adr/ADR-010 §"Fake-scrcpy
+    //! control socket is not planned" for the rationale.
+    use super::*;
+    use crate::scrcpy::control_socket::ControlSocket;
+    use tokio_util::sync::CancellationToken;
+
+    /// Build a `ControlSocket` around a live `broadcast::channel(cap)`
+    /// and return the paired `Receiver` so the test can observe every
+    /// message `send_touch_impl` pushes through. Kept private to this
+    /// mod — the registry's own `#[cfg(test)] mod tests` has its own
+    /// `dummy_control_socket()` helper that drops the receiver (fine
+    /// for its plumbing tests, wrong for a semantics test that needs
+    /// the sender to succeed).
+    fn control_socket_with_receiver(
+        width: u32,
+        height: u32,
+    ) -> (ControlSocket, broadcast::Receiver<ScrcpyControlMsg>) {
+        let (tx, rx) = broadcast::channel(16);
+        let sock = ControlSocket {
+            tx,
+            width,
+            height,
+            actual_width: width,
+            actual_height: height,
+            headless: true,
+            session_id: 1,
+            forward_port: 0,
+            read_token: CancellationToken::new(),
+        };
+        (sock, rx)
+    }
+
+    /// The test pays the 50 ms real wall-clock delay `send_touch_impl`
+    /// bakes in between DOWN and UP. Enabling paused-time would need
+    /// `tokio` `test-util` feature (currently not in deps); the ~50 ms
+    /// cost is acceptable for a two-call scenario and matches the
+    /// production timing byte-for-byte.
+    ///
+    /// `MotionEventBUttons` isn't `PartialEq` (bitflags derive is
+    /// conservative), so button flags are compared via `.bits()`. The
+    /// `is_empty()` helper is provided by bitflags directly.
+    #[tokio::test]
+    async fn send_touch_impl_emits_down_then_up_frames() {
+        let registry = DeviceRegistry::new();
+        let (sock, mut rx) = control_socket_with_receiver(1080, 2400);
+        registry.insert_control("emulator-5554", sock);
+
+        // Drive the command to completion. Cheap because the tap
+        // sequence is (send, sleep 50 ms, send) with no I/O.
+        send_touch_impl(&registry, "emulator-5554", 100, 200)
+            .await
+            .expect("send_touch_impl returned Err with a live control socket");
+
+        // Two frames must now be sitting in the broadcast buffer.
+        let first = rx.try_recv().expect("first (DOWN) frame missing");
+        let second = rx.try_recv().expect("second (UP) frame missing");
+        assert!(
+            rx.try_recv().is_err(),
+            "expected exactly two frames — a third would mean the tap sequence emits an extra send"
+        );
+
+        // Assert the DOWN frame's semantics — matches the wire test's
+        // "DOWN" case one-for-one. If either test breaks alone it
+        // localises the regression to encoding (wire test) vs
+        // command body semantics (this test).
+        match first {
+            ScrcpyControlMsg::InjectTouchEvent {
+                action,
+                pointer_id,
+                x, y,
+                w, h,
+                action_button,
+                buttons,
+                ..
+            } => {
+                assert_eq!(action, MotionEventAction::Down);
+                assert_eq!(pointer_id, u64::MAX, "SC_POINTER_ID_MOUSE");
+                assert_eq!((x, y), (100, 200));
+                assert_eq!((w, h), (1080, 2400));
+                assert_eq!(action_button.bits(), MotionEventButtons::PRIMARY.bits());
+                assert_eq!(
+                    buttons.bits(),
+                    MotionEventButtons::PRIMARY.bits(),
+                    "DOWN must report PRIMARY as currently-held"
+                );
+            }
+            other => panic!("expected InjectTouchEvent DOWN, got {other:?}"),
+        }
+
+        match second {
+            ScrcpyControlMsg::InjectTouchEvent {
+                action,
+                pointer_id,
+                x, y,
+                pressure,
+                action_button,
+                buttons,
+                ..
+            } => {
+                assert_eq!(action, MotionEventAction::Up);
+                assert_eq!(pointer_id, u64::MAX);
+                assert_eq!((x, y), (100, 200), "UP must use same coords as DOWN");
+                assert_eq!(pressure, half::f16::ZERO, "UP releases pressure");
+                assert_eq!(
+                    action_button.bits(),
+                    MotionEventButtons::PRIMARY.bits(),
+                    "action_button records which button lifted"
+                );
+                assert!(buttons.is_empty(), "no button held after UP");
+            }
+            other => panic!("expected InjectTouchEvent UP, got {other:?}"),
+        }
+    }
+
+    /// Absence of a control socket must surface as
+    /// `AppError::DeviceNotConnected`, not a panic or a silent Ok —
+    /// the frontend gates card-visible errors on this variant.
+    #[tokio::test]
+    async fn send_touch_impl_rejects_when_device_not_connected() {
+        let registry = DeviceRegistry::new();
+        let err = send_touch_impl(&registry, "no-such-device", 0, 0)
+            .await
+            .expect_err("no control socket → send_touch must reject");
+        assert!(
+            matches!(err, AppError::DeviceNotConnected(_)),
+            "expected DeviceNotConnected, got {err:?}"
+        );
+    }
 }

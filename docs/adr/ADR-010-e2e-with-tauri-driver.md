@@ -112,8 +112,25 @@ values.
 - **`fake-scrcpy`** — MVP. `--version` returns success + a plausible
   version line; every other invocation sleeps for an hour so it
   behaves as a long-lived child (matching how `start_mirror_stream`
-  spawns scrcpy-server). Control-socket protocol implementation is
-  deferred until the first spec needs to assert on input events.
+  spawns scrcpy-server). **Control-socket protocol implementation is
+  not planned**. scrcpy upstream evolves its wire format across
+  releases (`send_dummy_byte` / `send_device_meta` toggles, new
+  ControlMsg variants); a fake that replicates the protocol would
+  either lag upstream or drift silently — "e2e green" would not imply
+  "will work against real scrcpy". Instead, the control-socket
+  contract is locked in Rust:
+    - Byte-for-byte encoding of `ScrcpyControlMsg::InjectTouchEvent`
+      lives in `src-tauri/tests/scrcpy_control_wire.rs` — asserts the
+      exact 32-byte big-endian frame layout scrcpy expects. Any
+      upstream wire change breaks this test with a precise offset
+      diff instead of a webdriver timeout.
+    - `send_touch` command semantics (DOWN → 50 ms → UP with correct
+      pointer_id, button flags, coordinate propagation) live in
+      `commands/input.rs`'s inline `#[cfg(test)] mod tests` around
+      an extracted `send_touch_impl(&DeviceRegistry, ...)` seam.
+  Real end-to-end verification is manual — `npm run tauri dev` +
+  physical device — the same way scrcpy protocol changes get spotted
+  in normal use.
 
 ### What the e2e harness does NOT cover
 
@@ -125,7 +142,11 @@ values.
   spec needs push notifications, extend `fake-adb` with a `daemon`
   subcommand that listens on 5037.
 - **Mirror / input round trips through the scrcpy control socket.**
-  Requires fake-scrcpy to speak the wire protocol. Deferred.
+  Not covered here by design — see §"Scope of the two fake binaries"
+  above. Covered by `src-tauri/tests/scrcpy_control_wire.rs` +
+  `commands/input.rs::tests::send_touch_impl_*` at the Rust integration
+  layer, where the assertion is on real code paths rather than on a
+  fake we'd have to keep in sync with upstream scrcpy.
 - **File dialogs.** `@tauri-apps/plugin-dialog::open` is imported
   directly by `useScrcpyPathSelector` and `ScriptPanel`. Specs
   avoid triggering these; a future PR should mock the dialog plugin
@@ -219,9 +240,17 @@ config the driver expects. This mirrors the pattern used by
 - **CI wall time** grows by ~10 min (Windows tauri build ~5–8 min +
   wdio run ~1–2 min). `swatinem/rust-cache` and the `tauri-driver`
   cache reduce warm-run cost substantially.
-- **Fake-scrcpy control socket is TODO.** First-batch mirror /
-  multi-script specs are degraded (assert on selection + presence
-  only, not on the input event actually reaching a scrcpy server).
+- **Fake-scrcpy has no control-socket implementation by design.** An
+  earlier iteration (PR-F on the deleted `feat/e2e-phase2` branch)
+  tried to grow one — a detached `__socket-daemon` in fake-adb that
+  bound the forward port and parsed InjectTouchEvent frames into a
+  jsonl for the spec to read. It stalled on Windows-specific
+  detached-process timing (parent `.output().await` racing the child
+  `TcpListener::bind`) and, more fundamentally, would have coupled
+  the e2e green light to a fake that could drift from upstream
+  scrcpy. `mirror.spec.ts` continues to guard the BinaryNotFound
+  failure surface; the happy path is verified via Rust integration
+  tests (see §"Scope of the two fake binaries") and manual smoke.
 
 ## Conventions established
 
