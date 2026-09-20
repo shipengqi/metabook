@@ -62,10 +62,11 @@
 
 use std::env;
 use std::fs::OpenOptions;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 /// Private argv marker that puts this process into control-socket
 /// daemon mode. Chosen with a `__` prefix so it can't collide with any
@@ -198,12 +199,19 @@ fn main() -> ExitCode {
         [head, sub @ ..] if head == "forward" => {
             if let Some(port) = parse_forward_add_port(sub) {
                 if let Err(e) = spawn_socket_daemon(port) {
-                    // Non-fatal: log and still return 0 so Metabook's
-                    // forward-succeeded check doesn't derail the whole
-                    // spec on daemon spawn failure. The subsequent
-                    // TcpStream::connect will fail, which mirror.spec
-                    // may or may not want to assert.
+                    // Fail loudly. Prior revision returned SUCCESS
+                    // here and let the subsequent TcpStream::connect
+                    // race — which surfaced as a silent 15s
+                    // peek-probe timeout in Metabook with no
+                    // diagnostic in the CI log. Exiting non-zero
+                    // makes `SystemAdb::forward_tcp` return a failed
+                    // `Output`, which `ScrcpyServer::start` maps to
+                    // `AppError::AdbCli(...)` with the stderr text
+                    // preserved. Message goes to fake-adb's own
+                    // stderr, which mirror.rs surfaces via the
+                    // mirror-error overlay.
                     eprintln!("[fake-adb] spawn socket daemon for {port} failed: {e}");
+                    return ExitCode::FAILURE;
                 }
             }
             ExitCode::SUCCESS
@@ -317,13 +325,33 @@ fn parse_forward_add_port(sub: &[String]) -> Option<u16> {
 }
 
 /// Spawn `fake-adb __socket-daemon <port>` as a detached child so it
-/// outlives this fire-and-forget `adb forward` invocation.
+/// outlives this fire-and-forget `adb forward` invocation, then wait
+/// synchronously for the child to signal that its `TcpListener` is
+/// bound. The synchronisation matters: the caller (Metabook's
+/// `ScrcpyServer::start`) immediately opens a `TcpStream::connect` to
+/// the same port with a 300ms per-attempt timeout inside a 15s
+/// peek-probe budget — if the daemon hasn't bound yet, the first
+/// connect races the bind and often loses.
 ///
-/// On Windows we combine `DETACHED_PROCESS` (0x00000008) with
-/// `CREATE_NO_WINDOW` (0x08000000) so the child has no console and
-/// doesn't inherit stdio. Elsewhere we plain-`spawn()` with piped
-/// stdio dropped — good enough for local dev on macOS/Linux (the
-/// e2e harness only runs on Windows CI).
+/// # Windows creation flags
+///
+/// Only `CREATE_NO_WINDOW` (0x08000000) is set. An earlier revision
+/// ORed in `DETACHED_PROCESS` (0x00000008) too; that combo silently
+/// misbehaved under gsudo's de-elevated shell on the windows-latest
+/// CI runner — `spawn()` returned Ok but the child never bound the
+/// listener. `CREATE_NO_WINDOW` alone plus `Stdio::null()` on all
+/// three fds is enough to make the child fully detached from the
+/// console; the parent exiting doesn't kill the child.
+///
+/// # Bind synchronisation
+///
+/// We pipe the child's stderr and read one line ("listening on ..."
+/// on success, any other diagnostic on failure), with a 1s cap. The
+/// pipe is dropped after — the daemon's subsequent `eprintln!`s go
+/// to the closed pipe and are silently dropped (Rust println/eprintln
+/// don't propagate broken-pipe errors past the syscall).
+///
+/// Non-Windows: same handshake, no creation flags.
 fn spawn_socket_daemon(port: u16) -> std::io::Result<()> {
     let exe = env::current_exe()?;
     let mut cmd = Command::new(exe);
@@ -331,17 +359,74 @@ fn spawn_socket_daemon(port: u16) -> std::io::Result<()> {
         .arg(port.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        // Pipe stderr so we can synchronise on the "listening on ..."
+        // line the daemon prints right after a successful bind. The
+        // pipe stays open only until we've read one line; after that
+        // we drop the child handle and the pipe closes on our side.
+        .stderr(Stdio::piped());
 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x00000008;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    cmd.spawn().map(|_| ())
+    let mut child = cmd.spawn()?;
+    let stderr = child.stderr.take().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::Other, "child stderr not piped")
+    })?;
+
+    // Read the daemon's first stderr line with a 1s cap. Success
+    // signal: line contains "listening on". Anything else — including
+    // an early EOF (child crashed before printing) — is a failure.
+    //
+    // `BufReader::read_line` blocks; we bound wall-clock via a
+    // background thread + `Instant::now()` on the main path. Rust's
+    // stdlib has no timeout-read on pipes, and pulling in a runtime
+    // for a single line is overkill.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = BufReader::new(stderr).read_line(&mut line);
+        let _ = tx.send(result.map(|_| line));
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let outcome = loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(res) => break res,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if Instant::now() >= deadline {
+                    // No line within budget. The child MAY still be
+                    // fine (maybe stderr got buffered) but reporting
+                    // failure here makes the forward command exit
+                    // non-zero, which surfaces at the Metabook side
+                    // as AppError::AdbCli — infinitely preferable to
+                    // a silent 15s peek-probe timeout.
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!("daemon bind on :{port} did not signal within 1s"),
+                    ));
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "daemon stderr reader thread disconnected",
+                ));
+            }
+        }
+    };
+
+    match outcome {
+        Ok(line) if line.contains("listening on") => Ok(()),
+        Ok(line) => Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!("daemon first stderr line was not a listening signal: {line:?}"),
+        )),
+        Err(e) => Err(e),
+    }
 }
 
 /// Bind `127.0.0.1:<port>`, accept the video connection, hand it a
