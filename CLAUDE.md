@@ -81,7 +81,8 @@ Justify new Rust deps by weight; prefer `default-features = false`.
 
 Frontend: `src/` — `App.tsx`, `main.tsx`, `components/` (feature-grouped; `multi/`
 is group-control), `contexts/`, `hooks/`, `i18n/`, `services/` (TauriClient IPC
-layer, to be added), `types/`, `windows/` (standalone Tauri window entries),
+layer — see [ADR-001](docs/adr/ADR-001-tauri-client-seam.md)), `types/`,
+`windows/` (standalone Tauri window entries),
 `test/setup.ts` (Vitest jsdom).
 
 Backend: `src-tauri/src/` — `main.rs` (shim), `lib.rs` (builder + invoke_handler),
@@ -114,7 +115,8 @@ Docs: `docs/ipc-surface.md` (authoritative Tauri command list), `docs/adr/`.
 - Every `#[tauri::command]` is a thin adapter (5–15 lines): parse, call one
   domain method, wrap. Business logic in `src-tauri/src/domain/`.
 - Every command returns `AppResult<T>`. Pick a specific `AppError` variant; add
-  a new one rather than using `AppError::Other` (`#[deprecated]`).
+  a new one rather than using `AppError::Other` (reserved as a safety valve —
+  prefer a specific variant).
 - **No `.map_err(|e| e.to_string())` in command bodies.** `From<E> for AppError`
   covers `io`, `reqwest`, `serde_json`, `zip`, `broadcast::SendError`, `tauri`,
   `tokio::time::error::Elapsed` — `?` just works. Rhai binding helpers
@@ -124,7 +126,9 @@ Docs: `docs/ipc-surface.md` (authoritative Tauri command list), `docs/adr/`.
 - **No `.unwrap()` in command paths.**
 - Never hold `parking_lot::Mutex` across `.await` (clippy: `await_holding_lock`).
 - Windows subprocess spawns MUST route through `commands/mod.rs::create_command`
-  (later `AdbClient::spawn_cmd`) so `CREATE_NO_WINDOW` is applied.
+  so `CREATE_NO_WINDOW` is applied. Adb-specific spawns can go through
+  `SystemAdb` / `AdbBridge` (see [ADR-008](docs/adr/ADR-008-adb-bridge-trait.md))
+  instead — those wrap `create_command`.
 - Don't invent a fourth JSON envelope shape — return `AppResult<T>` and let
   serde handle it.
 

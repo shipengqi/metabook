@@ -13,6 +13,7 @@ Each ADR is short and self-contained: **Context** → **Decision**
 - ADR-007 — `DeviceRegistry` consolidation (PR-14)
 - ADR-008 — `AdbBridge` trait + `MockAdb` test adapter (PR-11; supersedes ADR-002)
 - ADR-009 — `domain/scripts/bindings/*` retains three `commands::` back-edges by design
+- ADR-010 — End-to-end testing with WebdriverIO + tauri-driver
 
 ## When to add an ADR
 
