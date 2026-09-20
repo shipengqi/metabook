@@ -123,10 +123,48 @@ fn main() -> ExitCode {
         }
 
         // ── forward ─────────────────────────────────────────────────
-        // Metabook uses `forward tcp:<host_port> <remote_socket>`
-        // for the scrcpy control socket and `forward --remove` on
-        // teardown. Both silent success.
-        [head, ..] if head == "forward" => ExitCode::SUCCESS,
+        // Metabook uses `forward tcp:<host_port> <remote_socket>` for
+        // the scrcpy control socket, and `forward --remove tcp:<port>`
+        // on teardown.
+        //
+        // The `--remove` / `--remove-all` variants are silent success:
+        // we don't track state here (each fake-adb invocation is a
+        // fresh process), so pretend it worked. Metabook's teardown
+        // separately kills the fake-scrcpy child through the process
+        // registry, which is the real cleanup path.
+        //
+        // The forward-setup form spawns a detached `fake-scrcpy
+        // --listen 127.0.0.1:<HOST_PORT>` so the peek-probe loop in
+        // `ScrcpyServer::start` finds someone listening on the port.
+        // See fake-scrcpy's module docs for why the listener stays
+        // silent (matches `send_device_meta=false / send_dummy_byte=false`).
+        //
+        // Silent success on argv shape we don't recognise (e.g. a
+        // bare `adb forward --list`): callers only care about exit 0.
+        [head, ..] if head == "forward" => match parse_forward_argv(&rest[1..]) {
+            ForwardArgv::Setup { host_port } => {
+                match spawn_fake_scrcpy_listener(host_port) {
+                    Ok(pid) => {
+                        eprintln!(
+                            "[fake-adb] forward tcp:{host_port} → spawned fake-scrcpy listener (pid={pid})"
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("[fake-adb] forward tcp:{host_port} spawn failed: {e}");
+                        // Return success anyway — a hard failure here
+                        // would mask genuine e2e wire regressions with
+                        // a fake-adb infrastructure error, which is
+                        // exactly the confusion we're trying to avoid.
+                        // The downstream `ScrcpyStartTimeout` from Rust
+                        // will fire instead, which is the more useful
+                        // signal.
+                        ExitCode::SUCCESS
+                    }
+                }
+            }
+            ForwardArgv::Remove | ForwardArgv::Other => ExitCode::SUCCESS,
+        },
 
         // ── screencap ───────────────────────────────────────────────
         // `exec-out screencap -p`. Emit the 8-byte PNG magic so any
@@ -176,6 +214,91 @@ fn devices_stdout(fixture: &str) -> String {
         _ => "List of devices attached\nemulator-5554\tdevice\nemulator-5556\tdevice\n"
             .into(),
     }
+}
+
+/// Categorise an `adb forward` argv (after stripping the `forward`
+/// verb itself) into the three shapes Metabook actually issues.
+enum ForwardArgv {
+    /// `forward tcp:<host_port> <remote_socket>` — the setup form
+    /// from `ScrcpyServer::start`. We only care about `host_port`;
+    /// the remote socket (`localabstract:scrcpy_<scid>`) is opaque
+    /// because there's no real device.
+    Setup { host_port: u16 },
+    /// `forward --remove tcp:<port>` — teardown from
+    /// `control_cleanup::remove_forward`. No-op for us.
+    Remove,
+    /// Anything else (`--list`, malformed argv). Silent success.
+    Other,
+}
+
+fn parse_forward_argv(rest: &[String]) -> ForwardArgv {
+    // Setup: `tcp:<N>` as the first positional argument (Metabook
+    // always issues this with two positional args, but we don't
+    // validate the second — the port is all we need).
+    if let Some(first) = rest.first() {
+        if let Some(port_str) = first.strip_prefix("tcp:") {
+            if let Ok(host_port) = port_str.parse::<u16>() {
+                return ForwardArgv::Setup { host_port };
+            }
+        }
+        if first == "--remove" || first == "--remove-all" {
+            return ForwardArgv::Remove;
+        }
+    }
+    ForwardArgv::Other
+}
+
+/// Spawn a detached `fake-scrcpy --listen 127.0.0.1:<host_port>` and
+/// return its PID. The child MUST outlive fake-adb (fake-adb exits
+/// as soon as this function returns), so we detach:
+///
+/// - **Windows**: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` via
+///   `CommandExt::creation_flags`. Without these, the child would
+///   inherit fake-adb's console handle and get terminated when
+///   fake-adb exits. `CREATE_NO_WINDOW` also suppresses the flash
+///   of a black console window at spawn time.
+/// - **Unix**: `setsid()`-equivalent via `pre_exec` — orphans the
+///   child from fake-adb's process group. Not exercised in CI
+///   (Metabook e2e is Windows-only per ADR-010), but included for
+///   local dev on Linux/macOS to keep the semantics symmetric.
+///
+/// We resolve fake-scrcpy by taking `env::current_exe()` (which is
+/// the fake-adb binary), stripping to its parent dir, and joining
+/// with `scrcpy[.exe]`. This matches how the whole PATH-shim works
+/// — both fakes live in `<METABOOK_E2E_BIN_DIR>` and Metabook
+/// resolves them by bare name from the same dir.
+fn spawn_fake_scrcpy_listener(host_port: u16) -> std::io::Result<u32> {
+    let mut fake_scrcpy = std::env::current_exe()?;
+    fake_scrcpy.pop(); // strip `adb[.exe]`
+    #[cfg(target_os = "windows")]
+    fake_scrcpy.push("scrcpy.exe");
+    #[cfg(not(target_os = "windows"))]
+    fake_scrcpy.push("scrcpy");
+
+    let mut cmd = std::process::Command::new(&fake_scrcpy);
+    cmd.arg("--listen").arg(format!("127.0.0.1:{host_port}"));
+
+    // Detach so the child outlives fake-adb's exit.
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // Winbase.h flag values: DETACHED_PROCESS=0x00000008,
+        // CREATE_NEW_PROCESS_GROUP=0x00000200, CREATE_NO_WINDOW=0x08000000.
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    // Detach stdio — the child will log to stderr, but we don't want
+    // its output tangled into fake-adb's captured stdout on the Rust
+    // side (fake-adb's stdout is what `AdbBridge::forward_tcp` reads
+    // via `.output().await`).
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+
+    let child = cmd.spawn()?;
+    Ok(child.id())
 }
 
 /// Stdout for `adb shell <cmd...>`.

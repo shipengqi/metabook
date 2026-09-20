@@ -49,6 +49,13 @@ export const SPEC_FIXTURE_MAP: Record<string, string> = {
     'kill-adb.spec.ts':      'default',
     'terminal-cmd.spec.ts':  'default',
     'pair-success.spec.ts':  'default',
+    // PR-F2 (stop-script): a positive-path script run needs the
+    // mirror pipeline to progress past `locate_server_jar` so the
+    // Rhai `sleep()` can execute. That requires a `scrcpy-server`
+    // sibling file next to `scrcpy[.exe]` — see
+    // `needsScrcpyServerStub()` for the file management, and the
+    // fake-scrcpy `--listen` mode for the TCP peer.
+    'stop-script.spec.ts':   'default',
 };
 
 /**
@@ -59,4 +66,33 @@ export const SPEC_FIXTURE_MAP: Record<string, string> = {
 export function fixtureFor(specPath: string): string {
     const base = specPath.split(/[\\/]/).pop() ?? '';
     return SPEC_FIXTURE_MAP[base] ?? 'default';
+}
+
+/**
+ * Specs where the fake scrcpy mirror pipeline must succeed past
+ * `ScrcpyServer::locate` (needs a `scrcpy-server` sibling file next
+ * to `scrcpy[.exe]`) and past the peek-probe (needs fake-adb's
+ * `forward` verb to spawn a `fake-scrcpy --listen` peer).
+ *
+ * `mirror.spec.ts` deliberately asserts the OPPOSITE — that the
+ * mirror-error overlay carries `data-error-kind="binaryNotFound"`,
+ * which only fires when `locate_server_jar` fails. That spec
+ * therefore requires the sibling file to be ABSENT.
+ *
+ * Kept as a set of spec basenames (not a boolean on the fixture
+ * name) because the stub requirement is a **spec** property, not
+ * a fixture property — two specs could share the `default` fake-adb
+ * fixture but disagree on whether they need the mirror pipeline to
+ * succeed. Today that's exactly the case: `pair-success.spec.ts`
+ * uses `default` and expects mirror to fail silently (its LogPanel
+ * assertion cares nothing about mirror), while `stop-script.spec.ts`
+ * uses `default` and needs mirror to succeed.
+ */
+const SPECS_NEEDING_SCRCPY_SERVER_STUB = new Set<string>([
+    'stop-script.spec.ts',
+]);
+
+export function needsScrcpyServerStub(specPath: string): boolean {
+    const base = specPath.split(/[\\/]/).pop() ?? '';
+    return SPECS_NEEDING_SCRCPY_SERVER_STUB.has(base);
 }

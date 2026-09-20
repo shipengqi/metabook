@@ -26,7 +26,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import * as fs from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { fixtureFor } from './helpers/fixtures';
+import { fixtureFor, needsScrcpyServerStub } from './helpers/fixtures';
 import {
     waitForRoot,
     seedE2ELocalStorage,
@@ -168,7 +168,8 @@ export const config: WebdriverIO.Config = {
     // that adds an entry to `SPEC_FIXTURE_MAP` gets its fixture
     // without further plumbing.
     beforeSession(_config, _capabilities, specs: string[]) {
-        const fixture = fixtureFor(specs?.[0] ?? '');
+        const specPath = specs?.[0] ?? '';
+        const fixture = fixtureFor(specPath);
         const childEnv = {
             ...process.env,
             METABOOK_E2E: '1',
@@ -177,6 +178,39 @@ export const config: WebdriverIO.Config = {
             LANG: 'C.UTF-8',
             TZ: 'UTC',
         };
+
+        // Per-spec `scrcpy-server` sibling toggle.
+        //
+        // Metabook's `ScrcpyServer::locate` looks for a file named
+        // `scrcpy-server` next to the resolved `scrcpy[.exe]`
+        // (`domain/scrcpy_server.rs::jar_next_to`). Two specs in this
+        // suite disagree on whether that file should exist:
+        //   - `mirror.spec.ts` asserts `data-error-kind="binaryNotFound"`
+        //     → sibling MUST be absent.
+        //   - `stop-script.spec.ts` needs the mirror pipeline to
+        //     progress past locate so a Rhai `sleep(...)` can run
+        //     → sibling MUST exist.
+        //
+        // Managing the file per-session (rather than shipping it as a
+        // build.rs artifact) keeps every spec's expectations authoritative
+        // without cross-spec coupling. The file is empty on disk;
+        // Metabook only stats it (see `locate_server_jar` — the file's
+        // contents are never read on the host side).
+        const siblingPath = path.join(FAKE_BIN_DIR, 'scrcpy-server');
+        if (needsScrcpyServerStub(specPath)) {
+            fs.writeFileSync(siblingPath, '');
+        } else {
+            try {
+                fs.unlinkSync(siblingPath);
+            } catch (e: unknown) {
+                // ENOENT is fine — the file wasn't there. Anything
+                // else is a real problem (permission, path invalid),
+                // surface it so we don't silently ship a broken
+                // negative-path test.
+                const code = (e as NodeJS.ErrnoException).code;
+                if (code !== 'ENOENT') throw e;
+            }
+        }
 
         // Tee tauri-driver stdout/stderr to both the console and a
         // per-spec log file. Local Windows runs succeed but the
@@ -193,7 +227,8 @@ export const config: WebdriverIO.Config = {
             `[e2e]   TAURI_DRIVER_PATH=${TAURI_DRIVER_PATH}\n` +
             `[e2e]   APP_BINARY=${APP_BINARY}\n` +
             `[e2e]   FAKE_BIN_DIR=${FAKE_BIN_DIR}\n` +
-            `[e2e]   METABOOK_E2E_FIXTURE=${fixture}\n\n`
+            `[e2e]   METABOOK_E2E_FIXTURE=${fixture}\n` +
+            `[e2e]   scrcpy-server sibling=${fs.existsSync(siblingPath) ? 'present' : 'absent'}\n\n`
         );
 
         tauriDriver = spawn(TAURI_DRIVER_PATH, [], {
