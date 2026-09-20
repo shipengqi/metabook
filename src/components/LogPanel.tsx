@@ -118,8 +118,15 @@ const LogPanel = memo(({ logs, onClear, onAddLog, onRunCommand }: LogPanelProps)
             {/* Terminal Input */}
             <div className="px-4 py-2 border-t border-zinc-800/80 bg-black/40 flex items-center gap-2 shrink-0 group">
                 <span className="text-primary font-bold text-[11px] select-none">$</span>
+                {/* data-testid literal ("terminal-input") mirrors
+                    e2e/helpers/testids.ts::testIds.terminalInput. The
+                    spec asserts on the `> <cmd>` echo the frontend
+                    pushes into `logPanelLines` on Enter — see
+                    `useScrcpyConfig.runTerminalCommand` for the
+                    prefix logic. */}
                 <input
                     type="text"
+                    data-testid="terminal-input"
                     value={command}
                     onChange={(e) => setCommand(e.target.value)}
                     onKeyDown={handleKeyDown}

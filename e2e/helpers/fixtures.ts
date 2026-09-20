@@ -40,6 +40,15 @@ export const SPEC_FIXTURE_MAP: Record<string, string> = {
     'mixed-devices.spec.ts': 'one_offline',
     'connect-fail.spec.ts':  'connect_fail',
     'pair-fail.spec.ts':     'pair_fail',
+    // PR-G3: `default` fixture is fake-adb's happy path — two online
+    // devices, pair returns `Successfully paired`, connect returns
+    // `connected to <ip>`, kill-server is silent-success, and
+    // `adb devices` returns two rows for the terminal-cmd spec to
+    // grep on. Listed explicitly (rather than relying on the
+    // fallback) so future audits of the fixture map are exhaustive.
+    'kill-adb.spec.ts':      'default',
+    'terminal-cmd.spec.ts':  'default',
+    'pair-success.spec.ts':  'default',
 };
 
 /**
