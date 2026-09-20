@@ -67,7 +67,12 @@ export default function AddDeviceDrawer({
                 <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} />
               </button>
             </BtnTooltip>
-            <button onClick={onClose} className="text-zinc-500 hover:text-white transition-colors">
+            {/* data-testid literal ("add-device-close") mirrors
+                e2e/helpers/testids.ts::testIds.addDeviceClose. Specs
+                need to close the drawer before interacting with the
+                bottom panel — the drawer's backdrop overlay
+                (z-40 fixed inset-0) covers the log tab. */}
+            <button data-testid="add-device-close" onClick={onClose} className="text-zinc-500 hover:text-white transition-colors">
               <X size={16} />
             </button>
           </div>

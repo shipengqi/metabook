@@ -54,6 +54,13 @@ export const testIds = {
     pairCodeInput: 'pair-code-input',
     /** "Start Pairing" button that fires `invoke('adb_pair', ...)`. */
     pairBtn: 'pair-btn',
+    /**
+     * Drawer close button (X). Necessary for specs that need to
+     * interact with UI behind the drawer's z-40 backdrop after
+     * triggering a connect/pair — the drawer stays open until
+     * explicitly closed.
+     */
+    addDeviceClose: 'add-device-close',
 
     // ── BottomPanel ────────────────────────────────────────────────
     /**
