@@ -216,6 +216,65 @@ src-tauri/tauri.e2e.conf.json` so the shipped e2e binary matches the
 config the driver expects. This mirrors the pattern used by
 [`tauri-apps/tauri`'s api-e2e workflow](https://github.com/tauri-apps/tauri/blob/dev/packages/api-e2e/tauri.e2e.conf.json).
 
+### Operational gotchas (learned the hard way)
+
+Each of these cost 2–4 hours of debug time on the initial e2e landing.
+Kept here so the next person hitting the symptom can jump to the fix.
+
+- **msedgedriver version drift.** Symptom: `session not created:
+  This version of Microsoft Edge WebDriver only supports Edge version
+  XXX`. Root cause: WebView2 auto-updates monthly; msedgedriver must
+  match the installed WebView2 major.minor. Fix: `.github/workflows/
+  pull_request.yml` reads
+  `HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-...}`
+  for the exact version and downloads from
+  `https://msedgedriver.microsoft.com/<version>/edgedriver_win64.zip`.
+  The old `msedgedriver.azureedge.net` CDN is deprecated — don't
+  restore it.
+
+- **tauri-driver child-process cleanup.** Symptom: second spec fails
+  with `can not listen to address: 127.0.0.1:4444`. Root cause: on
+  Windows, `child.kill('SIGTERM')` maps to `TerminateProcess` on the
+  tauri-driver PID only; msedgedriver + Edge remain and hold the
+  port. Fix: `taskkill /PID <pid> /T /F` in
+  `wdio.conf.ts::afterSession`. `/T` recurses the process tree, `/F`
+  forces termination.
+
+- **msedgedriver session URL stuck on `about:blank`.** Symptom:
+  `browser.getUrl()` returns `about:blank` even after the app has
+  navigated. Root cause: msedgedriver in attach mode always hands out
+  `about:blank` for the session's initial top-level browsing context,
+  regardless of what the app is showing in a different context. Fix:
+  `wdio.conf.ts::before` explicitly `browser.url('http://tauri.localhost/')`
+  to reattach. If the app ever grows a second webview (e.g. a
+  `DeviceControlWindow` route), this hook has to become window-aware.
+
+- **fake-adb doesn't speak the 5037 daemon protocol.** Symptom:
+  `[SYSTEM] spawn_adb_device_tracker` retry log every 2 s. Impact:
+  `device-list-changed` push events never fire in e2e — but
+  `refreshDevices()` still polls fake-adb via CLI, so specs asserting
+  on the grid still pass. If a future spec needs the push channel,
+  add a `daemon` subcommand to fake-adb that binds
+  `127.0.0.1:5037` and speaks the transport wire format. Deferred
+  until then.
+
+- **`npm ci` in `e2e/` must pass `--ignore-scripts`.** Otherwise
+  `edgedriver` / `geckodriver` postinstalls download real browser
+  drivers we don't use. Applied in
+  `.github/workflows/pull_request.yml`.
+
+- **`expect-webdriverio` peer version pinning.** `@wdio/globals@9`
+  requires `expect-webdriverio ^6.0.9`, not `^5.0.7` (which older
+  scaffolds ship). Aligned in `e2e/package.json`; re-check on wdio
+  major bumps.
+
+- **macOS is unsupported end-to-end.** Apple has no `WKWebViewDriver`
+  equivalent; `tauri-apps/tauri#7068` is the tracking issue. Local
+  dev on macOS uses Vitest + manual `npm run tauri dev` smoke tests.
+  Windows CI is the truth. Don't try to make tauri-driver work on
+  macOS — every previous attempt has burned a full day for zero
+  progress.
+
 ## Consequences
 
 ### Positive

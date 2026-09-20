@@ -9,7 +9,8 @@ name: E2E Flake Check
 #    short-lived investigative tool, not part of the merge gate.
 #  - GitHub Actions expressions have no `range()`; a fixed literal matrix
 #    plus per-step gating is the only supported shape for a variable-N
-#    fan-out (see docs/e2e-handover.md §1.4 P1.1).
+#    fan-out. See `docs/e2e.md::Flake sampling` for when to trigger this
+#    and how to read the artifacts.
 #
 # Usage: GitHub UI → Actions → "E2E Flake Check" → Run workflow → pick
 # `iterations` (1/3/5/10). All ten matrix legs are always spawned; the
@@ -163,8 +164,9 @@ jobs:
       # Medium integrity via gsudo — WebView2 ignores the
       # `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` env var in HIGH-integrity
       # processes, which is what windows-latest defaults to. See
-      # docs/e2e-handover.md §3.1. `winget install` + `sudo` MUST live in
-      # the same step (winget PATH is not inherited).
+      # ADR-010 §"Windows: integrity de-elevation required in CI".
+      # `winget install` + `sudo` MUST live in the same step (winget
+      # PATH is not inherited).
       - name: Run e2e specs (Medium integrity via gsudo)
         if: steps.gate.outputs.enabled == 'true'
         shell: pwsh
