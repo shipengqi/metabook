@@ -1,5 +1,12 @@
 mod commands;
-mod scrcpy;
+// `pub` so `src-tauri/tests/scrcpy_control_wire.rs` can import
+// `ScrcpyControlMsg` + `constant::MotionEvent*` for byte-for-byte
+// wire assertions. The crate is `rlib` + `staticlib` + `cdylib` and
+// isn't linked as a normal dependency by any external crate, so this
+// only widens visibility for the in-repo test target. See
+// docs/adr/ADR-010 §"Fake-scrcpy control socket is not planned" for
+// why the wire layer is tested here rather than through e2e.
+pub mod scrcpy;
 // PR-7: typed error surface. PR-18 completed the full command-layer
 // migration — every `#[tauri::command]` now returns `AppResult<T>`
 // with `Err` serialising to `{kind, message}`. See src/error.rs and
