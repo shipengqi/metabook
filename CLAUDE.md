@@ -138,8 +138,10 @@ Docs: `docs/ipc-surface.md` (authoritative Tauri command list), `docs/adr/`.
 - Manual smoke: `npm run tauri dev` + verify the three pillars per
   `docs/ipc-surface.md`.
 - **E2E**: `npm run e2e` — WebdriverIO + `tauri-driver` against the release
-  binary; `adb`/`scrcpy` swapped for fakes in `e2e/fake-bins/`. See
-  [ADR-010 §Conventions established](docs/adr/ADR-010-e2e-with-tauri-driver.md#conventions-established).
+  binary; `adb`/`scrcpy` swapped for fakes in `e2e/fake-bins/`. Day-to-day
+  operational guide (fixtures, PageObject rules, CI artifact reading) in
+  [`docs/e2e.md`](docs/e2e.md); rationale and operational gotchas in
+  [ADR-010](docs/adr/ADR-010-e2e-with-tauri-driver.md).
   Key rules:
   - `METABOOK_E2E=1` + `METABOOK_E2E_BIN_DIR=<abs>` reroutes `get_binary_path`.
   - **macOS unsupported** (no `WKWebViewDriver`); CI `e2e-windows` is the truth.

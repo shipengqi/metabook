@@ -117,9 +117,10 @@ export const config: WebdriverIO.Config = {
         timeout: 90_000,
         // Per-spec retry for msedgedriver / WebView2 session-churn flake.
         //
-        // Observed symptom (see docs/e2e-handover.md §"Flake baseline"):
-        // 1 spec in ~10 wedges on `BIDI RESULT ... "no such frame"`
-        // partway through waitForRoot / findElement, then times out at
+        // Observed symptom (see `docs/e2e.md::Flake sampling` for how
+        // to sample this): 1 spec in ~10 wedges on
+        // `BIDI RESULT ... "no such frame"` partway through
+        // waitForRoot / findElement, then times out at
         // the 90s mocha budget. The failure signature is always the
         // same "Browsing context is gone" error from the previous
         // session's teardown racing the new session's BIDI subscribe.
