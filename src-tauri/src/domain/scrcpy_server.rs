@@ -296,6 +296,7 @@ impl ScrcpyServer {
 
         // Free local port + random scid (must fit signed Java int).
         let port = find_free_port()?;
+        eprintln!("[scrcpy-server] {serial} port={port}");
         let scid: u32 = (std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -306,11 +307,17 @@ impl ScrcpyServer {
 
         // `adb forward tcp:PORT localabstract:scrcpy_<scid>`.
         // Spawn failure → SpawnFailed; non-zero exit → AdbCli.
+        eprintln!("[scrcpy-server] {serial} forward_tcp begin port={port}");
         let fwd = self
             .adb
             .forward_tcp(serial, port, &socket_name)
             .await
             .map_err(|e| AppError::SpawnFailed(format!("adb forward: {}", e)))?;
+        eprintln!(
+            "[scrcpy-server] {serial} forward_tcp done exit={:?} stderr={:?}",
+            fwd.status.code(),
+            String::from_utf8_lossy(&fwd.stderr).trim(),
+        );
         if !fwd.status.success() {
             return Err(AppError::AdbCli(format!(
                 "adb forward failed: {}",
@@ -324,11 +331,13 @@ impl ScrcpyServer {
         let owned = build_server_argv(&scid_param, opts);
         let argv: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
 
+        eprintln!("[scrcpy-server] {serial} spawn_shell begin");
         let server_child = self
             .adb
             .spawn_shell(serial, &argv)
             .await
             .map_err(|e| AppError::SpawnFailed(format!("Failed to start scrcpy-server: {}", e)))?;
+        eprintln!("[scrcpy-server] {serial} spawn_shell done");
 
         // Peek-probe connect loop. Same timeouts as pre-PR-12:
         // - 15s deadline overall,
@@ -343,9 +352,13 @@ impl ScrcpyServer {
         // immediately" means the JVM hasn't bound the accept socket
         // yet. (`TcpStream::peek` is an inherent method — no
         // `AsyncReadExt` import needed.)
+        eprintln!("[scrcpy-server] {serial} peek-probe begin port={port}");
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let mut attempts: u32 = 0;
         let tcp = loop {
+            attempts += 1;
             if std::time::Instant::now() >= deadline {
+                eprintln!("[scrcpy-server] {serial} peek-probe TIMEOUT after {attempts} attempts");
                 return Err(AppError::ScrcpyStartTimeout(port));
             }
             let s = match timeout(
@@ -355,7 +368,17 @@ impl ScrcpyServer {
             .await
             {
                 Ok(Ok(s)) => s,
-                _ => {
+                Ok(Err(e)) => {
+                    if attempts % 10 == 0 {
+                        eprintln!("[scrcpy-server] {serial} connect err (attempt {attempts}): {e}");
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+                Err(_) => {
+                    if attempts % 10 == 0 {
+                        eprintln!("[scrcpy-server] {serial} connect timeout (attempt {attempts})");
+                    }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }
@@ -367,7 +390,10 @@ impl ScrcpyServer {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     continue;
                 }
-                Ok(Ok(_)) | Ok(Err(_)) | Err(_) => break s,
+                Ok(Ok(_)) | Ok(Err(_)) | Err(_) => {
+                    eprintln!("[scrcpy-server] {serial} peek-probe OK on attempt {attempts}");
+                    break s;
+                }
             }
         };
 
