@@ -67,7 +67,12 @@ export default function AddDeviceDrawer({
                 <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} />
               </button>
             </BtnTooltip>
-            <button onClick={onClose} className="text-zinc-500 hover:text-white transition-colors">
+            {/* data-testid literal ("add-device-close") mirrors
+                e2e/helpers/testids.ts::testIds.addDeviceClose. Specs
+                need to close the drawer before interacting with the
+                bottom panel — the drawer's backdrop overlay
+                (z-40 fixed inset-0) covers the log tab. */}
+            <button data-testid="add-device-close" onClick={onClose} className="text-zinc-500 hover:text-white transition-colors">
               <X size={16} />
             </button>
           </div>
@@ -156,8 +161,12 @@ export default function AddDeviceDrawer({
                 <div className="flex gap-2">
                   <div className="relative flex-1">
                     <Wifi size={10} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-600" />
+                    {/* data-testid literals ("connect-ip-input" /
+                        "connect-btn") mirror e2e/helpers/testids.ts
+                        ::testIds.connectIpInput / .connectBtn. */}
                     <input
                       type="text"
+                      data-testid="connect-ip-input"
                       placeholder={t('sidebar.ipPlaceholder')}
                       value={connectIp}
                       onChange={e => setConnectIp(e.target.value)}
@@ -166,6 +175,7 @@ export default function AddDeviceDrawer({
                     />
                   </div>
                   <button
+                    data-testid="connect-btn"
                     onClick={() => handleConnect(connectIp)}
                     disabled={isRefreshing}
                     className="px-4 bg-zinc-800 hover:bg-primary text-zinc-400 hover:text-on-primary rounded-lg text-[10px] font-black uppercase transition-all active:scale-95 disabled:opacity-50"
@@ -204,8 +214,13 @@ export default function AddDeviceDrawer({
               <div className="space-y-2">
                 <span className="text-[9px] font-black uppercase text-zinc-500 tracking-widest border-b border-zinc-800/50 block pb-1.5">{t('sidebar.pairDeviceTitle')}</span>
                 <div className="grid grid-cols-2 gap-2">
+                  {/* data-testid literals ("pair-ip-input" /
+                      "pair-code-input" / "pair-btn") mirror
+                      e2e/helpers/testids.ts::testIds.pairIpInput /
+                      .pairCodeInput / .pairBtn. */}
                   <input
                     type="text"
+                    data-testid="pair-ip-input"
                     placeholder={t('sidebar.ipPortPlaceholder')}
                     value={pairIp}
                     onChange={e => setPairIp(e.target.value)}
@@ -213,6 +228,7 @@ export default function AddDeviceDrawer({
                   />
                   <input
                     type="text"
+                    data-testid="pair-code-input"
                     placeholder={t('sidebar.pairingCodePlaceholder')}
                     value={pairCode}
                     onChange={e => setPairCode(e.target.value)}
@@ -220,6 +236,7 @@ export default function AddDeviceDrawer({
                   />
                 </div>
                 <button
+                  data-testid="pair-btn"
                   onClick={async () => {
                     if (!pairIp || !pairCode || isRefreshing) return;
                     const res = await onPair(pairIp, pairCode);

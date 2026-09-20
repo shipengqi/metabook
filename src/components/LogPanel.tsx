@@ -93,7 +93,10 @@ const LogPanel = memo(({ logs, onClear, onAddLog, onRunCommand }: LogPanelProps)
             </div>
 
             {/* Terminal Body */}
-            <div ref={containerRef} className="flex-1 overflow-y-auto p-4 pt-2 custom-scrollbar bg-[radial-gradient(circle_at_top_left,_rgba(var(--primary-rgb),0.03),_transparent)]">
+            {/* data-testid literal ("log-panel-lines") mirrors
+                e2e/helpers/testids.ts::testIds.logPanelLines. Specs
+                pin on IP substrings + fake-adb literals here. */}
+            <div ref={containerRef} data-testid="log-panel-lines" className="flex-1 overflow-y-auto p-4 pt-2 custom-scrollbar bg-[radial-gradient(circle_at_top_left,_rgba(var(--primary-rgb),0.03),_transparent)]">
                 {logs.length === 0 ? (
                     <div className="h-full flex items-center justify-center">
                         <span className="text-[10px] text-zinc-700 font-bold uppercase tracking-widest animate-pulse">{t('logPanel.waitingForSequence')}</span>

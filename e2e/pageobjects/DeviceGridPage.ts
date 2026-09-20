@@ -13,8 +13,28 @@ class DeviceGridPage {
         return $(`[data-testid="${testIds.deviceGrid}"]`);
     }
 
+    /**
+     * Empty-state placeholder rendered when the frontend has zero
+     * devices in its list. Mutually exclusive with `grid`: exactly
+     * one of the two is present in the DOM at any time. Specs that
+     * expect zero devices MUST wait on this rather than on `grid`.
+     */
+    get emptyMarker() {
+        return $(`[data-testid="${testIds.deviceGridEmpty}"]`);
+    }
+
     get cards() {
         return $$('[data-testclass="device-card"]');
+    }
+
+    /**
+     * Cards whose DeviceCard renders `data-device-status="offline"`.
+     * `DeviceCard.tsx:136` emits this unconditionally on the root
+     * card <div>, so the selector is stable across mount cycles.
+     * Used by mixed-devices.spec.ts to pin "exactly one offline".
+     */
+    get offlineCards() {
+        return $$('[data-testclass="device-card"][data-device-status="offline"]');
     }
 
     cardOf(serial: string) {

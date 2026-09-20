@@ -26,6 +26,13 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import * as fs from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { fixtureFor } from './helpers/fixtures';
+import {
+    waitForRoot,
+    seedE2ELocalStorage,
+    readMetabookBootLog,
+    slugify,
+} from './helpers/browser';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const FAKE_BIN_DIR = path.join(REPO_ROOT, 'e2e/fake-bins/target/release');
@@ -125,11 +132,24 @@ export const config: WebdriverIO.Config = {
     // caps). We work around this by setting the two shim vars on the
     // *tauri-driver child's* env, so the inheritance chain
     // (tauri-driver → msedgedriver → metabook.exe) sees them.
-    beforeSession() {
+    //
+    // # Per-spec fixture (PR-G1)
+    //
+    // The `specs` array is populated by WDIO per session — with
+    // `maxInstances: 1`, one spec file per session, so `specs[0]` is
+    // the current spec file's absolute path. `fixtureFor()` maps the
+    // basename to a fake-adb fixture name and we inject it as
+    // `METABOOK_E2E_FIXTURE`. fake-adb re-reads this env on every
+    // invocation (each `adb …` is a new tokio Command), so any spec
+    // that adds an entry to `SPEC_FIXTURE_MAP` gets its fixture
+    // without further plumbing.
+    beforeSession(_config, _capabilities, specs: string[]) {
+        const fixture = fixtureFor(specs?.[0] ?? '');
         const childEnv = {
             ...process.env,
             METABOOK_E2E: '1',
             METABOOK_E2E_BIN_DIR: FAKE_BIN_DIR,
+            METABOOK_E2E_FIXTURE: fixture,
             LANG: 'C.UTF-8',
             TZ: 'UTC',
         };
@@ -148,7 +168,8 @@ export const config: WebdriverIO.Config = {
             `[e2e] tauri-driver spawn @ ${new Date().toISOString()}\n` +
             `[e2e]   TAURI_DRIVER_PATH=${TAURI_DRIVER_PATH}\n` +
             `[e2e]   APP_BINARY=${APP_BINARY}\n` +
-            `[e2e]   FAKE_BIN_DIR=${FAKE_BIN_DIR}\n\n`
+            `[e2e]   FAKE_BIN_DIR=${FAKE_BIN_DIR}\n` +
+            `[e2e]   METABOOK_E2E_FIXTURE=${fixture}\n\n`
         );
 
         tauriDriver = spawn(TAURI_DRIVER_PATH, [], {
@@ -243,91 +264,21 @@ export const config: WebdriverIO.Config = {
             console.error('[e2e] pre-nav failed:', e);
         }
 
-        // Wait for React to mount the FIRST time. We need to be on the
-        // tauri.localhost origin (so localStorage is scoped to it)
-        // AND have `executeScript` land in the real page, not a
-        // half-parsed intermediate context. `browser.url(...)` above
-        // returns once WebView2's pageLoadStrategy fires ('normal' =
-        // load event), but the underlying msedgedriver + WebView2
-        // attach path sometimes resolves that promise before React's
-        // first commit — the initial CI failure of PR-C was exactly
-        // this: window props injected AFTER `MultiDeviceProvider`'s
-        // `useState(() => ...)` already read undefined. Wait for
-        // #root to have children first so the origin + JS context is
-        // definitely settled.
-        const waitForRoot = async () => {
-            await b.waitUntil(
-                async () => {
-                    try {
-                        return (await b.executeAsync(
-                            'var done = arguments[arguments.length - 1];' +
-                            'try { var el = document.getElementById("root");' +
-                            '  done(!!(el && el.childElementCount > 0)); }' +
-                            'catch (_) { done(false); }'
-                        )) as boolean;
-                    } catch {
-                        // Mid-navigation script contexts throw; treat as "not ready".
-                        return false;
-                    }
-                },
-                {
-                    timeout: 45_000,
-                    interval: 250,
-                    timeoutMsg:
-                        'Metabook #root never rendered — the WebView2 page did not load its React app.',
-                }
-            );
-        };
-        await waitForRoot();
+        // Wait for React to mount the FIRST time. See
+        // `helpers/browser.ts::waitForRoot` for why we poll #root
+        // rather than trusting `browser.url(...)`'s resolution.
+        await waitForRoot(b);
 
-        // Inject e2e seam values into localStorage on the
-        // tauri.localhost origin, then reload so React re-mounts with
-        // the values in place. localStorage survives the reload;
-        // `window.*` properties would not, and injecting into `window`
-        // after the first mount is a no-op (see `services/e2e.ts`
-        // top-level docblock).
-        //
-        // Forward slashes work across Windows and POSIX — Rust's
-        // `Path::new` normalises either separator.
-        //
-        // Seam: all frontend e2e branches route through
+        // Inject e2e seam values (localStorage — survives reload).
+        // Forward slashes are cross-platform; Rust `Path::new` accepts
+        // either separator. Seam contract lives in
         // `src/services/e2e.ts` — see ADR-010 §"Frontend e2e branches".
         const scriptsDirForwardSlash = FIXTURES_SCRIPTS_DIR.replace(/\\/g, '/');
-        try {
-            await b.execute(function (scriptsDir: string) {
-                try {
-                    window.localStorage.setItem('__metabook_e2e__', '1');
-                    window.localStorage.setItem('__metabook_e2e_scripts_dir__', scriptsDir);
-                } catch (err) {
-                    // Any storage failure here is fatal for the spec,
-                    // but we can't throw from inside execute() —
-                    // surface it via console.error which is teed to
-                    // the tauri-driver log file in beforeSession.
-                    // eslint-disable-next-line no-console
-                    console.error('[e2e-inject] localStorage.setItem failed:', err);
-                }
-            }, scriptsDirForwardSlash);
-        } catch (e) {
-            console.error('[e2e] localStorage seed failed:', e);
-        }
-
-        // Force a reload so `MultiDeviceProvider`'s useState init
-        // (and any other `services/e2e.ts` consumer) reads the freshly
-        // seeded storage values. Prefer `location.reload()` over a
-        // second `browser.url(...)` because the latter drops the
-        // browser-tab history and interacts oddly with WebView2's
-        // custom-protocol resolver on some builds.
-        try {
-            await b.execute(function () {
-                window.location.reload();
-            });
-        } catch (e) {
-            console.error('[e2e] reload after seed failed:', e);
-        }
+        await seedE2ELocalStorage(b, scriptsDirForwardSlash);
 
         // Wait for React to mount the SECOND time. This mount observes
         // the seeded localStorage values.
-        await waitForRoot();
+        await waitForRoot(b);
     },
 
     afterTest: async function (test, _ctx, { passed }) {
@@ -336,7 +287,7 @@ export const config: WebdriverIO.Config = {
         const logsDir = path.join(__dirname, 'logs');
         fs.mkdirSync(screenshotDir, { recursive: true });
         fs.mkdirSync(logsDir, { recursive: true });
-        const name = `${test.parent}__${test.title}`.replace(/[^\w-]+/g, '_');
+        const name = slugify(test.parent, test.title);
 
         try {
             await browser.saveScreenshot(path.join(screenshotDir, `${name}.png`));
@@ -344,32 +295,20 @@ export const config: WebdriverIO.Config = {
             console.error('[e2e] saveScreenshot failed:', e);
         }
 
-        // Diagnostic dump: the CI failure "url stays about:blank" is
-        // hard to attribute without seeing what the app itself saw.
-        // Copy Metabook's boot snapshot (written by the Rust setup
-        // block when METABOOK_E2E=1) into the artifact dir, and
-        // record what wdio sees (URL + page source).
-        const bootSrc = path.join(
-            os.platform() === 'win32'
-                ? (process.env.TEMP || 'C:\\Windows\\Temp')
-                : os.tmpdir(),
-            'metabook-e2e-boot.log'
-        );
-        try {
-            if (fs.existsSync(bootSrc)) {
-                fs.copyFileSync(bootSrc, path.join(logsDir, `${name}__metabook-boot.log`));
-            }
-        } catch (e) {
-            console.error('[e2e] boot log copy failed:', e);
-        }
+        // Diagnostic dump: copy Metabook's boot snapshot (Rust setup
+        // block writes it under %TEMP% when METABOOK_E2E=1) plus
+        // record what wdio sees (URL + first 64KB page source). Both
+        // are the go-to artifacts when a CI run fails with "url
+        // stays about:blank".
+        readMetabookBootLog(logsDir, name);
 
         try {
             const url = await browser.getUrl();
             const source = await browser.getPageSource();
             // 64 KiB is enough to include the BottomPanel + ScriptPanel
             // subtree so failure snapshots contain the script-log
-            // area. 4 KB truncated at <head>. Local dev artifact only;
-            // CI upload is bounded elsewhere.
+            // area. Local dev artifact only; CI upload is bounded
+            // elsewhere.
             fs.writeFileSync(
                 path.join(logsDir, `${name}__wdio-view.log`),
                 `url=${url}\n\n=== pageSource (first 64KB) ===\n${source.slice(0, 65536)}\n`

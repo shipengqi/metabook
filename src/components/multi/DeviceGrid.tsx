@@ -34,7 +34,12 @@ export default function DeviceGrid({
   const { t } = useI18n();
   if (devices.length === 0) {
     return (
-      <div className="flex-1 flex items-center justify-center text-zinc-500 text-sm">
+      // data-testid literal ("device-grid-empty") mirrors
+      // e2e/helpers/testids.ts::testIds.deviceGridEmpty. Distinguishes
+      // "zero devices loaded" from "grid not yet mounted" — the main
+      // `device-grid` div is absent on this branch, so e2e specs
+      // asserting on the empty state need this marker.
+      <div data-testid="device-grid-empty" className="flex-1 flex items-center justify-center text-zinc-500 text-sm">
         {emptyMessage ?? t('multi.deviceGrid.noDevices')}
       </div>
     );

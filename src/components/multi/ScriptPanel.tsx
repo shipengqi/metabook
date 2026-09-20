@@ -110,6 +110,9 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
           {/* Run / Stop */}
           {isRunning ? (
             <button
+              // data-testid literal ("script-stop-btn") mirrors
+              // e2e/helpers/testids.ts::testIds.scriptStopBtn.
+              data-testid="script-stop-btn"
               className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border border-red-800 text-red-400 hover:bg-red-900/40 transition-all"
               onClick={stopScript}
             >

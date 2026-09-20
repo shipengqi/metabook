@@ -104,6 +104,9 @@ export default function MultiToolbar({
         cancelLabel={t('common.cancel')}
         actionLabel={t('sidebar.killAdb')}
         onAction={onKillAdb}
+        // data-testid literal ("kill-adb-confirm") mirrors
+        // e2e/helpers/testids.ts::testIds.killAdbConfirm.
+        actionTestid="kill-adb-confirm"
       />
 
       {(() => {
@@ -133,6 +136,9 @@ export default function MultiToolbar({
         disabled={!apiKeyValid}
         onClick={onAddDevice}
         variant="primary"
+        // data-testid literal ("add-device-btn") mirrors
+        // e2e/helpers/testids.ts::testIds.addDeviceBtn.
+        testid="add-device-btn"
       />
 
       <ToolbarButton
@@ -141,6 +147,9 @@ export default function MultiToolbar({
         disabled={false}
         onClick={() => setShowKillConfirm(true)}
         variant="red"
+        // data-testid literal ("kill-adb-btn") mirrors
+        // e2e/helpers/testids.ts::testIds.killAdb.
+        testid="kill-adb-btn"
       />
 
       <div className="w-px h-5 bg-zinc-700 mx-1" />
@@ -218,6 +227,7 @@ function ToolbarButton({
   variant = 'default',
   active,
   title,
+  testid,
 }: {
   icon: React.ReactNode;
   label: string;
@@ -226,6 +236,13 @@ function ToolbarButton({
   variant?: 'default' | 'green' | 'red' | 'primary';
   active?: boolean;
   title?: string;
+  /**
+   * Optional `data-testid` value forwarded to the inner `<button>`.
+   * Kept out of the production CSS surface (see ADR-010) — only e2e
+   * specs read this attribute. Consumers pass the kebab-case value
+   * directly; the constant lives in `e2e/helpers/testids.ts`.
+   */
+  testid?: string;
 }) {
   const base = 'flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-all border cursor-pointer disabled:cursor-not-allowed';
   const colors =
@@ -238,7 +255,13 @@ function ToolbarButton({
   // When disabled, browsers suppress `title` tooltips on the <button>. Wrap in
   // a <span> that carries the title so the reason shows on hover either way.
   const btn = (
-    <button className={`${base} ${colors}`} disabled={disabled} onClick={onClick} title={disabled ? undefined : title}>
+    <button
+      className={`${base} ${colors}`}
+      disabled={disabled}
+      onClick={onClick}
+      title={disabled ? undefined : title}
+      data-testid={testid}
+    >
       {icon}
       {label}
     </button>
