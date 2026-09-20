@@ -89,14 +89,14 @@ describe('pair-success — pair success triggers auto-connect', () => {
                 const txt = await lines.getText();
                 return (
                     txt.includes(`Successfully paired to ${PAIR_IP}`) &&
-                    txt.includes(`CONNECTED_XYZ ${CONNECT_IP}`)
+                    txt.includes(`connected to ${CONNECT_IP}`)
                 );
             },
             {
                 timeout: 30_000,
                 timeoutMsg:
                     `expected log to contain BOTH "Successfully paired to ${PAIR_IP}"` +
-                    ` AND "CONNECTED_XYZ ${CONNECT_IP}" (auto-connect chain)`,
+                    ` AND "connected to ${CONNECT_IP}" (auto-connect chain)`,
             },
         );
     });
