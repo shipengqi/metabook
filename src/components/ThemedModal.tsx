@@ -14,6 +14,15 @@ interface ThemedModalProps {
     showCancel?: boolean;
     cancelLabel?: string;
     onCancel?: () => void;
+    /**
+     * Optional `data-testid` forwarded to the action `<button>`.
+     * Kept off the modal container itself (backdrop-click closes the
+     * modal, so a spec that clicks the container would dismiss it
+     * rather than confirm it — the action button is the semantically
+     * meaningful target). Only e2e specs read this; production CSS
+     * MUST NOT select on `data-testid` (ADR-010).
+     */
+    actionTestid?: string;
 }
 
 export default function ThemedModal({
@@ -26,7 +35,8 @@ export default function ThemedModal({
     onAction,
     showCancel = false,
     cancelLabel = 'Cancel',
-    onCancel
+    onCancel,
+    actionTestid,
 }: ThemedModalProps) {
     if (!isOpen) return null;
 
@@ -122,6 +132,7 @@ export default function ThemedModal({
                             onClose();
                         }}
                         className={`${showCancel ? 'flex-1' : 'w-full'} py-2 bg-primary text-on-primary rounded-xl text-xs font-semibold transition-all active:scale-95 shadow-[0_6px_20px_-4px_rgba(139,92,246,0.3)]`}
+                        data-testid={actionTestid}
                     >
                         {actionLabel}
                     </button>

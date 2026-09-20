@@ -61,6 +61,9 @@ export default function BottomPanel({
           onClick={() => { setActiveTab('log'); if (collapsed) toggleCollapsed(); }}
           icon={<Terminal size={11} />}
           label={t('multi.bottomPanel.systemLogs')}
+          // data-testid literal ("bottom-tab-log") mirrors
+          // e2e/helpers/testids.ts::testIds.bottomTabLog.
+          testid="bottom-tab-log"
         />
         <div className="flex-1" />
         <button
