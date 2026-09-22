@@ -254,7 +254,7 @@ jobs:
 
       - name: Upload screenshots on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-screenshots
           path: e2e/screenshots/
@@ -266,7 +266,7 @@ jobs:
       # failure) so we can compare pass runs to fail runs.
       - name: Upload tauri-driver logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-tauri-driver-logs
           path: e2e/logs/

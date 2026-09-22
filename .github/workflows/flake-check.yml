@@ -181,7 +181,7 @@ jobs:
       # collide.
       - name: Upload screenshots on failure
         if: steps.gate.outputs.enabled == 'true' && failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-screenshots-iter${{ matrix.iteration }}
           path: e2e/screenshots/
@@ -189,7 +189,7 @@ jobs:
 
       - name: Upload tauri-driver logs
         if: steps.gate.outputs.enabled == 'true' && always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-tauri-driver-logs-iter${{ matrix.iteration }}
           path: e2e/logs/
