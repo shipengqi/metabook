@@ -24,7 +24,7 @@
     "@tailwindcss/postcss": "4.3.3",
     "@tauri-apps/api": "2.11.1",
     "@tauri-apps/plugin-dialog": "2.7.3",
-    "lucide-react": "1.48.0",
+    "lucide-react": "1.55.0",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },
