@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import DeviceCard from './DeviceCard';
 import type { DeviceStatus } from '../../types/multiDevice';
 import { useI18n } from '../../i18n';
@@ -17,7 +18,7 @@ interface DeviceGridProps {
   emptyMessage?: string;
 }
 
-export default function DeviceGrid({
+const DeviceGrid = memo(function DeviceGrid({
   devices,
   onlineDevices,
   runningDevices,
@@ -71,4 +72,6 @@ export default function DeviceGrid({
       </div>
     </div>
   );
-}
+});
+
+export default DeviceGrid;

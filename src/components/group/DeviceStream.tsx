@@ -45,7 +45,7 @@ interface Props {
   onListenerReady?: () => void;
 }
 
-export default function DeviceStream({
+function DeviceStream({
   device,
   broadcastTargets,
   config,
@@ -73,13 +73,20 @@ export default function DeviceStream({
   const [restartTick, setRestartTick] = React.useState(0);
 
   // Serialize config so any change (deep or shallow) triggers a fresh
-  // start/stop cycle. Kept out of the render body for clarity.
-  const configKey = JSON.stringify(config);
+  // start/stop cycle. Memoized so that the value is only recomputed
+  // when `config` changes reference (parent must pass a stable object
+  // or PREVIEW_CONFIG constant to avoid spurious restarts).
+  const configKey = React.useMemo(() => JSON.stringify(config), [config]);
 
   React.useEffect(() => {
     if (!canvasRef.current) return;
     const canvas = canvasRef.current;
-    const ctx = canvas.getContext('2d');
+    // `desynchronized: true` lets the browser composite the canvas on a
+    // separate thread from the main JS thread, reducing input latency and
+    // eliminating frame-rate coupling to the main render loop.
+    // `willReadFrequently: false` (the default) is the right choice here
+    // because we only write via drawImage; we never read pixels back.
+    const ctx = canvas.getContext('2d', { desynchronized: true });
     if (!ctx) return;
 
     let cancelled = false;
@@ -343,6 +350,10 @@ export default function DeviceStream({
     </div>
   );
 }
+
+// React.memo prevents re-renders when props haven't changed (stable refs from parent).
+// The key dep for the stream useEffect is configKey/restartTick/device — not the component.
+export default React.memo(DeviceStream);
 
 /** Hardcoded low-res preview settings — used by DeviceCard for grid thumbnails. */
 export const PREVIEW_CONFIG: StreamConfig = {

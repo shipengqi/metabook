@@ -22,7 +22,7 @@ interface MultiToolbarProps {
 
 type OpStatus = { state: 'idle' } | { state: 'loading'; label: string } | { state: 'done'; ok: boolean; msg: string };
 
-export default function MultiToolbar({
+function MultiToolbar({
   selectedCount,
   selectedDevices,
   masterDevice,
@@ -218,6 +218,9 @@ export default function MultiToolbar({
     </div>
   );
 }
+
+// React.memo prevents toolbar re-renders when unrelated parent state changes.
+export default React.memo(MultiToolbar);
 
 function ToolbarButton({
   icon,

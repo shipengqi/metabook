@@ -196,7 +196,10 @@ pub fn png_to_jpeg(png: &[u8], quality: u8, max_width: u32) -> Result<Vec<u8>, S
         img
     };
 
-    let mut buf = Vec::new();
+    // Heuristic pre-size: JPEG output is typically smaller than PNG input,
+    // so len/2 is a reasonable initial capacity (floor 8 KiB).
+    let estimated_capacity = std::cmp::max(8192, png.len() / 2);
+    let mut buf = Vec::with_capacity(estimated_capacity);
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
     encoder
         .encode_image(&img)

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo, useCallback } from 'react';
 import { Settings, RefreshCw, Wifi, Trash2, Monitor, Star } from 'lucide-react';
 import type { DeviceStatus } from '../../types/multiDevice';
 import { useI18n } from '../../i18n';
@@ -85,7 +85,7 @@ function ReconnectModal({ serial, onClose, onReconnect }: {
   );
 }
 
-export default function DeviceCard({
+const DeviceCard = memo(function DeviceCard({
   serial,
   status,
   isSelected,
@@ -119,6 +119,21 @@ export default function DeviceCard({
 
   const targets = broadcastTargets ?? [serial];
 
+  // Stable callback for onListenerReady so that DeviceStream doesn't
+  // restart when DeviceCard re-renders due to selection/master changes.
+  const handleListenerReady = useCallback(() => {
+    // Force a fresh IDR keyframe now that the decoder is ready.
+    // Avoids a race where the server sent the first keyframe before
+    // the frontend VideoDecoder was fully configured.
+    tauri.resetDeviceVideo(serial).catch(console.error);
+  }, [tauri, serial]);
+
+  const handleReconnectClose = useCallback(() => setReconnectOpen(false), []);
+  const handleReconnectOpen = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    setReconnectOpen(true);
+  }, []);
+
   const statusColor =
     status === 'mirroring' ? 'bg-green-500' :
     status === 'idle' ? 'bg-zinc-500' :
@@ -149,12 +164,7 @@ export default function DeviceCard({
             broadcastTargets={targets}
             config={PREVIEW_CONFIG}
             interactive={false}
-            onListenerReady={() => {
-              // Force a fresh IDR keyframe now that the decoder is ready.
-              // Avoids a race where the server sent the first keyframe before
-              // the frontend VideoDecoder was fully configured.
-              tauri.resetDeviceVideo(serial).catch(console.error);
-            }}
+            onListenerReady={handleListenerReady}
           />
         ) : (
           <div className="w-full h-full flex items-center justify-center text-zinc-700">
@@ -209,7 +219,7 @@ export default function DeviceCard({
               <button
                 className="text-amber-400 hover:text-amber-300 transition-colors p-0.5"
                 title={t('multi.deviceCard.reconnect')}
-                onClick={(e) => { e.stopPropagation(); setReconnectOpen(true); }}
+                onClick={handleReconnectOpen}
               >
                 <RefreshCw size={12} />
               </button>
@@ -231,10 +241,12 @@ export default function DeviceCard({
     {reconnectOpen && (
       <ReconnectModal
         serial={serial}
-        onClose={() => setReconnectOpen(false)}
+        onClose={handleReconnectClose}
         onReconnect={onReconnect}
       />
     )}
     </>
   );
-}
+});
+
+export default DeviceCard;

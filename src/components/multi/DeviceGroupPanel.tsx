@@ -25,7 +25,7 @@
  * further would create a stateful sub-component with its own duplicated
  * command routing, which isn't worth it.
  */
-import { useState } from 'react';
+import { memo, useCallback, useState } from 'react';
 import type { DeviceGroup } from '../../types/multiDevice';
 import { AllDevicesList } from './_group-panel/AllDevicesList';
 import { GroupList } from './_group-panel/GroupList';
@@ -61,7 +61,7 @@ interface DeviceGroupPanelProps {
     allDevices: string[];
 }
 
-export default function DeviceGroupPanel({
+const DeviceGroupPanel = memo(function DeviceGroupPanel({
     devices,
     runningDevices,
     selectedDevices,
@@ -94,45 +94,78 @@ export default function DeviceGroupPanel({
     const allSelected =
         selectableDevices.length > 0 && selectableDevices.every((d) => selectedDevices.has(d));
 
-    const handleToggleSelectAll = () => {
+    const handleToggleSelectAll = useCallback(() => {
         if (allSelected) onClearSelection();
         else onSelectAll(selectableDevices);
-    };
+    }, [allSelected, onClearSelection, onSelectAll, selectableDevices]);
 
-    const handleGroupNameSave = (name: string) => {
+    const handleGroupNameSave = useCallback((name: string) => {
         if (!groupNameModal) return;
         if (groupNameModal.mode === 'create') {
             onCreateGroup(name);
         } else if (groupNameModal.groupId) {
             onRenameGroup(groupNameModal.groupId, name);
         }
-    };
+    }, [groupNameModal, onCreateGroup, onRenameGroup]);
 
-    const handleDeleteConfirm = () => {
+    const handleDeleteConfirm = useCallback(() => {
         if (!confirmDeleteModal) return;
         onDeleteGroup(confirmDeleteModal.groupId);
         setConfirmDeleteModal(null);
-    };
+    }, [confirmDeleteModal, onDeleteGroup]);
 
-    const handleRemoveConfirm = () => {
+    const handleRemoveConfirm = useCallback(() => {
         if (!confirmRemoveModal) return;
         onRemoveFromGroup(confirmRemoveModal.groupId, confirmRemoveModal.serial);
         setConfirmRemoveModal(null);
-    };
+    }, [confirmRemoveModal, onRemoveFromGroup]);
 
-    const handleAddConfirm = () => {
+    const handleAddConfirm = useCallback(() => {
         if (!confirmAddModal) return;
         onAddToGroup(confirmAddModal.groupId, confirmAddModal.serial);
         setConfirmAddModal(null);
-    };
+    }, [confirmAddModal, onAddToGroup]);
 
-    const handleBatchAddConfirm = () => {
+    const handleBatchAddConfirm = useCallback(() => {
         if (!confirmBatchAddModal) return;
         confirmBatchAddModal.serials.forEach((serial) =>
             onAddToGroup(confirmBatchAddModal.groupId, serial),
         );
         setConfirmBatchAddModal(null);
-    };
+    }, [confirmBatchAddModal, onAddToGroup]);
+
+    // Stable callbacks for GroupList — only recreated when their captured
+    // state setter changes (i.e. never after mount).
+    const handleRequestRename = useCallback((groupId: string, initialName: string) =>
+        setGroupNameModal({ mode: 'rename', groupId, initialName }),
+    []);
+    const handleRequestDelete = useCallback((groupId: string, groupName: string) =>
+        setConfirmDeleteModal({ groupId, groupName }),
+    []);
+    const handleRequestCreate = useCallback(() =>
+        setGroupNameModal({ mode: 'create', initialName: '' }),
+    []);
+    const handleGroupListRequestRemove = useCallback((groupId: string, groupName: string, serial: string) =>
+        setConfirmRemoveModal({ groupId, groupName, serial }),
+    []);
+
+    // Stable callbacks for AllDevicesList.
+    const handleAllListRequestRemove = useCallback((groupId: string, groupName: string, serial: string) =>
+        setConfirmRemoveModal({ groupId, groupName, serial }),
+    []);
+    const handleAllListRequestAdd = useCallback((groupId: string, groupName: string, serial: string) =>
+        setConfirmAddModal({ groupId, groupName, serial }),
+    []);
+    const handleAllListRequestBatchAdd = useCallback((groupId: string, groupName: string, serials: string[]) =>
+        setConfirmBatchAddModal({ groupId, groupName, serials }),
+    []);
+
+    // Modal close/cancel callbacks.
+    const handleCloseGroupName = useCallback(() => setGroupNameModal(null), []);
+    const handleCancelDelete = useCallback(() => setConfirmDeleteModal(null), []);
+    const handleCancelRemove = useCallback(() => setConfirmRemoveModal(null), []);
+    const handleCancelAdd = useCallback(() => setConfirmAddModal(null), []);
+    const handleCancelBatchAdd = useCallback(() => setConfirmBatchAddModal(null), []);
 
     const stagedForAdd = activeGroup
         ? [...selectedDevices].filter((s) => !activeGroup.deviceSerials.includes(s))
@@ -157,16 +190,10 @@ export default function DeviceGroupPanel({
                 onToggleSelect={onToggleSelect}
                 onSelectAll={onSelectAll}
                 onSetActiveGroup={onSetActiveGroup}
-                onRequestRename={(groupId, initialName) =>
-                    setGroupNameModal({ mode: 'rename', groupId, initialName })
-                }
-                onRequestDelete={(groupId, groupName) =>
-                    setConfirmDeleteModal({ groupId, groupName })
-                }
-                onRequestCreate={() => setGroupNameModal({ mode: 'create', initialName: '' })}
-                onRequestRemove={(groupId, groupName, serial) =>
-                    setConfirmRemoveModal({ groupId, groupName, serial })
-                }
+                onRequestRename={handleRequestRename}
+                onRequestDelete={handleRequestDelete}
+                onRequestCreate={handleRequestCreate}
+                onRequestRemove={handleGroupListRequestRemove}
             />
 
             <AllDevicesList
@@ -178,35 +205,31 @@ export default function DeviceGroupPanel({
                 activeGroupId={activeGroupId}
                 stagedForAdd={stagedForAdd}
                 onToggleSelect={onToggleSelect}
-                onRequestRemove={(groupId, groupName, serial) =>
-                    setConfirmRemoveModal({ groupId, groupName, serial })
-                }
-                onRequestAdd={(groupId, groupName, serial) =>
-                    setConfirmAddModal({ groupId, groupName, serial })
-                }
-                onRequestBatchAdd={(groupId, groupName, serials) =>
-                    setConfirmBatchAddModal({ groupId, groupName, serials })
-                }
+                onRequestRemove={handleAllListRequestRemove}
+                onRequestAdd={handleAllListRequestAdd}
+                onRequestBatchAdd={handleAllListRequestBatchAdd}
             />
 
             <GroupPanelModals
                 existingGroupNames={deviceGroups.map((g) => g.name)}
                 groupNameModal={groupNameModal}
-                onCloseGroupName={() => setGroupNameModal(null)}
+                onCloseGroupName={handleCloseGroupName}
                 onSaveGroupName={handleGroupNameSave}
                 confirmDelete={confirmDeleteModal}
-                onCancelDelete={() => setConfirmDeleteModal(null)}
+                onCancelDelete={handleCancelDelete}
                 onConfirmDelete={handleDeleteConfirm}
                 confirmRemove={confirmRemoveModal}
-                onCancelRemove={() => setConfirmRemoveModal(null)}
+                onCancelRemove={handleCancelRemove}
                 onConfirmRemove={handleRemoveConfirm}
                 confirmAdd={confirmAddModal}
-                onCancelAdd={() => setConfirmAddModal(null)}
+                onCancelAdd={handleCancelAdd}
                 onConfirmAdd={handleAddConfirm}
                 confirmBatchAdd={confirmBatchAddModal}
-                onCancelBatchAdd={() => setConfirmBatchAddModal(null)}
+                onCancelBatchAdd={handleCancelBatchAdd}
                 onConfirmBatchAdd={handleBatchAddConfirm}
             />
         </div>
     );
-}
+});
+
+export default DeviceGroupPanel;
