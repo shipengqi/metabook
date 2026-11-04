@@ -102,7 +102,11 @@ jobs:
       - name: Build Check
         run: npm run tauri build -- --no-bundle
         env:
-          # Public, valueless regression canary; never use a key secret.
+          # Public, valueless REGRESSION CANARY — deliberately keeps the obsolete
+          # VITE_ prefix to prove no Vite-exposed env var leaks into the bundle
+          # (check-api-key-bundle.mjs scans for this exact string). NOT config:
+          # the only real configuration variable is METABOOK_VALIDATE_URL below.
+          # Never use a key secret here.
           VITE_API_KEY: metabook-public-canary-not-a-credential-2026
           METABOOK_E2E: '1'
           METABOOK_E2E_VALIDATE_URL: http://127.0.0.1:9/release-override-canary

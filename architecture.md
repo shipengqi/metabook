@@ -2,7 +2,15 @@
 
 日期：2026-11-03。替换工作区上一轮性能优化设计；本轮仅设计当前功能，架构角色不实现业务代码。
 
-## 1. 现状与影响范围
+> **后续实现状态（2026-11-04）**：本设计已落地。当前唯一配置变量是
+> `METABOOK_VALIDATE_URL`；`VITE_VALIDATE_URL` / `VITE_API_KEY` 已从运行代码、
+> CI 配置和 `.env.example` 中移除（仅保留一个公开无价值的回归 canary）。
+> 与本文第 3 节的两点差异：① `src-tauri/build.rs` 现支持从仓库根 `.env`
+> 自动加载该变量，本地 dev 无需手动 export，CI 的 `vars.METABOOK_VALIDATE_URL`
+> 仍优先；② `endpoint()` 现同时接受 http/https，不再强制生产 HTTPS（HTTP
+> 明文传输 key，由部署方承担传输安全）。详见 `README.md` 与 `ADR-011`。
+
+## 1. 迁移前基线（历史快照，非当前状态）
 
 项目为 React 19 / TypeScript / Vite 8 + Tauri 2 / Rust 桌面应用，支持 Windows、macOS、Linux（AppImage/NixOS）。没有项目内独立 HTTP 服务：“后端”是 Rust command/domain 层及外部校验服务。
 
@@ -26,11 +34,11 @@ CredentialStore trait 只在 Rust domain 提供 read/write/delete；生产 Keyri
 
 ## 3. 可信校验地址与网络
 
-将非敏感 URL 从 VITE_VALIDATE_URL 迁移为 Rust 编译配置 METABOOK_VALIDATE_URL。src-tauri/build.rs 添加 rerun-if-env-changed 并传给 Rust 编译期配置；CI 使用 vars.METABOOK_VALIDATE_URL，不再消费 API key secret。开发者在启动 Tauri 前导出该变量；.env.example 仅记录非敏感 URL，并明确 Vite .env 不会自动被 Cargo 读取。用户 UI 不增加地址管理，后端不接受前端传入任意 URL。
+将非敏感 URL 从 VITE_VALIDATE_URL 迁移为 Rust 编译配置 METABOOK_VALIDATE_URL。src-tauri/build.rs 添加 rerun-if-env-changed 并传给 Rust 编译期配置；CI 使用 vars.METABOOK_VALIDATE_URL，不再消费 API key secret。用户 UI 不增加地址管理，后端不接受前端传入任意 URL。**（实现补充：build.rs 另加 `rerun-if-changed=../.env`，在本地未 export 时从仓库根 `.env` 读取，CI 的显式 export 优先，因此本地 dev 无需手动导出。）**
 
-生产仅允许 HTTPS、无 userinfo/query/fragment 的固定完整地址；禁止任何重定向，连接 5 秒、请求总超时 10 秒，保留系统 TLS 验证。保留 GET、X-API-Key、2xx 成功约定；401/403 是无效 key，429/5xx/3xx/其他非 2xx 是服务异常。忽略正文，不读取、不返回、不记录；网络错误不使用 reqwest 原始字符串。没有 key 时零网络请求。
+固定完整地址、无 userinfo/query/fragment、禁止控制字符和反斜杠、必须有 host；禁止任何重定向，连接 5 秒、请求总超时 10 秒，HTTPS 保留系统 TLS 验证。保留 GET、X-API-Key、2xx 成功约定；401/403 是无效 key，429/5xx/3xx/其他非 2xx 是服务异常。忽略正文，不读取、不返回、不记录；网络错误不使用 reqwest 原始字符串。没有 key 时零网络请求。**（实现补充：协议从「仅 HTTPS」放宽为 http/https 均可；HTTP 会明文传输 X-API-Key，仅限可信网络，由部署方承担传输安全。）**
 
-**BLOCKED（真实服务联调和发布）**：仓库仅有 /api/apikeys/validate 示例和 CI secret 引用，没有可确认的真实 URL/服务实现。部署方需提供非敏感 HTTPS 地址并确认 GET、X-API-Key、2xx/401/403 约定。实现及模拟服务验证可先完成；缺失/不安全 URL 返回配置错误，不能编造地址或声称真实服务已验收。
+真实服务联调和发布需部署方提供非敏感完整地址并确认 GET、X-API-Key、2xx/401/403 约定。实现及模拟服务验证可先完成；缺失/不安全 URL 返回配置错误，不能编造地址或声称真实服务已验收。**（实现补充：CI 现通过 `vars.METABOOK_VALIDATE_URL` 在构建步骤注入，不再是 secret 引用。）**
 
 ## 4. 模块和文件
 

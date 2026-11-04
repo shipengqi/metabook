@@ -34,17 +34,34 @@ cannot mark the replacement credential valid. Snapshots do not perform network r
 
 ## Trusted endpoint and build contract
 
-Export non-sensitive METABOOK_VALIDATE_URL before invoking Cargo/Tauri. build.rs declares
-rerun-if-env-changed and passes the value to Rust; Vite .env loading does not configure Cargo.
-CI uses vars.METABOOK_VALIDATE_URL and never consumes a fixed API key secret. Missing URL
-permits builds but validation returns api_key_endpoint_not_configured. Production requires
-HTTPS with no userinfo, query or fragment; GET/X-API-Key, redirects disabled, connect 5s,
-total 10s, system TLS verification. Headers are sensitive; response bodies are never read.
-Only fixed safe error codes and HTTP status numbers cross IPC. No key environment variable.
+METABOOK_VALIDATE_URL is the single source of truth. build.rs declares
+rerun-if-env-changed and rerun-if-changed for the repo-root .env, then bakes the
+value into Rust via cargo:rustc-env / env!(). Production CI exports
+vars.METABOOK_VALIDATE_URL in the build step; local development is read from the
+gitignored .env automatically. An exported non-empty value wins over the file.
+CI never consumes a fixed API key secret. A missing URL still builds but validation
+returns api_key_endpoint_not_configured.
 
-Deployment must provide the real full HTTPS address and confirm GET, X-API-Key, 2xx success,
-401/403 invalid semantics. No real service implementation/address was supplied; localhost
-mock tests cannot stand in for release acceptance. The /api/apikeys/validate path is only an example.
+The name intentionally has **no `VITE_` prefix**. Before this migration the frontend
+read `import.meta.env.VITE_VALIDATE_URL` / `VITE_API_KEY` and passed both as IPC
+arguments to `validate_api_key(key, url)`. Vite's env mechanism only feeds the JS
+bundle and is invisible to Cargo; a `VITE_`-prefixed name would still leave Cargo
+with an empty URL while exposing the address in the frontend bundle. Both key and
+URL now live in Rust (credential store / compile-time env), and the IPC takes no
+arguments. The same repo-root `.env` file is read by two consumers: Vite picks up
+only `VITE_`-prefixed entries, build.rs picks up only `METABOOK_VALIDATE_URL`, so
+the address never reaches the frontend. `VITE_API_KEY` survives solely as the
+public, worthless regression canary described below.
+
+Both http and https absolute URLs are accepted (http sends the key in plaintext;
+the deployment owner owns transport security). No userinfo, query or fragment, no
+control characters or backslashes, and a host is required. GET/X-API-Key, redirects
+disabled, connect 5s, total 10s, system TLS verification for HTTPS. Headers are
+sensitive; response bodies are never read. Only fixed safe error codes and HTTP
+status numbers cross IPC. No key environment variable.
+
+Deployment must provide the real full address and confirm GET, X-API-Key, 2xx success,
+401/403 invalid semantics. The /api/apikeys/validate path is only an example.
 
 ## Frontend/E2E handoff
 
@@ -58,7 +75,7 @@ Only cfg(debug_assertions) and the presence of METABOOK_E2E enable the API key o
 
 - METABOOK_E2E_VALIDATE_URL: runtime http://127.0.0.1:<port>/<path> or
   http://[::1]:<port>/<path>, no userinfo/query/fragment. No hostname or other loopback aliases.
-  If supplied but invalid, validation fails closed. If absent, the compiled HTTPS URL is used.
+  If supplied but invalid, validation fails closed. If absent, the compiled URL is used.
 - METABOOK_E2E_CREDENTIAL_NAMESPACE: required for debug E2E storage, 1–64 ASCII
   letters/digits/hyphen/underscore. Item service=com.kb.metabook.e2e.<namespace>,
   account=user-api-key. Missing/invalid namespace refuses storage access and never falls
@@ -69,8 +86,12 @@ Release does not compile environment reads for either override. The public bundl
 checks dist (including maps) and executables for a valueless VITE_API_KEY canary; --release
 also rejects override variable names and the public override canary. Failure prints paths
 only, including missing/unreadable paths. PR build-check builds with these public canaries
-then scans. Release scans before the existing draft can be manually published. Frontend
-must remove its old VITE_API_KEY reference before the canary regression check passes.
+then scans. Release scans before the existing draft can be manually published.
+
+`VITE_API_KEY` is deliberately retained **only** as a regression canary: its value is
+public and worthless, and the scan proves that no Vite-prefixed env var is ever baked
+into the frontend bundle. It is not application configuration. The frontend has no
+`VITE_*` reads; the only real configuration variable is `METABOOK_VALIDATE_URL`.
 
 ## Verification limitations
 

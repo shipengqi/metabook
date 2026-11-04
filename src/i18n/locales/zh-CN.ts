@@ -41,7 +41,7 @@ export const zhCN: Translations = {
     "config_error": "校验服务配置错误",
     "scriptReason": "请先选择脚本和至少一台在线目标设备。",
     "errors": {
-        "format": "请输入 1–4096 个可打印 ASCII 字符，内部不能有空白；首尾 ASCII 空白会被移除。",
+        "format": "API key 格式不正确：请使用 1–4096 个非空白 ASCII 字符（0x21–0x7E）。",
         "invalid": "API key 无效或已撤销",
         "network": "网络不可用或请求超时，请保留已保存的密钥并重试。",
         "service": "服务繁忙或暂不可用，请稍后重试。",

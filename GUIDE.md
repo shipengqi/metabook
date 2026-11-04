@@ -38,7 +38,7 @@
 
 应用不再在打包时嵌入固定密钥。密钥按当前系统用户保存在 Windows 凭据管理器、macOS 钥匙串或 Linux Secret Service 中，不保存在安装目录、localStorage、AppImage 或 Nix store。应用更新或重新安装可复用该项，卸载不保证删除；需要清除时请在卸载前使用设置中的删除操作。
 
-Linux/NixOS 必须有用户会话 D-Bus 和已解锁的 Secret Service（GNOME Keyring 或支持 Secret Service 的 KWallet）。NixOS 可按桌面环境启用对应服务并配置 PAM/会话解锁；仅安装客户端库不足以提供凭据库。遇到存储访问提示时，请解锁、启用服务或允许授权后重试，应用不会降级成明文文件。若提示校验服务配置错误，请联系应用发布方提供已配置可信 HTTPS 地址的构建。
+Linux/NixOS 必须有用户会话 D-Bus 和已解锁的 Secret Service（GNOME Keyring 或支持 Secret Service 的 KWallet）。NixOS 可按桌面环境启用对应服务并配置 PAM/会话解锁；仅安装客户端库不足以提供凭据库。遇到存储访问提示时，请解锁、启用服务或允许授权后重试，应用不会降级成明文文件。若提示校验服务配置错误，请联系应用发布方提供已配置可信校验地址的构建（地址由发布方在打包时通过 METABOOK_VALIDATE_URL 注入，用户端无需也不能自行配置）。
 
 应用校验 key、脚本 backend.json 的服务配置和 OSS 上传凭据各自独立，不会互相自动导入。
 

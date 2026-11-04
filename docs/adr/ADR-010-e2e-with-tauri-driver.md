@@ -78,9 +78,13 @@ The frontend has ONE seam where e2e-injected state alters behaviour:
   folder-picker dialog.
 - **`isE2E()`** — `MultiDeviceProvider` OR-derives
   `apiKeyValid = apiKeyValid || isE2E()` so the Run-script gate
-  clears without requiring `VITE_API_KEY` / `VITE_VALIDATE_URL`
-  secrets or making a live HTTP request. `useApiKeyValidation`
-  itself is untouched.
+  clears without requiring a configured validation service or making
+  a live HTTP request. `useApiKeyValidation` itself is untouched.
+  *(Historical note: this originally read "without requiring
+  `VITE_API_KEY` / `VITE_VALIDATE_URL` secrets". Those variables are
+  obsolete; the only configuration variable is now
+  `METABOOK_VALIDATE_URL`. The E2E gate bypass was later removed in
+  favour of the real IPC/credential-store flow — see `docs/e2e.md`.)*
 
 The seam is deliberately narrow: NEW e2e-only frontend branches MUST
 go through helpers in `src/services/e2e.ts`, not inline

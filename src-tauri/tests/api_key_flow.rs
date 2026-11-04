@@ -321,7 +321,6 @@ async fn http_status_contract_headers_redirect_and_body_secrecy() {
 async fn unsafe_urls_and_network_errors_are_safe() {
     for url in [
         "",
-        "http://example.com/validate",
         "https://u:p@example.com",
         "https://@example.com",
         "https://example.com?a=b",
@@ -330,7 +329,7 @@ async fn unsafe_urls_and_network_errors_are_safe() {
         "not a url",
         "https://example.com\n",
     ] {
-        let validator = HttpKeyValidator::for_https_endpoint(url);
+        let validator = HttpKeyValidator::for_configured_endpoint(url);
         let error = wire(
             validator
                 .validate("reflected-secret-canary")

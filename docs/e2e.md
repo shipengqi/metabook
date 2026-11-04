@@ -48,7 +48,12 @@ WDIO logLevel is silent and native driver protocol output is drained without bei
 
 Windows Credential Manager acceptance requires running npm run e2e on Windows with tauri-driver and msedgedriver installed. macOS has no WKWebViewDriver; manually smoke-test the UI, actual Keychain authorization and process restart. Linux requires checking unlocked, locked, and absent Secret Service states. Vitest fake-client coverage and harness type-checking do not establish those platform flows.
 
-For normal development/builds, export the public METABOOK_VALIDATE_URL before starting Tauri. Cargo does not automatically load Vite .env. A deployment-confirmed HTTPS URL is still required for real-service acceptance; the local harness does not validate the deployed service.
+For normal development, put the public METABOOK_VALIDATE_URL in the gitignored repo-root
+`.env`; `src-tauri/build.rs` loads it at compile time, so no shell export is needed.
+Production/CI exports `vars.METABOOK_VALIDATE_URL` in the build step instead, and that
+exported value takes precedence over `.env`. Both http and https are accepted; a
+deployment-confirmed address is still required for real-service acceptance, since the
+local harness does not validate the deployed service.
 
 ---
 

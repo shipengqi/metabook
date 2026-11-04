@@ -42,7 +42,7 @@ export const en = {
     "config_error": "Validation service configuration error",
     "scriptReason": "Select a script and at least one online target device.",
     "errors": {
-        "format": "Enter 1–4096 printable ASCII characters without internal spaces. Surrounding ASCII whitespace is removed.",
+        "format": "Invalid API key format: use 1–4096 non-whitespace ASCII characters (0x21–0x7E).",
         "invalid": "API key invalid or revoked",
         "network": "Network unavailable or request timed out. Keep your saved key and retry.",
         "service": "The service is busy or unavailable. Retry later.",

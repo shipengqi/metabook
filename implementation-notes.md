@@ -257,7 +257,7 @@ debug_assertions + METABOOK_E2E 存在时才读取 E2E URL/namespace；release �
 - src-tauri/src/commands/adb.rs：删除旧正文读取校验；commands/mod.rs 导出新模块；commands/wire.rs 重导出无密钥 DTO（ApiKeyOk 为原三字段类型别名）。
 - src-tauri/src/lib.rs：管理服务与注册新增 handlers。
 - src-tauri/tests/command_surface.rs、error_wire.rs：保留原检查，增加 command 参数/窗口/注册、无日志正文路径和错误形状检查。
-- .env.example：仅公开 URL，明确 Cargo 不加载 Vite .env。
+- .env.example：仅公开 URL，明确 Cargo 不加载 Vite .env。*(当时结论；2026-11-04 晚起 build.rs 已主动读取仓库根 `.env`，本地 dev 无需 export，CI 的显式注入仍优先。)*
 - .github/workflows/release.yml、pull_request.yml、flake-check.yml：删除固定 secret 注入、公开 URL、产物/扫描器回归步骤及必要 Linux 依赖。
 - implementation-notes.md：本次后端交付记录，保留原记录归档。
 
@@ -292,8 +292,14 @@ debug_assertions + METABOOK_E2E 存在时才读取 E2E URL/namespace；release �
 
 ## 集成待办与已知限制
 
-1. **BLOCKED 真实联调/发布配置**：未提供真实非敏感 HTTPS URL 或服务约定。部署方应配置 vars.METABOOK_VALIDATE_URL 并确认 GET/X-API-Key/2xx/401/403。没有编造地址；缺失地址构建成功、校验明确拒绝。
-2. **前端集成等待**：现有 hook/client 仍使用 VITE_API_KEY/VITE_VALIDATE_URL 与旧 validateApiKey(key,url)。由 frontend-developer 迁移四个 IPC、UI/密码清空、本地化/状态门控、删除 E2E valid bypass、E2E harness/spec 与 README/GUIDE/docs/e2e.md。当前 UI 不具备完整新流程；PR canary gate 会在迁移完成前故意失败。
+> **状态更新（2026-11-04 晚）**：以下为当时的阶段性记录。第 2 项「前端集成等待」
+> **已完成**——前端现只通过四个无参 IPC 走系统凭据库，`VITE_API_KEY` /
+> `VITE_VALIDATE_URL` 已从运行代码清除。此后又变更两点：`build.rs` 支持从仓库根
+> `.env` 自动加载 `METABOOK_VALIDATE_URL`（CI 的 export 仍优先），`endpoint()`
+> 放宽为 http/https 均可。当前规范见 `README.md` / `ADR-011` / `api-spec.md`。
+
+1. **真实联调/发布配置**：部署方应配置 vars.METABOOK_VALIDATE_URL 并确认 GET/X-API-Key/2xx/401/403。缺失地址构建成功、校验明确拒绝。
+2. **（已完成）前端集成**：hook/client 曾使用 VITE_API_KEY/VITE_VALIDATE_URL 与旧 validateApiKey(key,url)，现已迁移为四个无参 IPC、UI/密码清空、本地化/状态门控、删除 E2E valid bypass，并同步 E2E harness/spec 与文档。
 3. **平台验证**：macOS 隔离原生存储烟测已通过；实际桌面 UI/进程重启验收未执行。Windows 实际 Credential Manager/UI E2E 与 Linux Secret Service 已解锁/缺失/锁定尚未执行，本机无法代表这些平台。macOS 无 WKWebViewDriver。
 4. **严格检查既有问题**：全仓 fmt 与严格 Clippy 失败位置如上。未弱化原契约测试或引入全局 allow；隔离告警的 Clippy 通过只能证明没有新增告警，不能代替严格检查通过。
 5. **安全边界**：只对系统凭据静态存储提供保护；IPC 参数和运行中内存仍短暂有明文，不防同用户恶意进程。未返回/记录密钥片段、长度、指纹或正文。平台错误保守提示存储不可用；真实系统权限/锁定路径仍需各平台验证。

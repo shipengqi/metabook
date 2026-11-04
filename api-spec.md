@@ -87,7 +87,7 @@ Rust 新 DTO 使用 serde camelCase。不返回 key、片段、长度、指纹�
 
 ## 7. 外部 HTTP 校验与状态码
 
-路径为 METABOOK_VALIDATE_URL 的完整路径；/api/apikeys/validate 仅示例，未确认部署路径。方法 GET；无 query/body；X-API-Key: <当前或候选用户 key>。key 不进入 URL、环境变量或日志。生产 HTTPS，系统 TLS 验证，无重定向，连接 5 秒/总请求 10 秒，无内部重试，不读取正文。
+路径为 METABOOK_VALIDATE_URL 的完整路径；/api/apikeys/validate 仅示例，具体路径以部署方为准。方法 GET；无 query/body；X-API-Key: <当前或候选用户 key>。key 不进入 URL、环境变量或日志。允许 http 或 https 绝对地址（HTTPS 走系统 TLS 验证；HTTP 明文传输 key，仅限可信网络，由部署方承担传输安全）；仍需 host、禁止 userinfo/query/fragment/控制字符，无重定向，连接 5 秒/总请求 10 秒，无内部重试，不读取正文。地址由 build.rs 从 shell 环境变量或项目根 .env 在编译期注入，shell 值优先。
 
 | 响应/故障 | ApiKeyOk 或 AppError | validate 当前状态 |
 |---|---|---|
@@ -99,11 +99,11 @@ Rust 新 DTO 使用 serde camelCase。不返回 key、片段、长度、指纹�
 | DNS/连接/TLS 失败 | reject network / api_key_network_unavailable | network_error |
 | 超时 | reject timeout / api_key_validation_timeout | network_error |
 | URL 缺失 | reject invalidConfig / api_key_endpoint_not_configured | config_error |
-| URL 格式/HTTPS 等约束不符 | reject invalidConfig / api_key_endpoint_invalid | config_error |
+| URL 格式/协议等约束不符 | reject invalidConfig / api_key_endpoint_invalid | config_error |
 
 set 的错误映射相同，但只影响候选结果，不能更改原状态。不根据未知 JSON body 的 valid/message 判定成功；保持既有 2xx 语义。若真实服务另有语义，先协调更新规范。
 
-**BLOCKED**：部署方提供真实 HTTPS 地址并确认上述约定；仓库不包含远端服务实现。本地模拟服务可以完成客户端功能验证，不能替代真实联调。
+部署方需提供真实地址并确认上述约定；仓库不包含远端服务实现。本地模拟服务可以完成客户端功能验证，不能替代真实联调。
 
 ## 8. 错误与并发契约
 

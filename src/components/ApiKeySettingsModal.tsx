@@ -80,8 +80,7 @@ export default function ApiKeySettingsModal({ apiKey, onClose }: Props) {
                     <ApiKeyStatusText apiKey={apiKey} />
                     <form onSubmit={submit} className="space-y-4 mt-4">
                         <label htmlFor="api-key-input" className="block text-sm">{t('apiKey.input')}</label>
-                        <input ref={inputRef} id="api-key-input" data-testid="api-key-input" type="password" autoComplete="off" spellCheck={false} autoCapitalize="none" value={input} disabled={apiKey.busy} onChange={event => { setInput(event.target.value); setFormatError(false); }} aria-invalid={!!feedbackError} aria-describedby={'api-key-format' + (feedbackError ? ' api-key-error' : '')} className="w-full rounded-xl bg-transparent border border-zinc-600 px-3 py-2 focus:outline-primary" />
-                        <p id="api-key-format" className="text-xs text-zinc-400">{t('apiKey.errors.format')}</p>
+                        <input ref={inputRef} id="api-key-input" data-testid="api-key-input" type="password" autoComplete="off" spellCheck={false} autoCapitalize="none" value={input} disabled={apiKey.busy} onChange={event => { setInput(event.target.value); setFormatError(false); }} aria-invalid={!!feedbackError} aria-describedby={feedbackError ? 'api-key-error' : undefined} className="w-full rounded-xl bg-transparent border border-zinc-600 px-3 py-2 focus:outline-primary" />
                         <div aria-live="polite" role="status" data-testid="api-key-feedback">
                             {apiKey.busy && <p>{t('apiKey.waiting')}</p>}
                             {apiKey.candidateError && <p>{t('apiKey.candidate')}</p>}

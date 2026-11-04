@@ -188,6 +188,7 @@ fn endpoint(value: &str, loopback: bool) -> AppResult<Url> {
         .split_once("://")
         .map(|(_, s)| s.split('/').next().unwrap_or(s));
     let allowed = if loopback {
+        // Debug E2E harness: literal loopback hosts only. Tighter than production.
         value.starts_with("http://")
             && url.scheme() == "http"
             && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
@@ -198,7 +199,11 @@ fn endpoint(value: &str, loopback: bool) -> AppResult<Url> {
                     || raw.starts_with("[::1]:")
             })
     } else {
-        value.starts_with("https://") && url.scheme() == "https"
+        // Deployments may use either scheme (e.g. an internal HTTP service).
+        // Non-HTTPS traffic carries the key in plaintext; the deployment owner
+        // is responsible for transport security. Everything else stays strict.
+        (value.starts_with("https://") && url.scheme() == "https")
+            || (value.starts_with("http://") && url.scheme() == "http")
     };
     if !allowed
         || url.host_str().is_none()
@@ -237,7 +242,7 @@ impl HttpKeyValidator {
     pub fn for_loopback_test(value: &str) -> Self {
         Self::new(value, true)
     }
-    pub fn for_https_endpoint(value: &str) -> Self {
+    pub fn for_configured_endpoint(value: &str) -> Self {
         Self::new(value, false)
     }
 }
@@ -495,6 +500,12 @@ mod tests {
     #[test]
     fn trusted_endpoint_and_namespace_constraints() {
         assert!(endpoint("https://example.com/api/apikeys/validate", false).is_ok());
+        // Deployments may supply a plain HTTP endpoint; other guards still apply.
+        assert!(endpoint("http://116.62.202.132:8080/api/apikeys/validate", false).is_ok());
+        assert!(endpoint("http://example.com/api/apikeys/validate", false).is_ok());
+        assert!(endpoint("ftp://example.com", false).is_err());
+        assert!(endpoint("https://u:p@example.com", false).is_err());
+        assert!(endpoint("https://example.com?a=b", false).is_err());
         assert!(endpoint("http://[::1]:12345/validate", true).is_ok());
         assert!(endpoint("http://127.0.0.1:12345/validate", true).is_ok());
         for value in ["", "../user", "user.name", "space name", "非ASCII"] {
@@ -502,6 +513,22 @@ mod tests {
         }
         assert!(valid_namespace("run-123_worker_2"));
         assert!(!valid_namespace(&"x".repeat(65)));
+    }
+    #[test]
+    fn compiled_validate_url_is_usable_when_configured() {
+        // env!() is baked in by build.rs from either an exported CI variable or
+        // the repo-root .env. An empty value stays a deliberate config error.
+        let compiled = env!("METABOOK_VALIDATE_URL");
+        let parsed = endpoint(compiled, false);
+        if compiled.is_empty() {
+            assert!(parsed.is_err());
+        } else {
+            assert!(
+                compiled.starts_with("http://") || compiled.starts_with("https://"),
+                "compile-time URL must be an absolute http(s) address"
+            );
+            assert!(parsed.is_ok(), "compile-time URL failed endpoint checks");
+        }
     }
     #[test]
     fn keyring_errors_do_not_expose_underlying_material() {

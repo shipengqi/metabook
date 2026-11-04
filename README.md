@@ -22,13 +22,28 @@ A GUI for [scrcpy](https://github.com/Genymobile/scrcpy) built with Tauri v2, Re
 ### Build
 
 ```bash
-# Export the public HTTPS validation URL supplied by your deployment.
-# METABOOK_VALIDATE_URL is read by Cargo; Vite .env is not loaded by Cargo.
-export METABOOK_VALIDATE_URL="$DEPLOYMENT_VALIDATE_URL"
 npm install
 npm run tauri dev    # Development
 npm run tauri build  # Production
 ```
+
+### Validation endpoint (`METABOOK_VALIDATE_URL`)
+
+The single source of truth is `METABOOK_VALIDATE_URL`, read by
+`src-tauri/build.rs` at **compile time** and baked into the Rust binary as
+`env!("METABOOK_VALIDATE_URL")`. Both `http://` and `https://` are accepted
+(http sends the API key in plaintext — only use it on a trusted network).
+
+- **Local development**: put it in the gitignored `.env` at the repo root (see
+  `.env.example`). `build.rs` reads it automatically, so no manual export is
+  needed. Restart `tauri dev` after editing the file.
+- **Production / CI**: GitHub Actions exports `vars.METABOOK_VALIDATE_URL` in
+  the build step (`release.yml`, `pull_request.yml`, `flake-check.yml`). An
+  exported non-empty value always takes precedence over `.env`.
+
+The URL must be absolute, have a host, and contain no userinfo, query or
+fragment. An API key is **never** read from any environment variable: users
+enter it in the UI and it is stored in the OS credential store.
 
 ### Local development: scrcpy version
 
