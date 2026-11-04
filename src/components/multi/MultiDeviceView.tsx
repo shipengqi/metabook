@@ -23,6 +23,7 @@ import DeviceDetailDrawer from './DeviceDetailDrawer';
 import { useI18n } from '../../i18n';
 import { useTauriClient } from '../../services/TauriClientContext';
 import { useMultiDeviceContext } from '../../contexts/MultiDeviceContext';
+import type { ScrcpyConfig } from '../../hooks/useScrcpy';
 
 const LS_MASTER = 'scrcpy_multi_master';
 
@@ -70,18 +71,52 @@ export default function MultiDeviceView() {
     tauri.openDeviceWindow(masterDevice, targets).catch(console.error);
   }, [selectedDevices, masterDevice, tauri]);
 
-  const handleKillAdb = async () => {
+  const handleKillAdb = React.useCallback(async () => {
     await tauri.killAdb(scrcpy.config.scrcpyPath).catch(console.error);
     scrcpy.refreshDevices();
-  };
+  }, [tauri, scrcpy.config.scrcpyPath, scrcpy.refreshDevices]);
 
   const handleReconnect = React.useCallback((serial: string) => {
     scrcpy.connectDevice(serial).catch(console.error);
   }, [scrcpy.connectDevice]);
 
-  const detailEffectiveConfig = detailSerial
-    ? getEffectiveConfig(detailSerial, scrcpy.config)
-    : scrcpy.config;
+  const handleAddLog = React.useCallback((msg: string) => {
+    scrcpy.setLogs((prev: string[]) => [...prev.slice(-100), msg]);
+  }, [scrcpy.setLogs]);
+
+  const handleToolbarLog = React.useCallback((msg: string) => {
+    scrcpy.setLogs((prev: string[]) => [...prev.slice(-100), msg]);
+  }, [scrcpy.setLogs]);
+
+  const handleToggleConnectedOnly = React.useCallback(() => {
+    setShowConnectedOnly(v => !v);
+  }, [setShowConnectedOnly]);
+
+  const handleAddToGroup = React.useCallback((groupId: string, serial: string) => {
+    addDevicesToGroup(groupId, [serial]);
+  }, [addDevicesToGroup]);
+
+  const handleDisconnect = React.useCallback((serial: string) => {
+    scrcpy.disconnectDevice(serial);
+  }, [scrcpy.disconnectDevice]);
+
+  const handleAddDeviceClose = React.useCallback(() => setAddDeviceOpen(false), []);
+  const handleAddDeviceOpen = React.useCallback(() => setAddDeviceOpen(true), []);
+  const handleDetailClose = React.useCallback(() => setDetailSerial(null), []);
+  const handleRefresh = React.useCallback(() => scrcpy.refreshDevices(), [scrcpy.refreshDevices]);
+
+  const handleDetailConfigChange = React.useCallback((partial: Partial<ScrcpyConfig>) => {
+    if (detailSerial) setDeviceConfig(detailSerial, partial);
+  }, [detailSerial, setDeviceConfig]);
+
+  // Memoize so DeviceDetailDrawer receives a stable config reference when
+  // detailSerial and scrcpy.config haven't changed, avoiding unnecessary re-renders.
+  const detailEffectiveConfig = React.useMemo(
+    () => (detailSerial ? getEffectiveConfig(detailSerial, scrcpy.config) : scrcpy.config),
+    [detailSerial, getEffectiveConfig, scrcpy.config],
+  );
+
+  const emptyMessage = activeGroupId !== 'all' ? t('multi.deviceGrid.noDevicesInGroup') : undefined;
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
@@ -93,9 +128,9 @@ export default function MultiDeviceView() {
         onBatchPushFile={batchPushFile}
         onBatchInstallApk={batchInstallApk}
         onBatchAdbCommand={batchAdbCommand}
-        onAddDevice={() => setAddDeviceOpen(true)}
+        onAddDevice={handleAddDeviceOpen}
         onKillAdb={handleKillAdb}
-        onLog={(msg) => scrcpy.setLogs((prev: string[]) => [...prev.slice(-100), msg])}
+        onLog={handleToolbarLog}
         onEnterGroupControl={handleEnterGroupControl}
         apiKeyValid={apiKeyValid}
       />
@@ -116,8 +151,8 @@ export default function MultiDeviceView() {
           onCreateGroup={createGroup}
           onDeleteGroup={deleteGroup}
           onRenameGroup={renameGroup}
-          onToggleConnectedOnly={() => setShowConnectedOnly(v => !v)}
-          onAddToGroup={(groupId, serial) => addDevicesToGroup(groupId, [serial])}
+          onToggleConnectedOnly={handleToggleConnectedOnly}
+          onAddToGroup={handleAddToGroup}
           onRemoveFromGroup={removeDeviceFromGroup}
         />
 
@@ -132,8 +167,8 @@ export default function MultiDeviceView() {
           onSetMaster={handleSetMaster}
           onOpenDetail={setDetailSerial}
           onReconnect={handleReconnect}
-          onDisconnect={(serial) => scrcpy.disconnectDevice(serial)}
-          emptyMessage={activeGroupId !== 'all' ? t('multi.deviceGrid.noDevicesInGroup') : undefined}
+          onDisconnect={handleDisconnect}
+          emptyMessage={emptyMessage}
         />
       </div>
 
@@ -144,7 +179,7 @@ export default function MultiDeviceView() {
         onScriptsDirChange={setScriptsDir}
         logs={scrcpy.logs}
         onClearLogs={scrcpy.clearLogs}
-        onAddLog={(msg) => scrcpy.setLogs((prev: string[]) => [...prev.slice(-100), msg])}
+        onAddLog={handleAddLog}
         onRunCommand={scrcpy.runTerminalCommand}
         apiKeyValid={apiKeyValid}
       />
@@ -157,11 +192,11 @@ export default function MultiDeviceView() {
 
       <AddDeviceDrawer
         isOpen={addDeviceOpen}
-        onClose={() => setAddDeviceOpen(false)}
+        onClose={handleAddDeviceClose}
         devices={scrcpy.devices}
         runningDevices={runningDevices}
         isRefreshing={scrcpy.isRefreshing}
-        onRefresh={() => scrcpy.refreshDevices()}
+        onRefresh={handleRefresh}
         onConnect={scrcpy.connectDevice}
         onPair={scrcpy.pairDevice}
         isAutoConnect={scrcpy.isAutoConnect}
@@ -172,11 +207,9 @@ export default function MultiDeviceView() {
 
       <DeviceDetailDrawer
         serial={detailSerial}
-        onClose={() => setDetailSerial(null)}
+        onClose={handleDetailClose}
         effectiveConfig={detailEffectiveConfig}
-        onConfigChange={(partial) => {
-          if (detailSerial) setDeviceConfig(detailSerial, partial);
-        }}
+        onConfigChange={handleDetailConfigChange}
       />
     </div>
   );

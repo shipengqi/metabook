@@ -95,14 +95,8 @@ pub struct TerminalOk {
     pub stderr: String,
 }
 
-/// Return type of `validate_api_key`. `status` is the HTTP status
-/// code; `valid` is `2xx`.
-#[derive(Debug, Serialize)]
-pub struct ApiKeyOk {
-    pub valid: bool,
-    pub status: u16,
-    pub message: String,
-}
+// Secret-free API key DTOs. ApiKeyOk keeps its existing three fields.
+pub use crate::domain::api_key::{ApiKeyStatus, ApiKeyValidationResult as ApiKeyOk, SetApiKeyResult};
 
 // ── scrcpy setup / update ─────────────────────────────────────────
 

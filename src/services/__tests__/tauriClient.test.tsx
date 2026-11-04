@@ -182,3 +182,33 @@ describe('RealTauriClient forwards to invoke()', () => {
         });
     });
 });
+
+
+describe('API key IPC contract and fake secrecy', () => {
+    it('invokes the four commands with only the contracted arguments', async () => {
+        invokeMock.mockReset(); invokeMock.mockResolvedValue(undefined);
+        const { RealTauriClient } = await loadReal(); const client = new RealTauriClient();
+        await client.getApiKeyStatus(); expect(invokeMock).toHaveBeenLastCalledWith('get_api_key_status');
+        await client.validateApiKey(); expect(invokeMock).toHaveBeenLastCalledWith('validate_api_key');
+        await client.deleteApiKey(); expect(invokeMock).toHaveBeenLastCalledWith('delete_api_key');
+        const candidate = 'disposable-unit-candidate'; await client.setApiKey(candidate);
+        const [command, args] = invokeMock.mock.calls[invokeMock.mock.calls.length - 1];
+        expect(command).toBe('set_api_key'); expect(Object.keys(args)).toEqual(['apiKey']);
+        expect(args.apiKey === candidate).toBe(true); invokeMock.mockClear();
+    });
+    it('fake stores metadata only and deletes idempotently', async () => {
+        const client = new FakeTauriClient(), candidate = 'disposable-unit-candidate';
+        expect((await client.validateApiKey()).message).toBe('not_configured');
+        const saved = await client.setApiKey(candidate); expect(saved.saved).toBe(true);
+        expect(JSON.stringify(client).includes(candidate)).toBe(false);
+        expect(JSON.stringify(saved).includes(candidate)).toBe(false);
+        expect((await client.validateApiKey()).valid).toBe(true);
+        await client.deleteApiKey(); expect((await client.deleteApiKey()).configured).toBe(false);
+    });
+    it.each(['', 'internal space', 'line\nbreak', '密钥', 'a'.repeat(4097)])('fake rejects malformed candidates safely', async candidate => {
+        // Avoid parameterized titles or snapshots containing the candidate.
+        const client = new FakeTauriClient();
+        await expect(client.setApiKey(candidate)).rejects.toEqual({ kind: 'invalidConfig', message: 'api_key_format_invalid' });
+        expect((await client.getApiKeyStatus()).configured).toBe(false);
+    });
+});

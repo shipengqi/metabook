@@ -155,6 +155,20 @@ export interface ScrcpyOptionsResult {
 }
 
 /** Ok payload from `validate_api_key`. */
+export type ApiKeyValidationState = 'unconfigured' | 'unchecked' | 'valid' | 'invalid' | 'network_error' | 'service_error' | 'config_error';
+export interface ApiKeyStatus {
+    configured: boolean;
+    storage: 'none' | 'system';
+    validation: ApiKeyValidationState;
+    lastValidatedAt: string | null;
+    revision: number;
+}
+export interface SetApiKeyResult {
+    saved: boolean;
+    validation: ApiKeyValidationResult;
+    state: ApiKeyStatus;
+}
+
 export interface ApiKeyValidationResult {
     valid: boolean;
     status: number;
@@ -237,7 +251,10 @@ export interface TauriClient {
     installApk(device: string, filePath: string, customPath?: string): Promise<AdbResult>;
     killAdb(customPath?: string): Promise<AdbResult>;
     runTerminalCommand(cmd: string, device?: string, customPath?: string): Promise<TerminalCommandResult>;
-    validateApiKey(apiKey: string, url: string): Promise<ApiKeyValidationResult>;
+    getApiKeyStatus(): Promise<ApiKeyStatus>;
+    setApiKey(apiKey: string): Promise<SetApiKeyResult>;
+    deleteApiKey(): Promise<ApiKeyStatus>;
+    validateApiKey(): Promise<ApiKeyValidationResult>;
     /** Raw PNG bytes from `adb exec-out screencap -p`. */
     screencapDevice(device: string, customPath?: string): Promise<Uint8Array>;
     batchPushFile(devices: string[], filePath: string, customPath?: string): Promise<BatchOperationResult[]>;

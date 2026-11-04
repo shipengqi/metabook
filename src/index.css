@@ -6,6 +6,90 @@
   --font-sans: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
 }
 
+/* Equal side tracks keep branding centered regardless of control/status widths.
+   Below the desktop minimum, branding occupies its own centered row. */
+.app-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'brand' 'start' 'engine';
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.app-header-start {
+  grid-area: start;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.app-header-controls {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.app-header-brand {
+  grid-area: brand;
+  justify-self: center;
+  width: 15.5rem;
+  max-width: 100%;
+}
+
+.app-header-engine {
+  grid-area: engine;
+  min-width: 0;
+}
+
+@media (min-width: 48rem) {
+  .app-header-controls { flex-wrap: nowrap; }
+}
+
+@media (min-width: 75rem) {
+  .app-header {
+    grid-template-columns: minmax(0, 1fr) 15.5rem minmax(0, 1fr);
+    grid-template-areas: 'start brand engine';
+  }
+
+  .app-header-start { flex-wrap: nowrap; }
+  /* Swatches retain their accessible names; omit the decorative caption to
+     keep all controls on one row at the 1200px desktop minimum. */
+  .app-header-theme-label { display: none; }
+}
+
+@media (min-width: 84rem) {
+  .app-header-theme-label { display: inline; }
+}
+
+/* Animate only the surrounding glow, leaving the label and status steady. */
+.api-key-needs-configuration {
+  position: relative;
+}
+
+.api-key-needs-configuration::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 1px solid rgb(251 146 60 / 65%);
+  box-shadow: 0 0 0 1px rgb(251 146 60 / 12%), 0 0 12px 2px rgb(251 146 60 / 18%);
+  pointer-events: none;
+  opacity: 0.55;
+  animation: api-key-breathe 4s ease-in-out infinite;
+}
+
+@keyframes api-key-breathe {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 0.8; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .api-key-needs-configuration::after {
+    animation: none;
+  }
+}
+
 /* ── Base variables (dark defaults) ─────────────────── */
 :root {
   --primary: #8b5cf6;

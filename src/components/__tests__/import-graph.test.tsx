@@ -36,24 +36,40 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
     open: vi.fn().mockResolvedValue(null),
 }));
 
+/**
+ * Assert that `value` is a renderable React component — either a plain
+ * function component or a `React.memo` / `React.forwardRef` wrapper
+ * (both are objects with a `$$typeof` Symbol on them).
+ */
+function isReactComponent(value: unknown): boolean {
+    if (typeof value === 'function') return true;
+    if (typeof value === 'object' && value !== null) {
+        // React.memo / React.forwardRef wrap the real component in an
+        // object with $$typeof identifying the wrapper kind.
+        const obj = value as Record<string | symbol, unknown>;
+        return typeof obj['$$typeof'] === 'symbol';
+    }
+    return false;
+}
+
 describe('component import graph (smoke)', () => {
     it('App module loads', async () => {
         const mod = await import('../../App');
-        expect(mod.default).toBeTypeOf('function');
+        expect(isReactComponent(mod.default)).toBe(true);
     });
 
     it('MultiDeviceView module loads', async () => {
         const mod = await import('../multi/MultiDeviceView');
-        expect(mod.default).toBeTypeOf('function');
+        expect(isReactComponent(mod.default)).toBe(true);
     });
 
     it('DeviceGroupPanel module loads', async () => {
         const mod = await import('../multi/DeviceGroupPanel');
-        expect(mod.default).toBeTypeOf('function');
+        expect(isReactComponent(mod.default)).toBe(true);
     });
 
     it('MultiToolbar module loads', async () => {
         const mod = await import('../multi/MultiToolbar');
-        expect(mod.default).toBeTypeOf('function');
+        expect(isReactComponent(mod.default)).toBe(true);
     });
 });

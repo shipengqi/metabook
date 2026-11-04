@@ -22,6 +22,10 @@
  * which routes every `adb` / `scrcpy` invocation to the fake
  * binaries (see `../src-tauri/src/commands/mod.rs::get_binary_path`).
  */
+import { randomUUID } from 'node:crypto';
+import { apiKeyServer } from './helpers/apiKeyServer';
+import ApiKeySettingsPage from './pageobjects/ApiKeySettingsPage';
+import { cleanDebugCredential } from './helpers/credentials';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import * as fs from 'node:fs';
@@ -45,8 +49,7 @@ const APP_BINARY = (() => {
     // under msedgedriver attach mode). Prefer debug if present,
     // fall back to release for the local `--no-bundle` shortcut.
     const debugPath = path.join(REPO_ROOT, 'src-tauri/target/debug', name);
-    const releasePath = path.join(REPO_ROOT, 'src-tauri/target/release', name);
-    return fs.existsSync(debugPath) ? debugPath : releasePath;
+    return debugPath; // API key isolation is debug-only; never fall back to release.
 })();
 const TAURI_DRIVER_PATH = process.env.TAURI_DRIVER_PATH || 'tauri-driver';
 
@@ -54,7 +57,7 @@ if (!fs.existsSync(APP_BINARY)) {
     // Better to fail fast than to hand `tauri-driver` a bad path and
     // watch it print an opaque "session not created" error.
     throw new Error(
-        `Metabook release binary not found at ${APP_BINARY}. ` +
+        `Metabook debug E2E binary not found at ${APP_BINARY}. ` +
         `Run \`npm run tauri build -- --no-bundle\` (or \`npm run e2e:build\` from the repo root) first.`
     );
 }
@@ -66,6 +69,8 @@ if (!fs.existsSync(FAKE_BIN_DIR)) {
 }
 
 let tauriDriver: ChildProcess | null = null;
+let credentialNamespace = '';
+let uiCleaned = false;
 
 export const config: WebdriverIO.Config = {
     runner: 'local',
@@ -97,7 +102,8 @@ export const config: WebdriverIO.Config = {
         } as unknown as WebdriverIO.Capabilities,
     ],
 
-    logLevel: 'info',
+    // Never record password WebDriver command arguments.
+    logLevel: 'silent',
     bail: 0,
     baseUrl: '',
     // Bumped from 15s → 30s to give the Windows CI runner headroom on
@@ -168,11 +174,21 @@ export const config: WebdriverIO.Config = {
     // invocation (each `adb …` is a new tokio Command), so any spec
     // that adds an entry to `SPEC_FIXTURE_MAP` gets its fixture
     // without further plumbing.
-    beforeSession(_config, _capabilities, specs: string[]) {
+    async beforeSession(_config, _capabilities, specs: string[]) {
+        credentialNamespace = 'wdio-' + randomUUID();
+        uiCleaned = false;
+        await apiKeyServer.start();
+        const apiKeyEnv = {
+            METABOOK_E2E_VALIDATE_URL: apiKeyServer.url,
+            METABOOK_E2E_CREDENTIAL_NAMESPACE: credentialNamespace,
+        };
+        const options = (_capabilities as Record<string, any>)['tauri:options'];
+        if (options) options.env = { ...options.env, ...apiKeyEnv };
         const specPath = specs?.[0] ?? '';
         const fixture = fixtureFor(specPath);
         const childEnv = {
             ...process.env,
+            ...apiKeyEnv,
             METABOOK_E2E: '1',
             METABOOK_E2E_BIN_DIR: FAKE_BIN_DIR,
             METABOOK_E2E_FIXTURE: fixture,
@@ -240,14 +256,9 @@ export const config: WebdriverIO.Config = {
             // ourselves. Ignored on POSIX.
             shell: os.platform() === 'win32',
         });
-        tauriDriver.stdout?.on('data', (chunk: Buffer) => {
-            process.stdout.write(chunk);
-            logStream.write(chunk);
-        });
-        tauriDriver.stderr?.on('data', (chunk: Buffer) => {
-            process.stderr.write(chunk);
-            logStream.write(chunk);
-        });
+        // Drain driver output without recording protocol payloads (including setValue).
+        tauriDriver.stdout?.on('data', () => {});
+        tauriDriver.stderr?.on('data', () => {});
         tauriDriver.on('error', (err) => {
             console.error('[e2e] tauri-driver spawn error:', err);
             logStream.write(`[e2e] spawn error: ${err.stack || String(err)}\n`);
@@ -261,9 +272,14 @@ export const config: WebdriverIO.Config = {
         });
     },
 
-    afterSession() {
+    async afterSession() {
+        let cleanupError: unknown;
+        try { if (!uiCleaned && credentialNamespace) cleanDebugCredential(credentialNamespace); }
+        catch (error) { cleanupError = error; }
+        finally { try { await apiKeyServer.stop(); } catch (error) { cleanupError ??= error; } }
         if (!tauriDriver || tauriDriver.killed) {
             tauriDriver = null;
+            if (cleanupError) throw cleanupError;
             return;
         }
         const pid = tauriDriver.pid;
@@ -287,6 +303,7 @@ export const config: WebdriverIO.Config = {
             tauriDriver.kill('SIGTERM');
         }
         tauriDriver = null;
+        if (cleanupError) throw cleanupError;
     },
 
     // Session-open workaround for windows-latest.
@@ -339,6 +356,18 @@ export const config: WebdriverIO.Config = {
         // Wait for React to mount the SECOND time. This mount observes
         // the seeded localStorage values.
         await waitForRoot(b);
+        // Gated specs configure a fixture through real UI + IPC.
+        if (!_specs.some(spec => path.basename(spec) === 'api-key.spec.ts')) {
+            await ApiKeySettingsPage.configureFixture();
+        }
+    },
+
+    after: async () => {
+        try {
+            await ApiKeySettingsPage.deleteIfConfigured();
+            await ApiKeySettingsPage.waitState('unconfigured');
+            uiCleaned = true;
+        } catch { /* afterSession cleans only this debug namespace if UI cleanup fails. */ }
     },
 
     afterTest: async function (test, _ctx, { passed }) {
@@ -350,6 +379,8 @@ export const config: WebdriverIO.Config = {
         const name = slugify(test.parent, test.title);
 
         try {
+            // Clear password DOM properties before collecting failed-test artifacts.
+            await browser.execute(() => { document.querySelectorAll<HTMLInputElement>('input[type="password"]').forEach(input => { input.value = ''; input.removeAttribute('value'); }); });
             await browser.saveScreenshot(path.join(screenshotDir, `${name}.png`));
         } catch (e) {
             console.error('[e2e] saveScreenshot failed:', e);
@@ -364,7 +395,11 @@ export const config: WebdriverIO.Config = {
 
         try {
             const url = await browser.getUrl();
-            const source = await browser.getPageSource();
+            const source = await browser.execute(() => {
+                const clone = document.documentElement.cloneNode(true) as HTMLElement;
+                clone.querySelectorAll('input[type="password"]').forEach(input => input.remove());
+                return clone.outerHTML;
+            });
             // 64 KiB is enough to include the BottomPanel + ScriptPanel
             // subtree so failure snapshots contain the script-log
             // area. Local dev artifact only; CI upload is bounded

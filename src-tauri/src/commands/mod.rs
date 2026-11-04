@@ -5,6 +5,7 @@ use tokio::process::Command as TokioCommand;
 use crate::domain::binary::BinaryResolver;
 
 pub(crate) mod adb;
+pub(crate) mod api_key;
 pub(crate) mod setup;
 pub(crate) mod mirror;
 pub(crate) mod input;
@@ -15,6 +16,7 @@ pub(crate) mod script;
 pub(crate) mod wire;
 
 pub use adb::*;
+pub use api_key::*;
 pub use setup::*;
 pub use mirror::*;
 pub use input::*;

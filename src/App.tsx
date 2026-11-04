@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { getVersion } from '@tauri-apps/api/app';
+import ApiKeySettingsModal from './components/ApiKeySettingsModal';
 import Header from "./components/Header";
 import ErrorBoundary from "./components/ErrorBoundary";
 import OnboardingModal from "./components/OnboardingModal";
@@ -22,7 +23,16 @@ import { useMultiDeviceContext } from "./contexts/MultiDeviceContext";
  */
 function AppInner() {
     const tauri = useTauriClient();
-    const { scrcpy, multi } = useMultiDeviceContext();
+    const { scrcpy, multi, apiKey, apiKeySettingsOpen, openApiKeySettings, closeApiKeySettings } = useMultiDeviceContext();
+    const [apiKeyIntroDismissed, setApiKeyIntroDismissed] = useState(() => {
+        try { return localStorage.getItem('scrcpy_api_key_intro_done') === 'true'; } catch { return false; }
+    });
+    const dismissOnboarding = () => {
+        setApiKeyIntroDismissed(true);
+        try { localStorage.setItem('scrcpy_api_key_intro_done', 'true'); } catch { /* UI preference only. */ }
+        scrcpy.setIsOnboardingOpen(false);
+    };
+    const manageApiKey = () => { dismissOnboarding(); openApiKeySettings(); };
 
     const [appVersion, setAppVersion] = useState("3.3.0");
 
@@ -102,6 +112,8 @@ function AppInner() {
                     isDownloading={scrcpy.isDownloading}
                     downloadProgress={scrcpy.downloadProgress}
                     version={appVersion}
+                    apiKey={apiKey}
+                    onManageApiKey={manageApiKey}
                 />
 
                 <div className="flex-1 overflow-hidden min-h-0">
@@ -109,14 +121,16 @@ function AppInner() {
                 </div>
             </div>
 
+            {apiKeySettingsOpen && <ApiKeySettingsModal apiKey={apiKey} onClose={closeApiKeySettings} />}
             <OnboardingModal
-                isOpen={scrcpy.isOnboardingOpen}
-                onClose={() => scrcpy.setIsOnboardingOpen(false)}
+                isOpen={(scrcpy.isOnboardingOpen || (!apiKeyIntroDismissed && !apiKey.busy && apiKey.state?.configured === false)) && !apiKeySettingsOpen}
+                onClose={dismissOnboarding}
                 binaryStatus={scrcpy.scrcpyStatus}
                 onDownload={scrcpy.downloadScrcpy}
                 isDownloading={scrcpy.isDownloading}
                 downloadProgress={scrcpy.downloadProgress}
-                onComplete={scrcpy.completeOnboarding}
+                onComplete={() => { dismissOnboarding(); scrcpy.completeOnboarding(); }}
+                onManageApiKey={manageApiKey}
             />
         </div>
     );

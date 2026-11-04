@@ -158,8 +158,7 @@ jobs:
         if: steps.gate.outputs.enabled == 'true'
         run: npm run tauri build -- --debug --no-bundle --config src-tauri/tauri.e2e.conf.json
         env:
-          VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
-          VITE_VALIDATE_URL: ${{ secrets.VITE_VALIDATE_URL }}
+          METABOOK_VALIDATE_URL: ${{ vars.METABOOK_VALIDATE_URL }}
 
       # Medium integrity via gsudo — WebView2 ignores the
       # `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` env var in HIGH-integrity

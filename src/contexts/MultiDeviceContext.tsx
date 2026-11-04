@@ -31,6 +31,7 @@
  * fall back to explicit props — because a stub default would silently
  * paper over what is actually a wiring bug.
  */
+import type { ApiKeyManager } from '../hooks/useApiKeyValidation';
 import { createContext, useContext } from 'react';
 import type { useMultiDevice } from '../hooks/useMultiDevice';
 import type { useScrcpy } from '../hooks/useScrcpy';
@@ -47,6 +48,10 @@ export interface MultiDeviceContextValue {
     scriptsDir: string;
     setScriptsDir: (dir: string) => void;
     apiKeyValid: boolean;
+    apiKey: ApiKeyManager;
+    apiKeySettingsOpen: boolean;
+    openApiKeySettings: () => void;
+    closeApiKeySettings: () => void;
 }
 
 export const MultiDeviceContext = createContext<MultiDeviceContextValue | null>(null);

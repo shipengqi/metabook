@@ -31,6 +31,8 @@ import type {
     AdbCommandResult,
     AdbResult,
     ApiKeyValidationResult,
+    ApiKeyStatus,
+    SetApiKeyResult,
     BinaryStatus,
     DeviceStreamConfig,
     DevicesResponse,
@@ -42,6 +44,7 @@ import type {
     TauriClient,
     TerminalCommandResult,
 } from './tauriClient';
+import { normalizeApiKey } from './apiKeySafety';
 import type { BatchOperationResult } from '../types/multiDevice';
 
 const OK_ADB: AdbResult = { success: true, message: '' };
@@ -109,8 +112,27 @@ export class FakeTauriClient implements TauriClient {
     ): Promise<TerminalCommandResult> {
         return OK_TERMINAL;
     }
-    async validateApiKey(_apiKey: string, _url: string): Promise<ApiKeyValidationResult> {
-        return { valid: true, status: 200, message: 'ok' };
+    // Metadata only: never retain candidates, record calls, or use localStorage.
+    private apiKeyState: ApiKeyStatus = { configured: false, storage: 'none', validation: 'unconfigured', lastValidatedAt: null, revision: 0 };
+    async getApiKeyStatus(): Promise<ApiKeyStatus> {
+        if (this.apiKeyState.validation === 'valid' && Date.now() - Date.parse(this.apiKeyState.lastValidatedAt ?? '') >= 86_400_000) {
+            this.apiKeyState = { ...this.apiKeyState, validation: 'unchecked' };
+        }
+        return { ...this.apiKeyState };
+    }
+    async setApiKey(apiKey: string): Promise<SetApiKeyResult> {
+        if (!normalizeApiKey(apiKey)) throw { kind: 'invalidConfig', message: 'api_key_format_invalid' };
+        this.apiKeyState = { configured: true, storage: 'system', validation: 'valid', lastValidatedAt: new Date().toISOString(), revision: this.apiKeyState.revision + 1 };
+        return { saved: true, validation: { valid: true, status: 204, message: 'valid' }, state: { ...this.apiKeyState } };
+    }
+    async deleteApiKey(): Promise<ApiKeyStatus> {
+        this.apiKeyState = { configured: false, storage: 'none', validation: 'unconfigured', lastValidatedAt: null, revision: this.apiKeyState.revision + 1 };
+        return { ...this.apiKeyState };
+    }
+    async validateApiKey(): Promise<ApiKeyValidationResult> {
+        if (!this.apiKeyState.configured) return { valid: false, status: 0, message: 'not_configured' };
+        this.apiKeyState = { ...this.apiKeyState, validation: 'valid', lastValidatedAt: new Date().toISOString() };
+        return { valid: true, status: 204, message: 'valid' };
     }
     async screencapDevice(_device: string, _customPath?: string): Promise<Uint8Array> {
         return new Uint8Array();

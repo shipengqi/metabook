@@ -1,6 +1,63 @@
 import type { Translations } from './en';
 
 export const zhCN: Translations = {
+    apiKey: {
+    "title": "API key 设置",
+    "manage": "管理 API Key",
+    "compact": {
+        "unconfigured": "尚未配置",
+        "unchecked": "等待校验",
+        "checking": "正在校验…",
+        "valid": "已验证",
+        "invalid": "无效或已撤销",
+        "network_error": "网络不可用",
+        "service_error": "服务暂不可用",
+        "config_error": "校验配置错误",
+        "errors": {
+            "storage": "凭据库不可用",
+            "unknown": "操作未能完成"
+        }
+    },
+    "input": "新的 API key",
+    "save": "保存并校验",
+    "retry": "重新校验",
+    "delete": "删除 API key",
+    "deleteTitle": "删除已保存的 API key？",
+    "deleteMessage": "依赖密钥的新操作将被禁用，已运行的任务会继续。",
+    "later": "稍后配置",
+    "intro": "请提供自己的 API key，以新增设备、进入群控和运行脚本。",
+    "storage": "密钥保存在操作系统凭据库中，已保存的密钥不会显示。",
+    "waiting": "处理中… 如果系统请求授权，请允许访问凭据库。",
+    "saved": "API key 已保存并通过校验。",
+    "deleted": "API key 已删除。",
+    "candidate": "新密钥未保存，之前保存的密钥保持不变。",
+    "unconfigured": "尚未配置 API key",
+    "unchecked": "已配置 API key，等待校验",
+    "checking": "正在校验 API key…",
+    "valid": "API key 有效",
+    "invalid": "API key 无效或已撤销",
+    "network_error": "无法连接校验服务",
+    "service_error": "校验服务暂不可用",
+    "config_error": "校验服务配置错误",
+    "scriptReason": "请先选择脚本和至少一台在线目标设备。",
+    "errors": {
+        "format": "请输入 1–4096 个可打印 ASCII 字符，内部不能有空白；首尾 ASCII 空白会被移除。",
+        "invalid": "API key 无效或已撤销",
+        "network": "网络不可用或请求超时，请保留已保存的密钥并重试。",
+        "service": "服务繁忙或暂不可用，请稍后重试。",
+        "config": "校验地址缺失或无效，请联系应用发布方。",
+        "storage": "无法访问系统凭据库，请解锁或允许访问后重试。Linux 需启用已解锁的 Secret Service 和用户会话 D-Bus。",
+        "unknown": "操作未能完成，请重试。"
+    },
+    "log": {
+        "checking": "[API] 正在校验密钥",
+        "valid": "[API] 密钥有效",
+        "failed": "[API] 密钥操作失败",
+        "candidateFailed": "[API] 新密钥未保存",
+        "saved": "[API] 密钥已保存",
+        "deleted": "[API] 密钥已删除"
+    }
+},
     languages: {
         en: 'English',
         'zh-CN': '简体中文',

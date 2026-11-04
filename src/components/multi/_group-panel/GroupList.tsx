@@ -9,10 +9,11 @@
  * Internal to `DeviceGroupPanel`; see the `_group-panel/` folder
  * naming convention in this directory.
  */
-import { useState } from 'react';
-import { ChevronRight, Pencil, Plus, Trash2, UserMinus } from 'lucide-react';
+import { memo, useCallback, useState } from 'react';
+import { Plus } from 'lucide-react';
 import type { DeviceGroup } from '../../../types/multiDevice';
 import { useI18n } from '../../../i18n';
+import { GroupRow } from './GroupRow';
 
 interface GroupListProps {
     deviceGroups: DeviceGroup[];
@@ -28,7 +29,7 @@ interface GroupListProps {
     onRequestRemove: (id: string, groupName: string, serial: string) => void;
 }
 
-export function GroupList({
+export const GroupList = memo(function GroupList({
     deviceGroups,
     activeGroupId,
     selectedDevices,
@@ -44,14 +45,47 @@ export function GroupList({
     const { t } = useI18n();
     const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
 
-    const toggleExpand = (id: string) => {
+    const toggleExpand = useCallback((id: string) => {
         setExpandedGroups((prev) => {
             const next = new Set(prev);
             if (next.has(id)) next.delete(id);
             else next.add(id);
             return next;
         });
-    };
+    }, []);
+
+    // Stable callback: toggle all serials in a group on/off.
+    const handleToggleGroupSelect = useCallback(
+        (group: DeviceGroup, currentlySelected: boolean) => {
+            if (currentlySelected) {
+                group.deviceSerials.forEach(
+                    (s) => selectedDevices.has(s) && onToggleSelect(s),
+                );
+            } else {
+                onSelectAll([...new Set([...selectedDevices, ...group.deviceSerials])]);
+            }
+        },
+        // selectedDevices ref changes when selection state changes, keeping
+        // the closure fresh; onToggleSelect / onSelectAll are already stable.
+        [selectedDevices, onToggleSelect, onSelectAll],
+    );
+
+    const handleToggleSelect = useCallback(
+        (serial: string) => onToggleSelect(serial),
+        [onToggleSelect],
+    );
+    const handleRequestRename = useCallback(
+        (id: string, name: string) => onRequestRename(id, name),
+        [onRequestRename],
+    );
+    const handleRequestDelete = useCallback(
+        (id: string, name: string) => onRequestDelete(id, name),
+        [onRequestDelete],
+    );
+    const handleRequestRemove = useCallback(
+        (id: string, name: string, serial: string) => onRequestRemove(id, name, serial),
+        [onRequestRemove],
+    );
 
     return (
         <div className="max-h-[40%] overflow-y-auto flex-shrink-0">
@@ -72,102 +106,32 @@ export function GroupList({
                         group.deviceSerials.every((s) => selectedDevices.has(s));
                     const groupPartial =
                         !groupSelected && group.deviceSerials.some((s) => selectedDevices.has(s));
-                    return (
-                        <div key={group.id}>
-                            <div
-                                className={`flex items-center gap-0.5 rounded transition-colors group/row mb-0.5 ${isActive ? 'bg-primary/20' : 'hover:bg-zinc-700/50'}`}
-                            >
-                                <button
-                                    className="p-1 text-zinc-500 hover:text-zinc-300 flex-shrink-0 transition-colors"
-                                    onClick={() => toggleExpand(group.id)}
-                                >
-                                    <ChevronRight
-                                        size={10}
-                                        className={`transition-transform duration-150 ${isExpanded ? 'rotate-90' : ''}`}
-                                    />
-                                </button>
-                                <div
-                                    className={`w-3 h-3 rounded border flex items-center justify-center flex-shrink-0 transition-colors cursor-pointer ${groupSelected ? 'bg-primary border-primary' : groupPartial ? 'bg-primary/40 border-primary/60' : 'border-zinc-600 hover:border-zinc-400'}`}
-                                    onClick={() => {
-                                        if (groupSelected) {
-                                            group.deviceSerials.forEach(
-                                                (s) => selectedDevices.has(s) && onToggleSelect(s),
-                                            );
-                                        } else {
-                                            onSelectAll([
-                                                ...new Set([...selectedDevices, ...group.deviceSerials]),
-                                            ]);
-                                        }
-                                    }}
-                                >
-                                    {(groupSelected || groupPartial) && (
-                                        <div className="w-1 h-1 bg-white rounded-[1px]" />
-                                    )}
-                                </div>
-                                <button
-                                    className={`flex-1 text-left py-1 text-[11px] truncate transition-colors ${isActive ? 'text-primary' : 'text-zinc-400 hover:text-zinc-200'}`}
-                                    onClick={() => onSetActiveGroup(group.id)}
-                                >
-                                    {group.name}
-                                    <span className="ml-1 text-[9px] text-zinc-600">
-                                        {group.deviceSerials.filter((s) => allDevices.includes(s)).length}
-                                    </span>
-                                </button>
-                                <div className="flex items-center gap-0.5 pr-1 opacity-0 group-hover/row:opacity-100 transition-opacity flex-shrink-0">
-                                    <button
-                                        className="p-0.5 text-zinc-500 hover:text-zinc-200 transition-colors"
-                                        title={t('multi.deviceGroupPanel.renameGroup')}
-                                        onClick={() => onRequestRename(group.id, group.name)}
-                                    >
-                                        <Pencil size={9} />
-                                    </button>
-                                    <button
-                                        className="p-0.5 text-zinc-500 hover:text-red-400 transition-colors"
-                                        title={t('multi.deviceGroupPanel.deleteGroup')}
-                                        onClick={() => onRequestDelete(group.id, group.name)}
-                                    >
-                                        <Trash2 size={9} />
-                                    </button>
-                                </div>
-                            </div>
 
-                            {isExpanded && (
-                                <div className="ml-4 border-l border-zinc-700/50 pl-2 mb-1">
-                                    {group.deviceSerials.filter((s) => allDevices.includes(s)).length === 0 ? (
-                                        <div className="text-[10px] text-zinc-600 px-1 py-1">
-                                            {t('multi.deviceGroupPanel.noDevices')}
-                                        </div>
-                                    ) : (
-                                        group.deviceSerials
-                                            .filter((s) => allDevices.includes(s))
-                                            .map((serial) => {
-                                                const short = serial.length > 14 ? serial.slice(0, 12) + '…' : serial;
-                                                const isSelected = selectedDevices.has(serial);
-                                                return (
-                                                    <div key={serial} className="flex items-center gap-1 py-0.5 group/dev">
-                                                        <div
-                                                            className={`w-3 h-3 rounded border flex items-center justify-center flex-shrink-0 transition-colors cursor-pointer ${isSelected ? 'bg-primary border-primary' : 'border-zinc-600 group-hover/dev:border-zinc-400'}`}
-                                                            onClick={() => onToggleSelect(serial)}
-                                                        >
-                                                            {isSelected && <div className="w-1 h-1 bg-white rounded-[1px]" />}
-                                                        </div>
-                                                        <span className="text-[10px] font-mono text-zinc-400 flex-1 truncate">
-                                                            {short}
-                                                        </span>
-                                                        <button
-                                                            className="text-zinc-600 hover:text-red-400 transition-colors flex-shrink-0 opacity-0 group-hover/dev:opacity-100"
-                                                            title={t('multi.deviceGroupPanel.removeFromGroup')}
-                                                            onClick={() => onRequestRemove(group.id, group.name, serial)}
-                                                        >
-                                                            <UserMinus size={9} />
-                                                        </button>
-                                                    </div>
-                                                );
-                                            })
-                                    )}
-                                </div>
-                            )}
-                        </div>
+                    // Build a primitive-keyed map for member selection so GroupRow's
+                    // memo never receives a live Set (avoids §5 Risk #1).
+                    const memberSelected: Record<string, boolean> = {};
+                    for (const s of group.deviceSerials) {
+                        memberSelected[s] = selectedDevices.has(s);
+                    }
+
+                    return (
+                        <GroupRow
+                            key={group.id}
+                            group={group}
+                            allDevices={allDevices}
+                            isActive={isActive}
+                            isExpanded={isExpanded}
+                            isSelected={groupSelected}
+                            isPartial={groupPartial}
+                            onToggleExpand={toggleExpand}
+                            onSetActive={onSetActiveGroup}
+                            onToggleGroupSelect={handleToggleGroupSelect}
+                            onRequestRename={handleRequestRename}
+                            onRequestDelete={handleRequestDelete}
+                            onRequestRemove={handleRequestRemove}
+                            memberSelected={memberSelected}
+                            onToggleSelect={handleToggleSelect}
+                        />
                     );
                 })}
 
@@ -186,4 +150,4 @@ export function GroupList({
             </div>
         </div>
     );
-}
+});

@@ -1,3 +1,6 @@
+import { useContext } from 'react';
+import { MultiDeviceContext } from '../../contexts/MultiDeviceContext';
+import { apiKeyStatusKey } from '../ApiKeyStatusText';
 import React from 'react';
 import { Play, Square, RefreshCw, FolderOpen, FolderSearch } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -34,6 +37,8 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
   const isRunning = currentRun?.status === 'running';
   const selectedList = [...selectedDevices].filter(d => onlineDevices.includes(d));
   const { t } = useI18n();
+  const ctx = useContext(MultiDeviceContext);
+  const keyReason = ctx ? t('apiKey.' + apiKeyStatusKey(ctx.apiKey)) : t('apiKey.unconfigured');
   const [isRefreshing, setIsRefreshing] = React.useState(false);
 
   const handleRefresh = async () => {
@@ -121,6 +126,7 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
           ) : (
             <button
               data-testid="script-run-btn"
+              title={!apiKeyValid ? keyReason : (!selectedScript || selectedList.length === 0) ? t('apiKey.scriptReason') : undefined}
               className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border border-green-700 text-green-400 hover:bg-green-900/40 transition-all disabled:border-zinc-700 disabled:text-zinc-600 disabled:cursor-not-allowed"
               onClick={() => runScript(selectedList)}
               disabled={!selectedScript || selectedList.length === 0 || !apiKeyValid}

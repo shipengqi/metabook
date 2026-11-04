@@ -546,3 +546,58 @@ fn walk_rust_sources(root: &std::path::Path, f: &mut dyn FnMut(&std::path::Path,
         }
     }
 }
+
+/// Coordinated API key contract: Rust-only endpoint and injected window authority.
+#[test]
+fn user_api_key_commands_have_safe_argument_surface() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let source = std::fs::read_to_string(root.join("src/commands/api_key.rs")).unwrap();
+    for command in [
+        "get_api_key_status",
+        "set_api_key",
+        "validate_api_key",
+        "delete_api_key",
+    ] {
+        assert!(commands_from_lib_rs().contains(command));
+        assert!(commands_from_ipc_surface_md().contains(command));
+        let signature = source
+            .split(&format!("pub async fn {command}("))
+            .nth(1)
+            .unwrap()
+            .split('{')
+            .next()
+            .unwrap();
+        assert!(signature.contains("WebviewWindow"));
+        assert!(signature.contains("State<'_, ApiKeyService>"));
+        assert!(!signature.contains("url:"));
+        assert_eq!(
+            signature.contains("api_key: String"),
+            command == "set_api_key"
+        );
+    }
+    assert_eq!(source.matches("require_main(window.label())?;").count(), 4);
+    let legacy = std::fs::read_to_string(root.join("src/commands/adb.rs")).unwrap();
+    assert!(!legacy.contains("fn validate_api_key"));
+}
+
+#[test]
+fn api_key_domain_has_no_body_read_or_logging_paths() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for file in ["src/domain/api_key.rs", "src/commands/api_key.rs"] {
+        let source = std::fs::read_to_string(root.join(file)).unwrap();
+        for forbidden in [
+            ".text()",
+            "response.bytes()",
+            "println!",
+            "eprintln!",
+            "dbg!",
+            "log::",
+            "tracing::",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "unsafe API key path: {file}: {forbidden}"
+            );
+        }
+    }
+}

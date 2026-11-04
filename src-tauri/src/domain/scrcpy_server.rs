@@ -411,22 +411,23 @@ pub(crate) fn find_free_port() -> AppResult<u16> {
 /// `keep_active=true` (only when true), `screen_off_timeout=0`
 /// (only when true).
 fn build_server_argv(scid_param: &str, opts: &ServerOpts) -> Vec<String> {
-    let mut argv: Vec<String> = vec![
-        "CLASSPATH=/data/local/tmp/scrcpy-server.jar".into(),
-        "app_process".into(),
-        "/".into(),
-        "com.genymobile.scrcpy.Server".into(),
-        "4.1".into(),
-        scid_param.to_string(),
-        format!("log_level={}", opts.log_level),
-        format!("video={}", opts.video),
-        format!("audio={}", opts.audio),
-        format!("control={}", opts.control),
-        format!("tunnel_forward={}", opts.tunnel_forward),
-        format!("cleanup={}", opts.cleanup),
-        format!("send_device_meta={}", opts.send_device_meta),
-        format!("send_dummy_byte={}", opts.send_dummy_byte),
-    ];
+    // Pre-allocate for 14 fixed entries + up to 8 optional entries + 1
+    // power_on = 25 total slots; avoids 3–5 incremental reallocs.
+    let mut argv: Vec<String> = Vec::with_capacity(25);
+    argv.push("CLASSPATH=/data/local/tmp/scrcpy-server.jar".into());
+    argv.push("app_process".into());
+    argv.push("/".into());
+    argv.push("com.genymobile.scrcpy.Server".into());
+    argv.push("4.1".into());
+    argv.push(scid_param.to_string());
+    argv.push(format!("log_level={}", opts.log_level));
+    argv.push(format!("video={}", opts.video));
+    argv.push(format!("audio={}", opts.audio));
+    argv.push(format!("control={}", opts.control));
+    argv.push(format!("tunnel_forward={}", opts.tunnel_forward));
+    argv.push(format!("cleanup={}", opts.cleanup));
+    argv.push(format!("send_device_meta={}", opts.send_device_meta));
+    argv.push(format!("send_dummy_byte={}", opts.send_dummy_byte));
     if let Some(codec) = opts.video_codec {
         argv.push(format!("video_codec={}", codec));
     }

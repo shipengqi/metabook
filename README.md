@@ -22,11 +22,25 @@ A GUI for [scrcpy](https://github.com/Genymobile/scrcpy) built with Tauri v2, Re
 ### Build
 
 ```bash
-cp .env.example .env   # fill in your API key and backend URL
+# Export the public HTTPS validation URL supplied by your deployment.
+# METABOOK_VALIDATE_URL is read by Cargo; Vite .env is not loaded by Cargo.
+export METABOOK_VALIDATE_URL="$DEPLOYMENT_VALIDATE_URL"
 npm install
 npm run tauri dev    # Development
 npm run tauri build  # Production
 ```
+
+## Your API key
+
+Use **Manage API key** in the header to paste your own key and choose **Save and validate**. First-use onboarding also offers this step and **Configure later**; the main window keeps a reminder until configured. No fixed API key is included at build time. Successful validation enables the existing add-device, group-control and script-run actions. Other existing actions keep their permissions, and failures/deletion do not stop running tasks.
+
+Keys are stored per system user in Windows Credential Manager, macOS Keychain, or Linux Secret Service, never localStorage or an ordinary application config file. Updates and reinstalls can reuse the system item; uninstalling may leave it behind. Delete it in settings before uninstalling if you want it removed. Saved keys are not displayed or copied back. The password field clears after every submission and when closed.
+
+To replace a key, paste a new one in settings. Replacement happens only after validation and system storage succeed; failed candidates preserve the previous key. **Validate again** retries the saved key. Network/service failures keep the credential, but current validation failures disable new key-dependent actions. A missing/invalid validation address requires the distributor to supply a correctly configured build. The real service URL and its GET/X-API-Key/2xx/401/403 contract still need deployment confirmation.
+
+Linux/NixOS requires a session D-Bus and an unlocked Secret Service provider such as GNOME Keyring or KWallet with Secret Service support. On NixOS, enable an appropriate provider (for example services.gnome.gnome-keyring.enable) and configure session/PAM unlocking for your desktop. A locked, missing, or denied credential store shows access guidance and has no plaintext fallback. Allow any system authorization prompt before retrying.
+
+Application validation credentials are independent of automation/configs/backend.json and OSS credentials; saving an application key does not populate script configs or inject it into script HTTP requests. See [GUIDE.md](GUIDE.md) and [docs/e2e.md](docs/e2e.md).
 
 ## Releasing a New Version
 
@@ -122,7 +136,7 @@ cp automation/configs/backend.json.example automation/configs/backend.json
 cp automation/configs/oss.json.example automation/configs/oss.json
 ```
 
-`backend.json` — backend URL and API key (consumed by `fetch_task(...)`):
+`backend.json` — optional configuration for your own scripts. There is no built-in task-fetching function; scripts can use the generic HTTP binding. This file is separate from the application API key:
 
 ```json
 {

@@ -34,6 +34,7 @@
 //!   encoding is not domain logic, it's transport).
 
 pub mod adb;
+pub mod api_key;
 pub mod binary;
 pub mod control_cleanup;
 // PR-14b: registered via `app.manage(DeviceRegistry::new())` in lib.rs.

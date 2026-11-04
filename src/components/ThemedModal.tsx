@@ -1,3 +1,4 @@
+import { useI18n } from '../i18n';
 import { X, TriangleAlert, CircleAlert, Info, CircleCheck } from 'lucide-react';
 import React from 'react';
 
@@ -38,6 +39,7 @@ export default function ThemedModal({
     onCancel,
     actionTestid,
 }: ThemedModalProps) {
+    const { t } = useI18n();
     if (!isOpen) return null;
 
     const config = {
@@ -92,6 +94,7 @@ export default function ThemedModal({
                 <div className="absolute top-4 right-4 z-10">
                     <button
                         onClick={onClose}
+                        aria-label={t('common.close')}
                         className="p-2 rounded-xl text-zinc-500 hover:text-white hover:bg-white/5 transition-all active:scale-90"
                     >
                         <X size={20} />

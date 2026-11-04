@@ -42,8 +42,8 @@
  *
  * # Why not a `useE2E()` hook
  *
- * The two current call sites (`MultiDeviceProvider`, script-run gate)
- * are both non-reactive: read once at init or per-render. A hook
+ * The scripts-directory call site (`MultiDeviceProvider`)
+ * is non-reactive: read once at init. A hook
  * would add ceremony without value. If a future branch needs to
  * *react* to the flag flipping mid-session, promote to a hook.
  */

@@ -128,11 +128,41 @@ Ok payload structs live in `src-tauri/src/commands/wire.rs`.
 - **Returns**: `AppResult<TerminalOk>` — `{ success: bool, binary: string, stdout: string, stderr: string }`.
 - **Err**: `AppError::InvalidConfig` (empty command), `AppError::SpawnFailed`.
 
-### `validate_api_key`
-- **Params**: `(apiKey: string, url: string)`
-- **Returns**: `AppResult<ApiKeyOk>` — `{ valid: bool, status: u16, message: string }`.
-  `valid: true` iff HTTP 2xx.
-- **Err**: `AppError::Network` (reqwest build or send failure).
+## User API key (coordinated contract change, ADR-011)
+
+All four commands inject a WebviewWindow and reject non-main windows with
+invalidConfig / api_key_window_forbidden. Window/state are not invoke arguments.
+DTOs contain no secret or secret fragments. Errors retain the existing {kind,message} shape.
+
+### get_api_key_status
+- **Params**: none ({}).
+- **Returns**: AppResult<ApiKeyStatus> — {configured: bool, storage: 'none'|'system', validation: 'unconfigured'|'unchecked'|'valid'|'invalid'|'network_error'|'service_error'|'config_error', lastValidatedAt: UTC RFC3339|null, revision: safe nonnegative integer}.
+- **Err**: io / credential_store_unavailable or credential_store_read_failed.
+- **Notes**: Initializes from storage; later reads only metadata, expires valid after 24 hours; no HTTP. Restart resets validity, timestamp and revision.
+
+### set_api_key
+- **Params**: (apiKey: string).
+- **Returns**: AppResult<SetApiKeyResult> — {saved: bool, validation: ApiKeyOk, state: ApiKeyStatus}.
+- **Err**: invalidConfig / api_key_format_invalid; endpoint, network, timeout and storage codes below.
+- **Notes**: Trim outer ASCII whitespace; require 1–4096 printable ASCII bytes (0x21–0x7e). Validate before writing. Candidate or write failure preserves original credential/state; saved=true only after storage commit. Success increments revision.
+
+### validate_api_key
+- **Params**: none ({}); removed apiKey/url arguments.
+- **Returns**: AppResult<ApiKeyOk> — {valid: bool, status: u16, message: string}; exactly the existing three fields.
+- **Notes**: Reads current system credential and trusted Rust endpoint. No credential resolves {valid:false,status:0,message:'not_configured'} with no HTTP. GET/X-API-Key, no redirects, connect 5s/total 10s; ignores response body.
+- **HTTP codes**: 2xx / valid; 401,403 / invalid_key; 429 / rate_limited; 5xx / service_unavailable; other / unexpected_status. status preserves remote HTTP number.
+- **Err**: network / api_key_network_unavailable; timeout / api_key_validation_timeout; invalidConfig / api_key_endpoint_not_configured or api_key_endpoint_invalid; io / credential_store_unavailable or credential_store_read_failed.
+- **State**: HTTP/network attempts update lastValidatedAt; configuration/storage failures do not refresh it. Current-key failures revoke valid; candidate failures do not. Fetch full status after validation. Operations are serialized; external edits during HTTP cannot grant the replacement credential valid state.
+
+### delete_api_key
+- **Params**: none ({}).
+- **Returns**: AppResult<ApiKeyStatus> — unconfigured, storage=none, lastValidatedAt=null; revision increments even on repeated deletion.
+- **Err**: io / credential_store_unavailable or credential_store_delete_failed.
+- **Notes**: Failure preserves original state. No HTTP; no impact on existing device/script processes.
+
+Storage write errors use io / credential_store_write_failed; unavailable/locked/access-denied
+storage uses io / credential_store_unavailable. No raw keyring/reqwest error text is exposed.
+See api-spec.md for examples and ADR-011 for public Cargo configuration and debug E2E isolation.
 
 ### `screencap_device`
 - **Params**: `(device: string, customPath?: string)`

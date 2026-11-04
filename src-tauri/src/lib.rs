@@ -88,6 +88,7 @@ pub fn run() {
             // sockets, scrcpy children (mirror + headless), and stream
             // slots. `ScrcpyState`/`ControlState`/`MirrorState` deleted.
             app.manage(DeviceRegistry::new());
+            app.manage(domain::api_key::ApiKeyService::production());
             // Build the Rhai engine ONCE at startup (§2.3) — every script
             // run reuses this Arc<Engine>, no re-registration per run.
             app.manage(RhaiEngineState {
@@ -205,6 +206,9 @@ pub fn run() {
             commands::run_terminal_command,
             commands::check_scrcpy_update,
             commands::validate_api_key,
+            commands::get_api_key_status,
+            commands::set_api_key,
+            commands::delete_api_key,
             commands::screencap_device,
             commands::batch_push_file,
             commands::batch_install_apk,

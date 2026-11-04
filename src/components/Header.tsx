@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Download, FolderOpen, RefreshCcw, Palette, CircleQuestionMark, X, ExternalLink, Languages, ChevronDown, Sun, Moon, Monitor } from 'lucide-react';
+import type { ApiKeyManager } from '../hooks/useApiKeyValidation';
+import ApiKeyStatusText, { apiKeyStatusKey } from './ApiKeyStatusText';
 import { SUPPORTED_LOCALES, useI18n, type Locale } from '../i18n';
 
 interface HeaderProps {
@@ -14,9 +16,11 @@ interface HeaderProps {
     isDownloading: boolean;
     downloadProgress: number;
     version: string;
+    apiKey: ApiKeyManager;
+    onManageApiKey: () => void;
 }
 
-export default function Header({ onThemeChange, currentTheme, colorMode, onColorModeChange, binaryStatus, onDownload, onSetPath, onResetPath, isDownloading, downloadProgress, version }: HeaderProps) {
+export default function Header({ onThemeChange, currentTheme, colorMode, onColorModeChange, binaryStatus, onDownload, onSetPath, onResetPath, isDownloading, downloadProgress, version, apiKey, onManageApiKey }: HeaderProps) {
     const { t, locale, setLocale, translations } = useI18n();
     const [showHelp, setShowHelp] = useState(false);
     const [showLangMenu, setShowLangMenu] = useState(false);
@@ -34,139 +38,160 @@ export default function Header({ onThemeChange, currentTheme, colorMode, onColor
     }, [showLangMenu]);
 
     return (
-        <header className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 px-2 py-4">
-            {showHelp && (
-                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-                    <div className="glass max-w-md w-full p-6 rounded-2xl border border-zinc-800 shadow-2xl animate-in fade-in zoom-in-95 duration-200 bg-zinc-950/90">
-                        <div className="flex justify-between items-center mb-4">
-                            <h3 className="text-sm font-black uppercase tracking-widest text-primary flex items-center gap-2">
-                                <CircleQuestionMark size={18} /> {t('header.manualSetupGuide')}
-                            </h3>
-                            <button onClick={() => setShowHelp(false)} className="text-zinc-500 hover:text-white transition-colors">
-                                <X size={20} />
-                            </button>
-                        </div>
-
-                        <div className="space-y-4 text-xs leading-relaxed text-zinc-300">
-                            <p>{t('header.manualSetupIntro')}</p>
-
-                            <ol className="list-decimal list-inside space-y-3 font-medium">
-                                <li>
-                                    {t('header.manualStep1')}
-                                    <a href="https://github.com/Genymobile/scrcpy/releases/latest" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline flex items-center gap-1 mt-1 ml-4">
-                                        {t('header.manualStep1Link')} <ExternalLink size={10} />
-                                    </a>
-                                </li>
-                                <li>{t('header.manualStep2')}</li>
-                                <li>
-                                    {t('header.manualStep3Before')} <span className="text-white font-bold inline-flex items-center gap-1 px-1.5 py-0.5 bg-zinc-800 rounded border border-zinc-700 shadow-sm mx-1"><FolderOpen size={10} /> {t('header.manualStep3Browse')}</span> {t('header.manualStep3After')}
-                                </li>
-                                <li>{t('header.manualStep4Before')} <code className="text-primary font-bold">{t('header.manualStep4Executable')}</code> {t('header.manualStep4After')}</li>
-                            </ol>
-
-                            <div className="pt-3 border-t border-zinc-800/50">
-                                <p className="text-zinc-500 italic">{t('header.manualNote')}</p>
+        <header className="app-header gap-3 px-2 py-3">
+            <div className="app-header-start">
+                <button
+                    type="button" data-testid="api-key-manage"
+                    aria-label={t('apiKey.manage')} aria-haspopup="dialog"
+                    className={`inline-flex shrink-0 flex-col items-start gap-0.5 px-2.5 py-1.5 text-left rounded-xl border border-zinc-700 hover:border-primary focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2 ${apiKeyStatusKey(apiKey) === 'unconfigured' ? 'api-key-needs-configuration' : ''}`}
+                    onClick={onManageApiKey}
+                >
+                    <span className="text-xs font-medium whitespace-nowrap">{t('apiKey.manage')}</span>
+                    <ApiKeyStatusText apiKey={apiKey} compact />
+                </button>
+                {showHelp && (
+                    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+                        <div className="glass max-w-md w-full p-6 rounded-2xl border border-zinc-800 shadow-2xl animate-in fade-in zoom-in-95 duration-200 bg-zinc-950/90">
+                            <div className="flex justify-between items-center mb-4">
+                                <h3 className="text-sm font-black uppercase tracking-widest text-primary flex items-center gap-2">
+                                    <CircleQuestionMark size={18} /> {t('header.manualSetupGuide')}
+                                </h3>
+                                <button onClick={() => setShowHelp(false)} className="text-zinc-500 hover:text-white transition-colors">
+                                    <X size={20} />
+                                </button>
                             </div>
+
+                            <div className="space-y-4 text-xs leading-relaxed text-zinc-300">
+                                <p>{t('header.manualSetupIntro')}</p>
+
+                                <ol className="list-decimal list-inside space-y-3 font-medium">
+                                    <li>
+                                        {t('header.manualStep1')}
+                                        <a href="https://github.com/Genymobile/scrcpy/releases/latest" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline flex items-center gap-1 mt-1 ml-4">
+                                            {t('header.manualStep1Link')} <ExternalLink size={10} />
+                                        </a>
+                                    </li>
+                                    <li>{t('header.manualStep2')}</li>
+                                    <li>
+                                        {t('header.manualStep3Before')} <span className="text-white font-bold inline-flex items-center gap-1 px-1.5 py-0.5 bg-zinc-800 rounded border border-zinc-700 shadow-sm mx-1"><FolderOpen size={10} /> {t('header.manualStep3Browse')}</span> {t('header.manualStep3After')}
+                                    </li>
+                                    <li>{t('header.manualStep4Before')} <code className="text-primary font-bold">{t('header.manualStep4Executable')}</code> {t('header.manualStep4After')}</li>
+                                </ol>
+
+                                <div className="pt-3 border-t border-zinc-800/50">
+                                    <p className="text-zinc-500 italic">{t('header.manualNote')}</p>
+                                </div>
+                            </div>
+
+                            <button
+                                onClick={() => setShowHelp(false)}
+                                className="w-full mt-6 py-3 bg-primary text-on-primary rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover:bg-primary/90 active:scale-95"
+                            >
+                                {t('header.gotIt')}
+                            </button>
                         </div>
-
-                        <button
-                            onClick={() => setShowHelp(false)}
-                            className="w-full mt-6 py-3 bg-primary text-on-primary rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover:bg-primary/90 active:scale-95"
-                        >
-                            {t('header.gotIt')}
-                        </button>
                     </div>
-                </div>
-            )}
+                )}
 
-            {/* Theme & Language Switchers - Far Left */}
-            <div className="flex-1 flex justify-start items-center gap-5">
-                <div className="flex items-center gap-3 group/header">
-                    <div className="flex items-center gap-1.5 grayscale opacity-50 group-hover/header:grayscale-0 group-hover/header:opacity-100 transition-all">
-                        <Palette size={12} className="text-primary" />
-                        <span className="text-[9px] uppercase font-black text-zinc-500 tracking-tighter">{t('header.themeLabel')}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                        {[
-                            { id: 'ultraviolet', color: '#8b5cf6', label: t('header.themes.ultraviolet') },
-                            { id: 'astro', color: '#3b82f6', label: t('header.themes.astro') },
-                            { id: 'carbon', color: '#ffffff', label: t('header.themes.carbon') },
-                            { id: 'emerald', color: '#10b981', label: t('header.themes.emerald') },
-                            { id: 'bloodmoon', color: '#ef4444', label: t('header.themes.bloodmoon') }
-                        ].map((th) => (
-                            <button
-                                key={th.id}
-                                onClick={() => onThemeChange(th.id)}
-                                className={`w-4 h-4 rounded-full transition-all hover:scale-125 active:scale-95 relative group/swatch ${currentTheme === th.id ? 'ring-2 ring-white ring-offset-2 ring-offset-black scale-110' : 'opacity-50 hover:opacity-100'}`}
-                                style={{ backgroundColor: th.color, boxShadow: 'inset 0 0 0 1.5px var(--swatch-border)' }}
-                            >
-                                <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 bg-zinc-900 border border-zinc-800 rounded text-[9px] font-bold uppercase tracking-widest text-white opacity-0 group-hover/swatch:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
-                                    {th.label}
-                                </div>
-                            </button>
-                        ))}
-                    </div>
-                </div>
-
-                {/* Color Mode Toggle */}
-                <div className="flex items-center gap-1 group/mode">
-                    <div className="flex items-center gap-0.5 p-0.5 rounded-lg border border-zinc-800 bg-zinc-900/60">
-                        {([
-                            { id: 'light' as const, Icon: Sun,     label: t('header.colorModes.light') },
-                            { id: 'dark'  as const, Icon: Moon,    label: t('header.colorModes.dark') },
-                            { id: 'system' as const, Icon: Monitor, label: t('header.colorModes.system') },
-                        ] as const).map(({ id, Icon, label }) => (
-                            <button
-                                key={id}
-                                onClick={() => onColorModeChange(id)}
-                                title={label}
-                                className={`relative p-1.5 rounded-md transition-all group/btn ${
-                                    colorMode === id
-                                        ? 'bg-primary text-on-primary shadow-sm'
-                                        : 'text-zinc-400 hover:text-primary hover:bg-zinc-800/60'
-                                }`}
-                            >
-                                <Icon size={11} />
-                                <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 bg-zinc-900 border border-zinc-800 rounded text-[9px] font-bold uppercase tracking-widest text-white opacity-0 group-hover/btn:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
-                                    {label}
-                                </div>
-                            </button>
-                        ))}
-                    </div>
-                </div>
-
-                {/* Language Switcher */}
-                <div className="relative" ref={langMenuRef}>
-                    <button
-                        onClick={() => setShowLangMenu((v) => !v)}
-                        className="flex items-center gap-1.5 px-2 py-1 rounded-md text-zinc-500 hover:text-primary hover:bg-zinc-900/60 transition-all border border-transparent hover:border-zinc-800"
-                        title={t('header.languageLabel')}
-                    >
-                        <Languages size={12} />
-                        <span className="text-[9px] font-black uppercase tracking-widest">{translations.languages[locale]}</span>
-                        <ChevronDown size={10} className={`transition-transform ${showLangMenu ? 'rotate-180' : ''}`} />
-                    </button>
-                    {showLangMenu && (
-                        <div className="absolute top-full left-0 mt-1 min-w-[160px] bg-zinc-950/95 border border-zinc-800 rounded-md shadow-2xl z-[120] py-1 backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150">
-                            {SUPPORTED_LOCALES.map((loc: Locale) => (
+                <div className="app-header-controls flex items-center gap-x-3 gap-y-2">
+                    <div className="shrink-0 flex items-center gap-2 group/header">
+                        <div className="flex items-center gap-1.5 grayscale opacity-50 group-hover/header:grayscale-0 group-hover/header:opacity-100 transition-all">
+                            <Palette size={12} className="text-primary" />
+                            <span className="app-header-theme-label text-[9px] uppercase font-black text-zinc-500 tracking-tighter">{t('header.themeLabel')}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                            {[
+                                { id: 'ultraviolet', color: '#8b5cf6', label: t('header.themes.ultraviolet') },
+                                { id: 'astro', color: '#3b82f6', label: t('header.themes.astro') },
+                                { id: 'carbon', color: '#ffffff', label: t('header.themes.carbon') },
+                                { id: 'emerald', color: '#10b981', label: t('header.themes.emerald') },
+                                { id: 'bloodmoon', color: '#ef4444', label: t('header.themes.bloodmoon') }
+                            ].map((th) => (
                                 <button
-                                    key={loc}
-                                    onClick={() => {
-                                        setLocale(loc);
-                                        setShowLangMenu(false);
-                                    }}
-                                    className={`block w-full text-left px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${loc === locale ? 'bg-primary/20 text-primary' : 'text-zinc-400 hover:bg-primary hover:text-on-primary'}`}
+                                    key={th.id}
+                                    aria-label={th.label}
+                                    aria-pressed={currentTheme === th.id}
+                                    onClick={() => onThemeChange(th.id)}
+                                    className={`w-4 h-4 rounded-full transition-all hover:scale-125 active:scale-95 relative group/swatch ${currentTheme === th.id ? 'ring-2 ring-white ring-offset-2 ring-offset-black scale-110' : 'opacity-50 hover:opacity-100'}`}
+                                    style={{ backgroundColor: th.color, boxShadow: 'inset 0 0 0 1.5px var(--swatch-border)' }}
                                 >
-                                    {translations.languages[loc]}
+                                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 bg-zinc-900 border border-zinc-800 rounded text-[9px] font-bold uppercase tracking-widest text-white opacity-0 group-hover/swatch:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
+                                        {th.label}
+                                    </div>
                                 </button>
                             ))}
                         </div>
-                    )}
+                    </div>
+
+                    {/* Color Mode Toggle */}
+                    <div className="shrink-0 flex items-center gap-1 group/mode">
+                        <div className="flex items-center gap-0.5 p-0.5 rounded-lg border border-zinc-800 bg-zinc-900/60">
+                            {([
+                                { id: 'light' as const, Icon: Sun,     label: t('header.colorModes.light') },
+                                { id: 'dark'  as const, Icon: Moon,    label: t('header.colorModes.dark') },
+                                { id: 'system' as const, Icon: Monitor, label: t('header.colorModes.system') },
+                            ] as const).map(({ id, Icon, label }) => (
+                                <button
+                                    key={id}
+                                    onClick={() => onColorModeChange(id)}
+                                    title={label}
+                                    aria-label={label}
+                                    aria-pressed={colorMode === id}
+                                    className={`relative p-1.5 rounded-md transition-all group/btn ${
+                                        colorMode === id
+                                            ? 'bg-primary text-on-primary shadow-sm'
+                                            : 'text-zinc-400 hover:text-primary hover:bg-zinc-800/60'
+                                    }`}
+                                >
+                                    <Icon size={11} />
+                                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 bg-zinc-900 border border-zinc-800 rounded text-[9px] font-bold uppercase tracking-widest text-white opacity-0 group-hover/btn:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
+                                        {label}
+                                    </div>
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+
+                    {/* Language Switcher */}
+                    <div className="relative shrink-0" ref={langMenuRef} onKeyDown={event => {
+                        if (event.key === 'Escape' && showLangMenu) {
+                            setShowLangMenu(false);
+                            langMenuRef.current?.querySelector('button')?.focus();
+                        }
+                    }}>
+                        <button
+                            onClick={() => setShowLangMenu((v) => !v)}
+                            className="flex items-center gap-1 px-1.5 py-1 whitespace-nowrap rounded-md text-zinc-500 hover:text-primary hover:bg-zinc-900/60 transition-all border border-transparent hover:border-zinc-800"
+                            title={t('header.languageLabel')}
+                            aria-label={t('header.languageLabel')}
+                            aria-expanded={showLangMenu}
+                        >
+                            <Languages size={12} />
+                            <span className="text-[9px] font-black uppercase tracking-widest">{translations.languages[locale]}</span>
+                            <ChevronDown size={10} className={`transition-transform ${showLangMenu ? 'rotate-180' : ''}`} />
+                        </button>
+                        {showLangMenu && (
+                            <div className="absolute top-full left-0 mt-1 min-w-[160px] bg-zinc-950/95 border border-zinc-800 rounded-md shadow-2xl z-[120] py-1 backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150">
+                                {SUPPORTED_LOCALES.map((loc: Locale) => (
+                                    <button
+                                        key={loc}
+                                        onClick={() => {
+                                            setLocale(loc);
+                                            setShowLangMenu(false);
+                                        }}
+                                        className={`block w-full text-left px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider transition-colors ${loc === locale ? 'bg-primary/20 text-primary' : 'text-zinc-400 hover:bg-primary hover:text-on-primary'}`}
+                                    >
+                                        {translations.languages[loc]}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
                 </div>
             </div>
 
             {/* Branding - Center */}
-            <div className="flex-1 flex flex-col items-center justify-center text-center">
+            <div className="app-header-brand flex flex-col items-center justify-center text-center">
                 <div className="flex items-baseline gap-2">
                     <h1 className="text-2xl md:text-3xl font-black tracking-tighter text-white uppercase italic">
                         meta<span className="text-primary not-italic">book</span>
@@ -176,13 +201,13 @@ export default function Header({ onThemeChange, currentTheme, colorMode, onColor
                         <div className={`w-1.5 h-1.5 rounded-full ${binaryStatus.found ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)]' : 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.8)] animate-pulse'}`} />
                     </div>
                 </div>
-                <p className="text-zinc-600 text-[9px] uppercase tracking-[0.3em] font-black mt-1 ml-0.5">
+                <p className="text-zinc-600 text-[9px] uppercase tracking-[0.3em] font-black mt-1 ml-0.5 text-balance">
                     {t('header.tagline')}
                 </p>
             </div>
 
             {/* Binary Status - Far Right */}
-            <div className="flex flex-wrap gap-3 items-center flex-1 justify-end">
+            <div className="app-header-engine flex flex-wrap gap-3 items-center justify-end">
                 {!binaryStatus.found && (
                     <button
                         onClick={() => setShowHelp(true)}
@@ -225,10 +250,10 @@ export default function Header({ onThemeChange, currentTheme, colorMode, onColor
                                 </button>
                             )}
                             <HeaderBtnTooltip text={t('header.selectFolder')}>
-                                <button onClick={onSetPath} className="p-1 hover:text-primary text-zinc-500 transition-colors"><FolderOpen size={16} /></button>
+                                <button onClick={onSetPath} aria-label={t('header.selectFolder')} className="p-1 hover:text-primary text-zinc-500 transition-colors"><FolderOpen size={16} /></button>
                             </HeaderBtnTooltip>
                             <HeaderBtnTooltip text={t('header.resetPath')}>
-                                <button onClick={onResetPath} className="p-1 hover:text-red-400 text-zinc-500 transition-colors"><RefreshCcw size={16} /></button>
+                                <button onClick={onResetPath} aria-label={t('header.resetPath')} className="p-1 hover:text-red-400 text-zinc-500 transition-colors"><RefreshCcw size={16} /></button>
                             </HeaderBtnTooltip>
                         </div>
                     )}
