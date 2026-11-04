@@ -19,7 +19,7 @@ export default defineConfig(async () => ({
     // Its `*.spec.ts` files use WDIO globals (`browser`, `$`, `$$`)
     // that don't exist in jsdom, so vitest would otherwise pick them
     // up and fail with `browser is not defined`.
-    exclude: ['**/node_modules/**', '**/dist/**', 'e2e/**'],
+    exclude: ['**/node_modules/**', '**/dist/**', 'e2e/**', 'scripts/**'],
   },
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

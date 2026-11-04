@@ -17,6 +17,8 @@ import type {
     AdbCommandResult,
     AdbResult,
     ApiKeyValidationResult,
+    ApiKeyStatus,
+    SetApiKeyResult,
     BinaryStatus,
     DeviceStreamConfig,
     DevicesResponse,
@@ -83,8 +85,17 @@ export class RealTauriClient implements TauriClient {
     runTerminalCommand(cmd: string, device?: string, customPath?: string): Promise<TerminalCommandResult> {
         return invoke<TerminalCommandResult>('run_terminal_command', { device, cmd, customPath });
     }
-    validateApiKey(apiKey: string, url: string): Promise<ApiKeyValidationResult> {
-        return invoke<ApiKeyValidationResult>('validate_api_key', { apiKey, url });
+    getApiKeyStatus(): Promise<ApiKeyStatus> {
+        return invoke<ApiKeyStatus>('get_api_key_status');
+    }
+    setApiKey(apiKey: string): Promise<SetApiKeyResult> {
+        return invoke<SetApiKeyResult>('set_api_key', { apiKey });
+    }
+    deleteApiKey(): Promise<ApiKeyStatus> {
+        return invoke<ApiKeyStatus>('delete_api_key');
+    }
+    validateApiKey(): Promise<ApiKeyValidationResult> {
+        return invoke<ApiKeyValidationResult>('validate_api_key');
     }
     screencapDevice(device: string, customPath?: string): Promise<Uint8Array> {
         return invoke<Uint8Array>('screencap_device', { device, customPath });

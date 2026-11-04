@@ -1,3 +1,6 @@
+import { useContext } from 'react';
+import { MultiDeviceContext } from '../../contexts/MultiDeviceContext';
+import { apiKeyStatusKey } from '../ApiKeyStatusText';
 import React from 'react';
 import { CloudUpload, Package, Terminal, CirclePlus, PowerOff, CheckCircle, XCircle, Loader, Zap } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -40,6 +43,8 @@ function MultiToolbar({
   const [showKillConfirm, setShowKillConfirm] = React.useState(false);
   const [opStatus, setOpStatus] = React.useState<OpStatus>({ state: 'idle' });
   const { t } = useI18n();
+  const ctx = useContext(MultiDeviceContext);
+  const keyReason = ctx ? t('apiKey.' + apiKeyStatusKey(ctx.apiKey)) : t('apiKey.unconfigured');
   const selected = [...selectedDevices];
   const hasSelected = selected.length > 0;
 
@@ -111,7 +116,7 @@ function MultiToolbar({
 
       {(() => {
         const groupDisabledReason =
-          !apiKeyValid ? 'API Key 未配置或无效'
+          !apiKeyValid ? keyReason
           : selectedCount < 2 ? '请先选择至少两台设备（含 Master）'
           : !masterDevice ? '请先点击设备卡片上的 ⭐ 指定一台 Master 设备'
           : !selectedDevices.has(masterDevice) ? 'Master 设备必须在已选中的设备中'
@@ -134,6 +139,7 @@ function MultiToolbar({
         icon={<CirclePlus size={12} />}
         label={t('multi.toolbar.addDevice')}
         disabled={!apiKeyValid}
+        title={!apiKeyValid ? keyReason : undefined}
         onClick={onAddDevice}
         variant="primary"
         // data-testid literal ("add-device-btn") mirrors

@@ -26,6 +26,22 @@
 - **Scrcpy 二进制文件**：应用可自动下载，也可自行提供。
 ---
 
+## API key 配置与管理
+
+首次使用时，引导提供 **管理 API key** 和 **稍后配置**。稍后配置后，主界面会持续提示；也可随时从顶部 **管理 API key** 打开设置。
+
+1. 粘贴自己的密钥，点击 **保存并校验**，或在输入框按 Enter。
+2. 系统可能弹出凭据库授权提示，请允许访问；应用会保持处理中。
+3. 成功后可新增设备、进入群控和运行脚本。未配置或当前校验失败时，这些新操作禁用，已运行任务继续。
+
+修改时输入框为空，不会读回旧密钥。新密钥先通过校验，再写入系统凭据库；候选失败或保存失败会保留原密钥。每次提交结束、取消或关闭都会清空输入，失败后请重新粘贴。**重新校验** 使用已保存密钥，网络或服务异常时可稍后重试，无需立即换 key。**删除 API key** 需要确认，成功后立即恢复未配置状态，失败则保留原配置。
+
+应用不再在打包时嵌入固定密钥。密钥按当前系统用户保存在 Windows 凭据管理器、macOS 钥匙串或 Linux Secret Service 中，不保存在安装目录、localStorage、AppImage 或 Nix store。应用更新或重新安装可复用该项，卸载不保证删除；需要清除时请在卸载前使用设置中的删除操作。
+
+Linux/NixOS 必须有用户会话 D-Bus 和已解锁的 Secret Service（GNOME Keyring 或支持 Secret Service 的 KWallet）。NixOS 可按桌面环境启用对应服务并配置 PAM/会话解锁；仅安装客户端库不足以提供凭据库。遇到存储访问提示时，请解锁、启用服务或允许授权后重试，应用不会降级成明文文件。若提示校验服务配置错误，请联系应用发布方提供已配置可信 HTTPS 地址的构建。
+
+应用校验 key、脚本 backend.json 的服务配置和 OSS 上传凭据各自独立，不会互相自动导入。
+
 ## 🚀 安装指南
 
 ### 🪟 Windows
@@ -247,8 +263,8 @@ Android 端唯一的要求是**启用 USB 调试**（参见 [Android 设备配�
 脚本语法接近 JavaScript，直接调用内置函数操作设备：
 
 ```rhai
-// 从后台获取任务配置
-let task = fetch_task("my-task");
+// 示例任务数据；需要远端数据时，由脚本使用通用 HTTP 接口自行获取
+let task = #{ keyword: "示例", phrases: ["你好"], comment_interval: 3.0 };
 
 // 启动 App
 start_app("com.ss.android.ugc.aweme");
@@ -291,7 +307,6 @@ for phrase in task.phrases {
 | `coord(key)` | 返回 `[x, y]`，按设备分辨率/型号自动适配 |
 | `screen_size()` | 返回 `[width, height]` |
 | `screenshot_save(label)` | 截图保存到 `screenshots/` 目录，返回文件路径 |
-| `fetch_task(name)` | 从后台 API 获取任务配置，返回包含 `keyword`、`phrases`、`comment_interval` 的 map |
 | `device_serial()` | 返回当前设备序列号 |
 | `print(msg)` | 输出日志到面板 |
 
@@ -315,7 +330,7 @@ for phrase in task.phrases {
 
 ### 后台任务配置
 
-在 `configs/backend.json` 中配置后台服务地址（参考 `configs/backend.json.example`）。`fetch_task(name)` 会读取此文件并向后台 API 请求任务数据。
+可在 `configs/backend.json` 中维护自有脚本的服务配置（参考 `configs/backend.json.example`），由脚本自行读取和使用通用 HTTP 接口。当前没有内建的任务获取函数。应用设置中的 API key 仅用于应用校验，不会自动写入此文件或注入脚本 HTTP 请求；OSS 凭据也是独立配置。
 
 ---
 

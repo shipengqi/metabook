@@ -42,6 +42,9 @@ jobs:
       - name: Test Frontend
         run: npm test
 
+      - name: Test credential artifact scanner
+        run: node --test scripts/check-api-key-bundle.test.mjs
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -55,7 +58,7 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libdbus-1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev
 
       - name: Lint Backend (Rust)
         run: cargo clippy
@@ -89,7 +92,7 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libdbus-1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev
 
       - name: Rust Cache
         uses: swatinem/rust-cache@v2
@@ -99,8 +102,15 @@ jobs:
       - name: Build Check
         run: npm run tauri build -- --no-bundle
         env:
-          VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
-          VITE_VALIDATE_URL: ${{ secrets.VITE_VALIDATE_URL }}
+          # Public, valueless regression canary; never use a key secret.
+          VITE_API_KEY: metabook-public-canary-not-a-credential-2026
+          METABOOK_E2E: '1'
+          METABOOK_E2E_VALIDATE_URL: http://127.0.0.1:9/release-override-canary
+          METABOOK_E2E_CREDENTIAL_NAMESPACE: release-override-canary
+          METABOOK_VALIDATE_URL: ${{ vars.METABOOK_VALIDATE_URL }}
+
+      - name: Check release artifacts for credential injection
+        run: node scripts/check-api-key-bundle.mjs --release dist src-tauri/target/release/metabook
 
   # End-to-end tests via WebdriverIO + tauri-driver.
   #
@@ -222,8 +232,7 @@ jobs:
       - name: Build Metabook (debug, no bundle) with e2e overlay
         run: npm run tauri build -- --debug --no-bundle --config src-tauri/tauri.e2e.conf.json
         env:
-          VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
-          VITE_VALIDATE_URL: ${{ secrets.VITE_VALIDATE_URL }}
+          METABOOK_VALIDATE_URL: ${{ vars.METABOOK_VALIDATE_URL }}
 
       # windows-latest processes run at HIGH integrity by default.
       # msedgedriver hands WebView2 its `--remote-debugging-port` via

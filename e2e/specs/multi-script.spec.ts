@@ -10,8 +10,8 @@
  * 2. Frontend script-run gating. If the Run-button disabled formula
  *    (`!selectedScript || selectedList.length === 0 || !apiKeyValid`)
  *    regresses, the button stays disabled and `it 3` times out.
- *    `apiKeyValid` is forced true by `isE2E()` inside
- *    `MultiDeviceProvider` — see `src/services/e2e.ts` + ADR-010.
+ *    `apiKeyValid` becomes true after UI/IPC fixture setup in
+ *    `wdio.conf.ts` — see `docs/e2e.md`.
  * 3. `run_script` IPC wire. Rust returns a `run_id`, frontend puts
  *    `currentRun.status = 'running'`.
  * 4. Rust `emit("script-log", ...)` → frontend `useScriptEngine`
@@ -77,7 +77,7 @@ describe('multi-script — run script surfaces mirror-unavailable per device', (
         // Click Run. The <button> is NOT disabled because:
         //   - selectedScript = 'hello.rhai' (populated in `it 2`)
         //   - selectedList.length === 2
-        //   - apiKeyValid = true (via isE2E() override in
+        //   - apiKeyValid = true (via real UI/IPC fixture setup in
         //     MultiDeviceProvider — see ADR-010 §Frontend e2e branches)
         const runBtn = await $(`[data-testid="${testIds.scriptRunBtn}"]`);
         await runBtn.waitForClickable({ timeout: 30_000 });

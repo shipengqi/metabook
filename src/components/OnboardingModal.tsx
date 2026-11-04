@@ -9,6 +9,7 @@ interface OnboardingModalProps {
     isDownloading: boolean;
     downloadProgress: number;
     onComplete: () => void;
+    onManageApiKey: () => void;
 }
 
 export default function OnboardingModal({
@@ -18,7 +19,8 @@ export default function OnboardingModal({
     onDownload,
     isDownloading,
     downloadProgress,
-    onComplete
+    onComplete,
+    onManageApiKey
 }: OnboardingModalProps) {
     const { t } = useI18n();
     if (!isOpen) return null;
@@ -137,6 +139,12 @@ export default function OnboardingModal({
                             </div>
                         </div>
 
+                        <div className="mt-6 text-sm space-y-3">
+                            <h4 className="font-bold">{t('apiKey.title')}</h4>
+                            <p className="text-zinc-400">{t('apiKey.intro')}</p>
+                            <button type="button" onClick={onManageApiKey} className="text-primary underline">{t('apiKey.manage')}</button>
+                            <button type="button" data-testid="api-key-later" onClick={onClose} className="ml-4 text-zinc-400 underline">{t('apiKey.later')}</button>
+                        </div>
                         <div className="mt-12 pt-8 border-t border-zinc-900 flex justify-end items-center">
                             <button
                                 onClick={onComplete}

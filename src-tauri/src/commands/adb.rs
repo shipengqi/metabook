@@ -5,7 +5,7 @@ use tokio::process::Command as TokioCommand;
 use tokio::time::Duration;
 use super::{get_binary_path, create_command};
 use super::wire::{
-    AdbOk, AdbShellOk, ApiKeyOk, BinaryStatus, DevicesOk, MdnsOk, MdnsService, TerminalOk,
+    AdbOk, AdbShellOk, BinaryStatus, DevicesOk, MdnsOk, MdnsService, TerminalOk,
 };
 use crate::error::{AppError, AppResult};
 // PR-11: `AdbClient` was renamed to `SystemAdb` (production adapter
@@ -518,28 +518,6 @@ pub async fn kill_adb(window: Window, custom_path: Option<String>) -> AppResult<
     Ok(AdbOk {
         success: true,
         message: "ADB Stack Terminated".to_string(),
-    })
-}
-
-#[tauri::command]
-pub async fn validate_api_key(api_key: String, url: String) -> AppResult<ApiKeyOk> {
-    // Two distinct failure modes existed pre-PR-18 that both flattened
-    // into `{valid:false, status:0, message:<err>}`. Post-PR-18 they
-    // become `Err(AppError::Network(...))` — the frontend's catch
-    // synthesises the `valid:false, status:0` structural fallback if
-    // it needs one for display.
-    let client = reqwest::Client::builder().build()?;
-    let resp = client
-        .get(&url)
-        .header("X-API-Key", &api_key)
-        .send()
-        .await?;
-    let status = resp.status().as_u16();
-    let body = resp.text().await.unwrap_or_default();
-    Ok(ApiKeyOk {
-        valid: (200..300).contains(&status),
-        status,
-        message: body,
     })
 }
 

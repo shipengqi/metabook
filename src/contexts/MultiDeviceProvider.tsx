@@ -19,20 +19,17 @@
  *    fake object — no need to render the real hook tree.
  *
  * # Wiring
- *
- * `apiKeyValid` and `scriptsDir` are still owned by `App.tsx` (the
- * former needs `useApiKeyValidation` to hook into the app-level log
- * buffer; the latter is user preference outside the multi-device
- * concern). They pass through as props here.
+ * API-key metadata and management are owned by the single validator hook
+ * mounted here. scriptsDir is a separate persisted user preference.
  */
-import { useState } from 'react';
+import { useState, useCallback } from 'react';
 import type { ReactNode } from 'react';
 import { MultiDeviceContext } from './MultiDeviceContext';
 import { useScrcpy } from '../hooks/useScrcpy';
 import { useMultiDevice } from '../hooks/useMultiDevice';
 import { useDeviceConfigs } from '../hooks/useDeviceConfigs';
 import { useApiKeyValidation } from '../hooks/useApiKeyValidation';
-import { isE2E, e2eScriptsDir } from '../services/e2e';
+import { e2eScriptsDir } from '../services/e2e';
 
 interface MultiDeviceProviderProps {
     children: ReactNode;
@@ -46,10 +43,13 @@ const LS_SCRIPTS_DIR = 'scriptsDir';
  */
 export function MultiDeviceProvider({ children }: MultiDeviceProviderProps) {
     const scrcpy = useScrcpy();
+    const [apiKeySettingsOpen, setApiKeySettingsOpen] = useState(false);
+    const openApiKeySettings = useCallback(() => setApiKeySettingsOpen(true), []);
+    const closeApiKeySettings = useCallback(() => setApiKeySettingsOpen(false), []);
     // API-key validator logs use a 200-line window (wider than the
     // default `useLogs` buffer). Historical behaviour preserved from
     // the pre-refactor App.tsx.
-    const { apiKeyValid } = useApiKeyValidation((msg: string) =>
+    const apiKey = useApiKeyValidation((msg: string) =>
         scrcpy.setLogs((prev) => [...prev.slice(-200), msg]),
     );
     const multi = useMultiDevice({
@@ -83,11 +83,11 @@ export function MultiDeviceProvider({ children }: MultiDeviceProviderProps) {
         deviceConfigs,
         scriptsDir,
         setScriptsDir,
-        // e2e bypasses the API-key gate so script-panel specs can run
-        // without depending on VITE_API_KEY / VITE_VALIDATE_URL
-        // secrets (which will move to user-configured runtime storage
-        // soon — see ADR-010 §"Frontend e2e branches").
-        apiKeyValid: apiKeyValid || isE2E(),
+        apiKey,
+        apiKeyValid: apiKey.apiKeyValid,
+        apiKeySettingsOpen,
+        openApiKeySettings,
+        closeApiKeySettings,
     };
 
     return <MultiDeviceContext.Provider value={value}>{children}</MultiDeviceContext.Provider>;

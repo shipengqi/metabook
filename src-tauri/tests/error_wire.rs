@@ -204,3 +204,34 @@ fn kind_values_are_stable_camel_case() {
         "kind vocabulary drift. Update `src/services/appError.ts::AppErrorKind` if intentional."
     );
 }
+
+#[test]
+fn api_key_failures_keep_existing_two_field_error_contract() {
+    for (error, kind, code) in [
+        (
+            AppError::InvalidConfig("api_key_endpoint_invalid".into()),
+            "invalidConfig",
+            "api_key_endpoint_invalid",
+        ),
+        (
+            AppError::Io("credential_store_write_failed".into()),
+            "io",
+            "credential_store_write_failed",
+        ),
+        (
+            AppError::Network("api_key_network_unavailable".into()),
+            "network",
+            "api_key_network_unavailable",
+        ),
+        (
+            AppError::Timeout("api_key_validation_timeout".into()),
+            "timeout",
+            "api_key_validation_timeout",
+        ),
+    ] {
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            serde_json::json!({"kind":kind,"message":code})
+        );
+    }
+}

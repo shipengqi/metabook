@@ -2,6 +2,63 @@
 // Every other locale should mirror these keys.
 
 export const en = {
+    apiKey: {
+    "title": "API key settings",
+    "manage": "Manage API Key",
+    "compact": {
+        "unconfigured": "Not configured",
+        "unchecked": "Awaiting validation",
+        "checking": "Validating…",
+        "valid": "Verified",
+        "invalid": "Invalid or revoked",
+        "network_error": "Network unavailable",
+        "service_error": "Service unavailable",
+        "config_error": "Configuration error",
+        "errors": {
+            "storage": "Storage unavailable",
+            "unknown": "Operation failed"
+        }
+    },
+    "input": "New API key",
+    "save": "Save and validate",
+    "retry": "Validate again",
+    "delete": "Delete API key",
+    "deleteTitle": "Delete the saved API key?",
+    "deleteMessage": "New key-dependent actions will be disabled. Running tasks will continue.",
+    "later": "Configure later",
+    "intro": "Provide your own API key to add devices, enter group control, and run scripts.",
+    "storage": "Stored in your operating system credential store. The saved key is never displayed.",
+    "waiting": "Processing… If your system requests permission, authorize credential store access.",
+    "saved": "API key saved and validated.",
+    "deleted": "API key deleted.",
+    "candidate": "The new key was not saved. Any previously saved key is unchanged.",
+    "unconfigured": "API key not configured",
+    "unchecked": "API key configured; validation required",
+    "checking": "Checking API key…",
+    "valid": "API key valid",
+    "invalid": "API key invalid or revoked",
+    "network_error": "Unable to reach the validation service",
+    "service_error": "Validation service unavailable",
+    "config_error": "Validation service configuration error",
+    "scriptReason": "Select a script and at least one online target device.",
+    "errors": {
+        "format": "Enter 1–4096 printable ASCII characters without internal spaces. Surrounding ASCII whitespace is removed.",
+        "invalid": "API key invalid or revoked",
+        "network": "Network unavailable or request timed out. Keep your saved key and retry.",
+        "service": "The service is busy or unavailable. Retry later.",
+        "config": "The validation address is missing or invalid. Contact the application distributor.",
+        "storage": "Cannot access the system credential store. Unlock it or allow access, then retry. On Linux, enable an unlocked Secret Service and session D-Bus.",
+        "unknown": "Unable to complete this operation. Please retry."
+    },
+    "log": {
+        "checking": "[API] Checking API key",
+        "valid": "[API] API key valid",
+        "failed": "[API] API key operation failed",
+        "candidateFailed": "[API] Candidate not saved",
+        "saved": "[API] API key saved",
+        "deleted": "[API] API key deleted"
+    }
+},
     languages: { en: 'English', 'zh-CN': 'Simplified Chinese' },
     common: {
         ok: 'OK',

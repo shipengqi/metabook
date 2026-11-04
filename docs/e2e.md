@@ -34,6 +34,24 @@ Under-the-hood env vars (set automatically by `wdio.conf.ts::beforeSession`):
 
 ---
 
+## API key flow and isolation
+
+Optional standalone harness tests on Node 24+: node --experimental-strip-types --test e2e/helpers/apiKeyServer.test.mjs. These cover HTTP fixtures and unsafe cleanup namespace rejection, not IPC or Credential Manager.
+
+The harness requires the debug binary; it never falls back to release. beforeSession starts a Node HTTP server on a random loopback port and provides METABOOK_E2E_VALIDATE_URL and a unique METABOOK_E2E_CREDENTIAL_NAMESPACE (wdio-UUID). Rust only enables these settings in debug builds with METABOOK_E2E present. The server accepts public, worthless fixture keys entered through the password UI, returns 204/401/429/500, and supports disconnects and delays. It never records request headers or response bodies. No key is supplied through environment variables or build configuration.
+
+All existing specs configure their fixture through ApiKeySettingsPage using real UI/IPC. localStorage still supplies the scripts-directory fixture and first-use UI preference; it contains no key or API-valid override. api-key.spec.ts covers unconfigured → save → gate enabled → rejected replacements preserve the original → successful replacement → native process restart → current 401/network failure and retry → deletion → native restart remains unconfigured. reloadSession creates a new native session; the restart helper also verifies Windows debug application PIDs changed. The same driver retains the isolated namespace and service URL across restarts; a page reload alone is not persistence acceptance.
+
+Cleanup runs through the settings UI in finally and the WDIO after hook. If the native UI/session is unavailable, afterSession deletes only the exact Windows generic credential target for its validated wdio namespace using CredDeleteW, treating NoEntry as success, and stops the server. It never enumerates credentials or touches the production service. A runner forcibly terminated before hooks complete may require cleanup of its isolated test item; do not delete production credentials.
+
+WDIO logLevel is silent and native driver protocol output is drained without being persisted, so setValue/elementSendKeys arguments cannot appear in routine logs. Do not enable debug/trace logging for key tests. Failure screenshots first clear password DOM properties; diagnostic HTML is collected from a clone with password inputs removed, never raw getPageSource. Assertions return only a boolean for password clearing and do not return or snapshot its value.
+
+Windows Credential Manager acceptance requires running npm run e2e on Windows with tauri-driver and msedgedriver installed. macOS has no WKWebViewDriver; manually smoke-test the UI, actual Keychain authorization and process restart. Linux requires checking unlocked, locked, and absent Secret Service states. Vitest fake-client coverage and harness type-checking do not establish those platform flows.
+
+For normal development/builds, export the public METABOOK_VALIDATE_URL before starting Tauri. Cargo does not automatically load Vite .env. A deployment-confirmed HTTPS URL is still required for real-service acceptance; the local harness does not validate the deployed service.
+
+---
+
 ## Fixture table
 
 `fake-adb` reads `METABOOK_E2E_FIXTURE` on every invocation (each

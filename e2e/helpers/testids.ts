@@ -24,6 +24,11 @@
  */
 
 export const testIds = {
+    apiKeyLater: 'api-key-later',
+    apiKeyManage: 'api-key-manage', apiKeyStatus: 'api-key-status',
+    apiKeyInput: 'api-key-input', apiKeySave: 'api-key-save', apiKeyRetry: 'api-key-retry',
+    apiKeyDelete: 'api-key-delete', apiKeyDeleteConfirm: 'api-key-delete-confirm',
+    apiKeyFeedback: 'api-key-feedback', apiKeyClose: 'api-key-close',
     // ── Header ─────────────────────────────────────────────────────
     appVersion: 'app-version',
     /** MultiToolbar "结束 ADB" button. Opens the kill-adb confirm modal. */
