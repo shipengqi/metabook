@@ -176,21 +176,6 @@ export interface ApiKeyValidationResult {
 }
 
 /**
- * Ok payload from `check_scrcpy_update`. Field names are snake_case on
- * the wire (unchanged from pre-PR-18 for frontend-consumer stability).
- *
- * `message` is populated only on informational branches (e.g.
- * "Scrcpy not installed or not working" or a version-check network
- * failure that we render as a banner rather than an alert).
- */
-export interface ScrcpyUpdateInfo {
-    update_available: boolean;
-    local_version: string | null;
-    latest_version: string | null;
-    message?: string;
-}
-
-/**
  * Config passed to `start_mirror_stream`. camelCase across the wire.
  *
  * Every field is `| null | undefined` — this mirrors the frontend's
@@ -261,15 +246,12 @@ export interface TauriClient {
     batchInstallApk(devices: string[], filePath: string, customPath?: string): Promise<BatchOperationResult[]>;
     batchAdbCommand(devices: string[], cmd: string, customPath?: string): Promise<BatchOperationResult[]>;
 
-    // ── scrcpy setup / update ───────────────────────────────────────────
+    // ── scrcpy setup ────────────────────────────────────────────────────
     listScrcpyOptions(device: string, arg: string, customPath?: string): Promise<ScrcpyOptionsResult>;
     getRenderDrivers(customPath?: string): Promise<RenderDriverSupport>;
-    /** Kicks off a download; progress arrives via the `scrcpy-status` event. */
-    downloadScrcpy(): Promise<void>;
     getVideosDir(): Promise<string>;
     saveReport(content: string, name: string): Promise<string>;
     getScrcpyBinDir(): Promise<string>;
-    checkScrcpyUpdate(customPath?: string): Promise<ScrcpyUpdateInfo>;
 
     // ── Mirror / video session ──────────────────────────────────────────
     disconnectControl(device: string, customPath?: string): Promise<void>;

@@ -1,33 +1,27 @@
 /**
- * `useBinaryStatus` — scrcpy binary presence, download, and onboarding.
+ * `useBinaryStatus` — scrcpy binary presence, render-driver detection,
+ * onboarding state, and the default recording directory.
+ *
+ * # No runtime download
+ *
+ * Release builds bundle scrcpy at CI time (`npm run prepare-binaries`,
+ * pinned by `config.scrcpy_version` in package.json). There is
+ * deliberately NO runtime download path here: scrcpy's wire protocol
+ * is internal and version-locked, so pulling an arbitrary upstream
+ * release would make our client-side protocol implementation (and the
+ * client-version argv) disagree with the server and break mirroring.
+ * When the binary is missing, the user points Metabook at a local
+ * folder via the Header / Onboarding "Select Folder" control instead.
  *
  * # What it owns
  *
  * - Whether a working `scrcpy` executable exists at the resolved path
  *   (`scrcpyStatus`).
  * - Render-driver detection (parsed out of `scrcpy --help`).
- * - The scrcpy binary auto-download flow, including its progress
- *   (`isDownloading` / `downloadProgress` / `status`).
  * - The onboarding modal that fires when no scrcpy is found.
  * - The default Tauri `Videos` directory string used for recording paths.
- *
- * # Cross-hook coupling
- *
- * On a successful auto-download the caller passes `onDownloadComplete`
- * which lets `useDeviceRegistry.refreshDevices` re-scan under the new
- * scrcpy path. Kept as a callback rather than a hub or bus so that the
- * dependency direction is explicit and this hook can be tested with a
- * stub function.
- *
- * # scrcpy-status event
- *
- * Rust emits `scrcpy-status` for three unrelated things: download start,
- * download progress, download complete. (The fourth variant —
- * running-device toggles — is a `useDeviceRegistry` concern.) We
- * subscribe here and filter by payload shape.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import { useI18n } from '../i18n';
 import { useTauriClient } from '../services/TauriClientContext';
 import { appErrorMessage } from '../services/appError';
@@ -49,19 +43,7 @@ const EMPTY_RENDER: RenderDriverSupport = {
     supportedDrivers: [],
 };
 
-interface UseBinaryStatusOptions {
-    /**
-     * Fired after Rust reports `download-complete`. The registry hook
-     * uses this to re-scan devices under the newly-installed scrcpy.
-     * The passed string is the `data.message` payload (typically the new
-     * scrcpy path).
-     */
-    onDownloadComplete?: (payload: string) => void;
-    /** Sink for user-facing status lines (usually `useLogs.appendLog`). */
-    appendLog?: (line: string) => void;
-}
-
-export function useBinaryStatus({ onDownloadComplete, appendLog }: UseBinaryStatusOptions = {}) {
+export function useBinaryStatus() {
     const { t } = useI18n();
     const tauri = useTauriClient();
 
@@ -69,9 +51,6 @@ export function useBinaryStatus({ onDownloadComplete, appendLog }: UseBinaryStat
         found: false,
         message: t('common.loading'),
     });
-    const [isDownloading, setIsDownloading] = useState(false);
-    const [downloadProgress, setDownloadProgress] = useState(0);
-    const [status, setStatus] = useState('');
     const [renderDriverSupport, setRenderDriverSupport] = useState<RenderDriverSupport>(EMPTY_RENDER);
     const [defaultRecordPath, setDefaultRecordPath] = useState('');
     const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
@@ -107,7 +86,7 @@ export function useBinaryStatus({ onDownloadComplete, appendLog }: UseBinaryStat
 
                 return res.found;
             } catch (e: unknown) {
-                // PR-18: `checkScrcpy` never rejects on the Rust side
+                // `checkScrcpy` never rejects on the Rust side
                 // ("binary not found" is Ok+found:false). This catch
                 // remains as a defensive net for genuine IPC-layer
                 // failures (Tauri host down, etc.).
@@ -121,16 +100,6 @@ export function useBinaryStatus({ onDownloadComplete, appendLog }: UseBinaryStat
         [tauri, t],
     );
 
-    const downloadScrcpy = useCallback(async () => {
-        try {
-            setIsDownloading(true);
-            await tauri.downloadScrcpy();
-        } catch (e: unknown) {
-            setIsDownloading(false);
-            appendLog?.(t('logs.downloadError', { error: appErrorMessage(e) }));
-        }
-    }, [tauri, t, appendLog]);
-
     // Load the default Videos directory once at startup.
     useEffect(() => {
         (async () => {
@@ -142,29 +111,6 @@ export function useBinaryStatus({ onDownloadComplete, appendLog }: UseBinaryStat
         })();
     }, [tauri]);
 
-    // Subscribe to the download-progress side of `scrcpy-status`.
-    // Running-device toggles are handled in useDeviceRegistry.
-    useEffect(() => {
-        const unlisten = listen<any>('scrcpy-status', (event) => {
-            const data = event.payload;
-            if (data?.type === 'downloading') {
-                setIsDownloading(true);
-                setStatus(data.message);
-            } else if (data?.type === 'download-progress') {
-                setDownloadProgress(data.percent);
-            } else if (data?.type === 'download-complete') {
-                setIsDownloading(false);
-                setStatus(t('logs.downloadComplete'));
-                onDownloadComplete?.(data.message);
-                // Re-check binary status now that the new scrcpy is in place.
-                checkScrcpy();
-            }
-        });
-        return () => {
-            unlisten.then((f) => f());
-        };
-    }, [t, onDownloadComplete, checkScrcpy]);
-
     const completeOnboarding = useCallback(() => {
         localStorage.setItem('scrcpy_onboarding_done', 'true');
         setIsOnboardingOpen(false);
@@ -172,15 +118,11 @@ export function useBinaryStatus({ onDownloadComplete, appendLog }: UseBinaryStat
 
     return {
         scrcpyStatus,
-        isDownloading,
-        downloadProgress,
-        status,
         renderDriverSupport,
         defaultRecordPath,
         isOnboardingOpen,
         setIsOnboardingOpen,
         completeOnboarding,
         checkScrcpy,
-        downloadScrcpy,
     };
 }

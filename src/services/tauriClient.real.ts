@@ -26,7 +26,6 @@ import type {
     MdnsResponse,
     RenderDriverSupport,
     ScrcpyOptionsResult,
-    ScrcpyUpdateInfo,
     TauriClient,
     TerminalCommandResult,
 } from './tauriClient';
@@ -117,9 +116,6 @@ export class RealTauriClient implements TauriClient {
     getRenderDrivers(customPath?: string): Promise<RenderDriverSupport> {
         return invoke<RenderDriverSupport>('get_render_drivers', { customPath });
     }
-    downloadScrcpy(): Promise<void> {
-        return invoke<void>('download_scrcpy');
-    }
     getVideosDir(): Promise<string> {
         return invoke<string>('get_videos_dir');
     }
@@ -129,10 +125,6 @@ export class RealTauriClient implements TauriClient {
     getScrcpyBinDir(): Promise<string> {
         return invoke<string>('get_scrcpy_bin_dir');
     }
-    checkScrcpyUpdate(customPath?: string): Promise<ScrcpyUpdateInfo> {
-        return invoke<ScrcpyUpdateInfo>('check_scrcpy_update', { customPath });
-    }
-
     // ── Mirror / video session ──────────────────────────────────────────
     disconnectControl(device: string, customPath?: string): Promise<void> {
         return invoke<void>('disconnect_control', { device, customPath });

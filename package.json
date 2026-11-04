@@ -18,7 +18,7 @@
     "e2e": "npm run e2e:fake-bins && npm run e2e:build && npm --prefix e2e run test"
   },
   "config": {
-    "scrcpy_version": "4.1"
+    "scrcpy_version": "5.0.1"
   },
   "dependencies": {
     "@tailwindcss/postcss": "4.3.3",

@@ -20,9 +20,9 @@ try {
  const cssFile = (await readdir(join(root, 'dist/assets'))).find(name => name.endsWith('.css'));
  const css = await readFile(join(root, 'dist/assets', cssFile), 'utf8');
  const variants = {};
- for (const locale of ['zh-CN', 'en']) for (const validation of states) for (const found of [true, false, 'downloading']) {
+ for (const locale of ['zh-CN', 'en']) for (const validation of states) for (const found of [true, false]) {
   const configured = !['unconfigured', 'checking', 'storage', 'unknown'].includes(validation);
-  const props = { currentTheme: 'ultraviolet', colorMode: 'system', binaryStatus: { found: found === true, message: 'Not installed' }, isDownloading: found === 'downloading', downloadProgress: 42, version: '5.7.3', apiKey: { state: { configured, storage: configured ? 'system' : 'none', validation: configured ? validation : 'unconfigured', lastValidatedAt: null, revision: 0 }, busy: validation === 'checking', error: ['storage', 'unknown'].includes(validation) ? validation : null } };
+  const props = { currentTheme: 'ultraviolet', colorMode: 'system', binaryStatus: { found, message: 'Not installed' }, version: '5.7.3', apiKey: { state: { configured, storage: configured ? 'system' : 'none', validation: configured ? validation : 'unconfigured', lastValidatedAt: null, revision: 0 }, busy: validation === 'checking', error: ['storage', 'unknown'].includes(validation) ? validation : null } };
   variants[locale + '/' + validation + '/' + found] = renderToStaticMarkup(React.createElement(I18nProvider, { initialLocale: locale }, React.createElement(Header, props)));
  }
  await writeFile(join(output, 'header.html'), '<!doctype html><html data-mode="light" data-theme="ultraviolet"><head><meta charset="utf-8"><style>' + css + '</style></head><body><main id="fixture">' + variants['zh-CN/unconfigured/true'] + '</main><script>window.variants=' + JSON.stringify(variants) + '</script></body></html>');

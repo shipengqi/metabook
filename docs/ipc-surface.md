@@ -198,13 +198,6 @@ See api-spec.md for examples and ADR-011 for public Cargo configuration and debu
   `{ hostOs, supportsRenderDriver, detectedDrivers[], supportedDrivers[{id,label}], diagnostics }`.
 - **Err**: `AppError::SpawnFailed`.
 
-### `download_scrcpy`
-- **Params**: `(window: Window)`
-- **Returns**: `AppResult<()>`.
-- **Err**: `AppError::InvalidConfig` (unknown OS/arch), `AppError::Network`,
-  `AppError::Io` (from zip / tar / fs).
-- **Emits**: `scrcpy-status` events with `type: "downloading" | "download-progress" | "download-complete"`.
-
 ### `get_videos_dir`
 - **Params**: `(app_handle: AppHandle)`
 - **Returns**: `AppResult<String>` — resolved Tauri Videos directory.
@@ -218,14 +211,6 @@ See api-spec.md for examples and ADR-011 for public Cargo configuration and debu
 ### `get_scrcpy_bin_dir`
 - **Params**: none.
 - **Returns**: `AppResult<String>` — resolved `<exe_dir>/scrcpy-bin` (or the exe dir itself).
-
-### `check_scrcpy_update`
-- **Params**: `customPath?: string`
-- **Returns**: `AppResult<UpdateCheckOk>` — snake_case over the wire:
-  `{ update_available: bool, local_version: string | null, latest_version: string | null, message?: string }`.
-  The optional `message` is populated only on informational branches
-  ("Scrcpy not installed or not working", "Could not fetch latest release: ...").
-  Genuine network failures still resolve here — the command never rejects.
 
 ---
 
@@ -386,13 +371,12 @@ but the frontend contract depends on them:
 
 | Event                    | Payload shape                                                | Emitted from                                    |
 |--------------------------|--------------------------------------------------------------|-------------------------------------------------|
-| `scrcpy-log`             | `string` (newline-separated lines OK)                        | adb.rs, setup.rs, mirror.rs, script.rs           |
-| `scrcpy-status`          | `{ device, running }` OR `{ type: "downloading" \| "download-progress" \| "download-complete", ... }` | setup.rs (download), mirror.rs (status)          |
+| `scrcpy-log`             | `string` (newline-separated lines OK)                        | adb.rs, mirror.rs, script.rs                     |
+| `scrcpy-status`          | `{ device, running }`                                        | mirror.rs (status)                               |
 | `device-list-changed`    | `string[]`                                                    | `spawn_adb_device_tracker` in commands/adb.rs    |
 | `stream-died`            | `{ device: string, reason?: string }`                        | mirror.rs                                       |
 | `stream-released`        | `{ device: string }`                                         | mirror.rs                                       |
 | `script-log`             | `{ run_id, device?, line }`                                  | script.rs                                       |
-| `download-progress`      | `{ percent: number }` (legacy — may be replaced by `scrcpy-status`) | setup.rs                                        |
 
 ---
 
@@ -406,5 +390,5 @@ Before merging any refactor PR:
   - [ ] `tests/command_surface.rs::no_stringly_error_erasure_in_command_bodies` (no `.map_err(|e| e.to_string())` inside command bodies)
   - [ ] `tests/error_wire.rs` (kind vocabulary + JSON shape)
 - [ ] `npm run lint` (tsc --noEmit) passes.
-- [ ] `npm test` passes, including `services/__tests__/appError.test.ts` and the `checkScrcpyUpdate` default shape.
+- [ ] `npm test` passes, including `services/__tests__/appError.test.ts`.
 - [ ] Manual smoke: launch the app, connect a device (USB or wireless), start a mirror stream, run one `.rhai` script. Trigger an `adb connect` to a non-responsive IP and confirm the retry logic still fires (indicates `kind === 'timeout'` catch is reached).

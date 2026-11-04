@@ -30,6 +30,44 @@ npm run tauri dev    # Development
 npm run tauri build  # Production
 ```
 
+### Local development: scrcpy version
+
+Release builds bundle scrcpy at CI time; **the app never downloads scrcpy at
+runtime**. The pinned version is `config.scrcpy_version` in `package.json`
+and must stay identical to `SCRCPY_CLIENT_VERSION` in
+`src-tauri/src/domain/scrcpy_server.rs` (the
+`client_version_matches_pinned_version` test enforces this). scrcpy's wire
+protocol is internal and version-locked: a mismatched client/server version
+makes the device-side server exit before any socket opens, so never install
+"latest" — always use the pinned release.
+
+`npm run tauri dev` has no bundled resource directory. Prepare a local copy:
+
+```bash
+# 1. Download + unpack the pinned Windows release into src-tauri/binaries/scrcpy-bin/
+npm run prepare-binaries
+
+# 2. Put it next to the dev executable (BinaryResolver step 3).
+mkdir -p src-tauri/target/debug
+cp -r src-tauri/binaries/scrcpy-bin src-tauri/target/debug/
+
+npm run tauri dev
+```
+
+Alternatively, use **Select Folder** in the header to point at any local
+scrcpy folder (persisted in localStorage), or put scrcpy on `PATH`.
+On PowerShell, replace step 2 with
+`Copy-Item -Recurse -Force src-tauri/binaries/scrcpy-bin src-tauri/target/debug/`.
+
+To bump the pinned version:
+
+1. Edit `config.scrcpy_version` in `package.json`.
+2. Edit `SCRCPY_CLIENT_VERSION` in `src-tauri/src/domain/scrcpy_server.rs`.
+3. Run `npm run prepare-binaries` and re-copy to `src-tauri/target/debug/`.
+4. Run `cargo test --manifest-path src-tauri/Cargo.toml` (the consistency
+   test catches a mismatch).
+5. Commit — CI bundles the new version into the Windows installer.
+
 ## Your API key
 
 Use **Manage API key** in the header to paste your own key and choose **Save and validate**. First-use onboarding also offers this step and **Configure later**; the main window keeps a reminder until configured. No fixed API key is included at build time. Successful validation enables the existing add-device, group-control and script-run actions. Other existing actions keep their permissions, and failures/deletion do not stop running tasks.

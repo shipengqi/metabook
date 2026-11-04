@@ -384,6 +384,18 @@ impl ScrcpyServer {
 // Helpers
 // ─────────────────────────────────────────────────────────────────────
 
+/// Version string handed to `com.genymobile.scrcpy.Server` as its
+/// first argv entry. scrcpy's server-side `Options.parse()` compares
+/// this against `BuildConfig.VERSION_NAME` and throws on any mismatch
+/// ("The server version (...) does not match the client (...)") — the
+/// server exits before opening any socket, so mirroring fails outright.
+///
+/// MUST stay in sync with `config.scrcpy_version` in `package.json`,
+/// which is the release `scripts/prepare-binaries.mjs` bundles into
+/// the installer. The `client_version_matches_pinned_version` test
+/// below guards this invariant.
+pub const SCRCPY_CLIENT_VERSION: &str = "5.0.1";
+
 /// Bind `127.0.0.1:0` to have the OS pick a free port, then close the
 /// listener and hand the number back.
 ///
@@ -400,7 +412,7 @@ pub(crate) fn find_free_port() -> AppResult<u16> {
 /// # Output shape
 ///
 /// Fixed prefix (`CLASSPATH=…`, `app_process`, `/`, `com.genymobile.scrcpy.Server`,
-/// `4.1`) → `scid=…` → `log_level=…` → the six always-emitted
+/// `SCRCPY_CLIENT_VERSION`) → `scid=…` → `log_level=…` → the six always-emitted
 /// bool fields (`video/audio/control/tunnel_forward/cleanup/
 /// send_device_meta/send_dummy_byte`) → optional dynamic fields.
 ///
@@ -418,7 +430,7 @@ fn build_server_argv(scid_param: &str, opts: &ServerOpts) -> Vec<String> {
     argv.push("app_process".into());
     argv.push("/".into());
     argv.push("com.genymobile.scrcpy.Server".into());
-    argv.push("4.1".into());
+    argv.push(SCRCPY_CLIENT_VERSION.into());
     argv.push(scid_param.to_string());
     argv.push(format!("log_level={}", opts.log_level));
     argv.push(format!("video={}", opts.video));
@@ -464,6 +476,21 @@ fn build_server_argv(scid_param: &str, opts: &ServerOpts) -> Vec<String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// The release bundled by CI and the client-version argv must be
+    /// identical, or scrcpy-server throws on `Options.parse()` before
+    /// any socket opens. This guards the two-place pin (Rust const +
+    /// `package.json`) against drifting apart on the next upgrade.
+    #[test]
+    fn client_version_matches_pinned_version() {
+        let pkg = include_str!("../../../package.json");
+        let expected = format!("\"scrcpy_version\": \"{}\"", SCRCPY_CLIENT_VERSION);
+        assert!(
+            pkg.contains(&expected),
+            "package.json does not pin scrcpy {} — update the Rust const and package.json together",
+            SCRCPY_CLIENT_VERSION
+        );
+    }
 
     /// Ad-hoc temp dir — same rationale as in `super::binary::tests`.
     /// Avoids adding `tempfile` as a dev-dep.
@@ -606,7 +633,7 @@ mod tests {
                 "app_process",
                 "/",
                 "com.genymobile.scrcpy.Server",
-                "4.1",
+                SCRCPY_CLIENT_VERSION,
                 "scid=deadbeef",
                 "log_level=info",
                 "video=false",
@@ -650,7 +677,7 @@ mod tests {
                 "app_process",
                 "/",
                 "com.genymobile.scrcpy.Server",
-                "4.1",
+                SCRCPY_CLIENT_VERSION,
                 "scid=cafef00d",
                 "log_level=info",
                 "video=true",

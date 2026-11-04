@@ -14,7 +14,6 @@ vi.mock('../../hooks/useScriptEngine', () => ({ useScriptEngine: () => ({
 }) }));
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '5.7.3' }));
 vi.mock('../../services/splash', () => ({ dismissSplash: async () => {} }));
-vi.mock('../../hooks/useScrcpyUpdateCheck', () => ({ useScrcpyUpdateCheck: () => {} }));
 vi.mock('../../hooks/useDragDropInstaller', () => ({ useDragDropInstaller: () => {} }));
 vi.mock('../../hooks/useScrcpyPathSelector', () => ({ useScrcpyPathSelector: () => ({ setPath: () => {}, resetPath: () => {} }) }));
 vi.mock('../../hooks/useDeviceConfigs', () => ({ useDeviceConfigs: () => ({}) }));
@@ -24,7 +23,7 @@ vi.mock('../../hooks/useScrcpy', () => ({ useScrcpy: () => ({
     scrcpyStatus: { found: true, message: '' }, setLogs: () => {}, checkScrcpy: () => {}, refreshDevices: () => {},
     isOnboardingOpen: false, setIsOnboardingOpen: () => {}, completeOnboarding: () => {},
     theme: 'ultraviolet', colorMode: 'dark', setTheme: () => {}, setColorMode: () => {},
-    setConfig: () => {}, isDownloading: false, downloadProgress: 0, downloadScrcpy: () => {},
+    setConfig: () => {},
 }) }));
 vi.mock('../multi', async () => {
     const { useMultiDeviceContext } = await import('../../contexts/MultiDeviceContext');

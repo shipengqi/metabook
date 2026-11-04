@@ -18,8 +18,6 @@
 //! - {@link control_cleanup}: shared `adb forward --remove` and
 //!   `kill child` primitives used by the four control-socket
 //!   teardown paths.
-//! - {@link scrcpy_installer}: GitHub release-metadata probing +
-//!   version comparison for the scrcpy auto-installer.
 //! - {@link scripts}: `ScriptRuntime` — Rhai engine + bindings +
 //!   runner + OSS upload (PR-16-A..D).
 //! - {@link registry}: `DeviceRegistry` — the merged per-device state
@@ -41,6 +39,5 @@ pub mod control_cleanup;
 // Methods stay `#[allow(dead_code)]` at the call site until PR-14c
 // migrates the first command file (mirror.rs).
 pub mod registry;
-pub mod scrcpy_installer;
 pub mod scrcpy_server;
 pub mod scripts;

@@ -189,15 +189,6 @@ impl From<serde_json::Error> for AppError {
     }
 }
 
-// zip failures during scrcpy binary extraction. Treated as IO
-// because they're always disk-shaped ("bad archive", "extract
-// failed") from the caller's perspective.
-impl From<zip::result::ZipError> for AppError {
-    fn from(err: zip::result::ZipError) -> Self {
-        AppError::Io(err.to_string())
-    }
-}
-
 // Broadcast channel send failures on the scrcpy control socket
 // (commands/input.rs). A send-error means every receiver has been
 // dropped — i.e. no live control-socket task for this device.

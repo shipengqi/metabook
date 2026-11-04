@@ -11,7 +11,7 @@
  *
  *   - {@link ./useTheme.ts}          — theme + colour mode
  *   - {@link ./useLogs.ts}           — bounded log buffer + `scrcpy-log`
- *   - {@link ./useBinaryStatus.ts}   — scrcpy binary + download flow
+ *   - {@link ./useBinaryStatus.ts}   — scrcpy binary presence + onboarding
  *   - {@link ./useDeviceRegistry.ts} — device list + pair/connect
  *   - {@link ./useScrcpyConfig.ts}   — ScrcpyConfig + camera + push/install
  *
@@ -23,8 +23,6 @@
  * # Wiring rules
  *
  * - Log lines flow from every hook → `useLogs.appendLog`.
- * - `useBinaryStatus` fires `onDownloadComplete` → `refreshDevices` +
- *   `checkScrcpy`; both are captured stably below so we don't loop.
  * - Config initialisation is gated: on mount we synchronously read the
  *   persisted `ScrcpyConfig` from localStorage BEFORE flipping the
  *   `initialized` flag, so the debounced writer in `useScrcpyConfig`
@@ -79,16 +77,7 @@ export function useScrcpy() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [registry.activeDevice]);
 
-    // Wire the download-complete → device rescan callback. We route this
-    // through a stable reference to avoid re-subscribing `scrcpy-status`
-    // every render.
-    const binary = useBinaryStatus({
-        appendLog: logs.appendLog,
-        onDownloadComplete: (payload: string) => {
-            // `payload` is the resolved scrcpy path from the Rust side.
-            registry.refreshDevices(payload);
-        },
-    });
+    const binary = useBinaryStatus();
 
     // Initialisation pass: hydrate the persisted `ScrcpyConfig`,
     // fire the initial scrcpy probe with the saved path, then flip the
@@ -124,15 +113,11 @@ export function useScrcpy() {
         colorMode: theme.colorMode,
         setColorMode: theme.setColorMode,
 
-        // ── Binary status / download / onboarding ──────────────────────
+        // ── Binary status / onboarding ─────────────────────────────────
         scrcpyStatus: binary.scrcpyStatus,
-        isDownloading: binary.isDownloading,
-        downloadProgress: binary.downloadProgress,
-        status: binary.status,
         renderDriverSupport: binary.renderDriverSupport,
         defaultRecordPath: binary.defaultRecordPath,
         checkScrcpy: binary.checkScrcpy,
-        downloadScrcpy: binary.downloadScrcpy,
         isOnboardingOpen: binary.isOnboardingOpen,
         setIsOnboardingOpen: binary.setIsOnboardingOpen,
         completeOnboarding: binary.completeOnboarding,

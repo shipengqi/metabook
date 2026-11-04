@@ -1,13 +1,10 @@
-import { CircleCheck, Download, Cpu, ArrowRight, X, ExternalLink, CircleQuestionMark } from 'lucide-react';
+import { CircleCheck, Cpu, ArrowRight, X, ExternalLink, CircleQuestionMark } from 'lucide-react';
 import { useI18n } from '../i18n';
 
 interface OnboardingModalProps {
     isOpen: boolean;
     onClose: () => void;
     binaryStatus: { found: boolean; message: string };
-    onDownload: () => void;
-    isDownloading: boolean;
-    downloadProgress: number;
     onComplete: () => void;
     onManageApiKey: () => void;
 }
@@ -16,9 +13,6 @@ export default function OnboardingModal({
     isOpen,
     onClose,
     binaryStatus,
-    onDownload,
-    isDownloading,
-    downloadProgress,
     onComplete,
     onManageApiKey
 }: OnboardingModalProps) {
@@ -89,36 +83,13 @@ export default function OnboardingModal({
 
                                     {!isReady && (
                                         <div className="space-y-4">
-                                            <button
-                                                onClick={onDownload}
-                                                disabled={isDownloading}
-                                                className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-black rounded-xl text-[10px] font-black uppercase tracking-widest transition-all hover:bg-primary/90 active:scale-95 disabled:opacity-50 disabled:pointer-events-none"
-                                            >
-                                                {isDownloading ? (
-                                                    <><RefreshCcw size={12} className="animate-spin" /> {t('onboarding.downloadingProgress', { progress: downloadProgress })}</>
-                                                ) : (
-                                                    <><Download size={14} /> {t('onboarding.downloadCoreBinaries')}</>
-                                                )}
-                                            </button>
-
-                                            {isDownloading && (
-                                                <div className="w-full max-w-sm">
-                                                    <div className="h-2 bg-zinc-900 rounded-full overflow-hidden border border-zinc-800">
-                                                        <div className="h-full bg-primary transition-all duration-300 shadow-[0_0_10px_rgba(139,92,246,0.5)]" style={{ width: `${downloadProgress}%` }} />
-                                                    </div>
-                                                </div>
-                                            )}
-
                                             <div className="pt-6 border-t border-zinc-900">
                                                 <div className="flex items-center gap-2 text-zinc-500 mb-2">
                                                     <CircleQuestionMark size={14} />
                                                     <span className="text-[10px] font-black uppercase tracking-widest">{t('onboarding.manualSetupFallback')}</span>
                                                 </div>
-                                                <p className="text-[10px] text-zinc-600 mb-3 leading-loose">
-                                                    {t('onboarding.manualSetupBefore')} <span className="text-zinc-400 font-bold">{t('onboarding.manualSetupAdministrator')}</span>{t('onboarding.manualSetupAfter')}
-                                                </p>
                                                 <a
-                                                    href="https://github.com/Genymobile/scrcpy/releases/latest"
+                                                    href="https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1"
                                                     target="_blank"
                                                     rel="noopener noreferrer"
                                                     className="inline-flex items-center gap-1.5 text-[9px] font-black uppercase text-primary hover:underline tracking-widest"
@@ -164,23 +135,3 @@ export default function OnboardingModal({
         </div>
     );
 }
-
-const RefreshCcw = ({ size, className }: { size: number, className: string }) => (
-    <svg
-        xmlns="http://www.w3.org/2000/svg"
-        width={size}
-        height={size}
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="3"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        className={className}
-    >
-        <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-        <path d="M3 3v5h5" />
-        <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-        <path d="M16 16h5v5" />
-    </svg>
-);

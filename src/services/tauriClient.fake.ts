@@ -40,7 +40,6 @@ import type {
     MdnsResponse,
     RenderDriverSupport,
     ScrcpyOptionsResult,
-    ScrcpyUpdateInfo,
     TauriClient,
     TerminalCommandResult,
 } from './tauriClient';
@@ -158,7 +157,6 @@ export class FakeTauriClient implements TauriClient {
     async getRenderDrivers(_customPath?: string): Promise<RenderDriverSupport> {
         return OK_RENDER;
     }
-    async downloadScrcpy(): Promise<void> {}
     async getVideosDir(): Promise<string> {
         return '/fake/videos';
     }
@@ -168,14 +166,6 @@ export class FakeTauriClient implements TauriClient {
     async getScrcpyBinDir(): Promise<string> {
         return '/fake/scrcpy-bin';
     }
-    async checkScrcpyUpdate(_customPath?: string): Promise<ScrcpyUpdateInfo> {
-        return {
-            update_available: false,
-            local_version: null,
-            latest_version: null,
-        };
-    }
-
     // ── Mirror / video session ──────────────────────────────────────────
     async disconnectControl(_device: string, _customPath?: string): Promise<void> {}
     async ensureControlSocket(_device: string): Promise<void> {}

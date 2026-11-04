@@ -8,7 +8,6 @@ import AlertHost from "./components/AlertHost";
 import { MultiDeviceView } from "./components/multi";
 import { useScrcpyPathSelector } from "./hooks/useScrcpyPathSelector";
 import { useDragDropInstaller } from "./hooks/useDragDropInstaller";
-import { useScrcpyUpdateCheck } from "./hooks/useScrcpyUpdateCheck";
 import { useTauriClient } from "./services/TauriClientContext";
 import { dismissSplash } from "./services/splash";
 import { MultiDeviceProvider } from "./contexts/MultiDeviceProvider";
@@ -16,10 +15,8 @@ import { useMultiDeviceContext } from "./contexts/MultiDeviceContext";
 
 /**
  * `AppInner` is the real app body — separated from the exported `App`
- * component so that `useAlert()` (via {@link useScrcpyUpdateCheck}) and
- * `useMultiDeviceContext()` (below) can find the providers that the
- * outer `App` mounts. Everything inside this component reads from those
- * two contexts instead of taking hook returns as props.
+ * component so that `useMultiDeviceContext()` (below) can find the
+ * provider that the outer `App` mounts.
  */
 function AppInner() {
     const tauri = useTauriClient();
@@ -61,14 +58,6 @@ function AppInner() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    useScrcpyUpdateCheck({
-        scrcpyFound: scrcpy.scrcpyStatus.found,
-        scrcpyPath: scrcpy.config.scrcpyPath,
-        isDownloading: scrcpy.isDownloading,
-        setConfig: scrcpy.setConfig,
-        downloadScrcpy: scrcpy.downloadScrcpy,
-    });
-
     useDragDropInstaller({
         selectedDevices: multi.selectedDevices,
         devices: scrcpy.devices,
@@ -106,11 +95,8 @@ function AppInner() {
                     colorMode={scrcpy.colorMode}
                     onColorModeChange={scrcpy.setColorMode}
                     binaryStatus={scrcpy.scrcpyStatus}
-                    onDownload={scrcpy.downloadScrcpy}
                     onSetPath={setPath}
                     onResetPath={resetPath}
-                    isDownloading={scrcpy.isDownloading}
-                    downloadProgress={scrcpy.downloadProgress}
                     version={appVersion}
                     apiKey={apiKey}
                     onManageApiKey={manageApiKey}
@@ -126,9 +112,6 @@ function AppInner() {
                 isOpen={(scrcpy.isOnboardingOpen || (!apiKeyIntroDismissed && !apiKey.busy && apiKey.state?.configured === false)) && !apiKeySettingsOpen}
                 onClose={dismissOnboarding}
                 binaryStatus={scrcpy.scrcpyStatus}
-                onDownload={scrcpy.downloadScrcpy}
-                isDownloading={scrcpy.isDownloading}
-                downloadProgress={scrcpy.downloadProgress}
                 onComplete={() => { dismissOnboarding(); scrcpy.completeOnboarding(); }}
                 onManageApiKey={manageApiKey}
             />
@@ -140,8 +123,7 @@ function AppInner() {
  * `App` mounts the cross-cutting providers around {@link AppInner}:
  * error boundary, alert host, and the multi-device state provider that
  * owns `useScrcpy`, `useMultiDevice`, `useDeviceConfigs`, plus API-key
- * validation. Everything alert-consuming and context-consuming lives
- * inside.
+ * validation. Everything context-consuming lives inside.
  */
 export default function App() {
     return (

@@ -41,7 +41,7 @@ const argv = parseArgs();
 
 // Read pinned version from package.json config.scrcpy_version
 const pkg = JSON.parse(await import('fs').then(fs => fs.promises.readFile(join(ROOT, 'package.json'), 'utf8')));
-const SCRCPY_VERSION = argv.version ?? pkg?.config?.scrcpy_version ?? '3.3';
+const SCRCPY_VERSION = argv.version ?? pkg?.config?.scrcpy_version ?? '5.0.1';
 
 const rawPlatform = argv.platform ?? process.platform;
 const PLATFORM = rawPlatform === 'win32' ? 'windows'

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Download, FolderOpen, RefreshCcw, Palette, CircleQuestionMark, X, ExternalLink, Languages, ChevronDown, Sun, Moon, Monitor } from 'lucide-react';
+import { FolderOpen, RefreshCcw, Palette, CircleQuestionMark, X, ExternalLink, Languages, ChevronDown, Sun, Moon, Monitor } from 'lucide-react';
 import type { ApiKeyManager } from '../hooks/useApiKeyValidation';
 import ApiKeyStatusText, { apiKeyStatusKey } from './ApiKeyStatusText';
 import { SUPPORTED_LOCALES, useI18n, type Locale } from '../i18n';
@@ -10,17 +10,14 @@ interface HeaderProps {
     colorMode: 'light' | 'dark' | 'system';
     onColorModeChange: (mode: 'light' | 'dark' | 'system') => void;
     binaryStatus: { found: boolean, message: string };
-    onDownload: () => void;
     onSetPath: () => void;
     onResetPath: () => void;
-    isDownloading: boolean;
-    downloadProgress: number;
     version: string;
     apiKey: ApiKeyManager;
     onManageApiKey: () => void;
 }
 
-export default function Header({ onThemeChange, currentTheme, colorMode, onColorModeChange, binaryStatus, onDownload, onSetPath, onResetPath, isDownloading, downloadProgress, version, apiKey, onManageApiKey }: HeaderProps) {
+export default function Header({ onThemeChange, currentTheme, colorMode, onColorModeChange, binaryStatus, onSetPath, onResetPath, version, apiKey, onManageApiKey }: HeaderProps) {
     const { t, locale, setLocale, translations } = useI18n();
     const [showHelp, setShowHelp] = useState(false);
     const [showLangMenu, setShowLangMenu] = useState(false);
@@ -67,7 +64,7 @@ export default function Header({ onThemeChange, currentTheme, colorMode, onColor
                                 <ol className="list-decimal list-inside space-y-3 font-medium">
                                     <li>
                                         {t('header.manualStep1')}
-                                        <a href="https://github.com/Genymobile/scrcpy/releases/latest" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline flex items-center gap-1 mt-1 ml-4">
+                                        <a href="https://github.com/Genymobile/scrcpy/releases/tag/v5.0.1" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline flex items-center gap-1 mt-1 ml-4">
                                             {t('header.manualStep1Link')} <ExternalLink size={10} />
                                         </a>
                                     </li>
@@ -228,27 +225,11 @@ export default function Header({ onThemeChange, currentTheme, colorMode, onColor
                             <div className={`w-1.5 h-1.5 rounded-full ${binaryStatus.found ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)] animate-[pulse_2s_infinite]' : 'bg-yellow-500 animate-pulse'}`} />
                         </div>
                         <div className={`text-xs font-black uppercase tracking-tighter truncate max-w-[150px] ${binaryStatus.found ? 'text-emerald-400 animate-[pulse_4s_infinite]' : 'text-yellow-500'}`}>
-                            {isDownloading ? (
-                                t('header.syncingComponents', { progress: downloadProgress })
-                            ) : binaryStatus.found ? (
-                                t('header.scrcpyReady')
-                            ) : (
-                                binaryStatus.message
-                            )}
+                            {binaryStatus.found ? t('header.scrcpyReady') : binaryStatus.message}
                         </div>
-                        {isDownloading && (
-                            <div className="w-full bg-zinc-800 h-1 rounded-full mt-1.5 overflow-hidden">
-                                <div className="bg-emerald-500 h-full transition-all duration-300" style={{ width: `${downloadProgress}%` }}></div>
-                            </div>
-                        )}
                     </div>
                     {!binaryStatus.found && (
                         <div className="flex gap-2 items-center border-l border-zinc-800 pl-3 relative z-10">
-                            {!isDownloading && (
-                                <button onClick={onDownload} className="px-2 py-0.5 bg-emerald-500 text-black border border-emerald-400 rounded-md text-[9px] font-black hover:bg-emerald-400 transition-all uppercase tracking-tighter shadow-lg shadow-emerald-500/20 active:scale-95 flex items-center gap-1">
-                                    <Download size={10} /> {t('header.installCore')}
-                                </button>
-                            )}
                             <HeaderBtnTooltip text={t('header.selectFolder')}>
                                 <button onClick={onSetPath} aria-label={t('header.selectFolder')} className="p-1 hover:text-primary text-zinc-500 transition-colors"><FolderOpen size={16} /></button>
                             </HeaderBtnTooltip>

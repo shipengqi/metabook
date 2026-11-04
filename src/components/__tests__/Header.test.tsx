@@ -17,12 +17,9 @@ function baseProps() {
         currentTheme: 'ultraviolet',
         colorMode: 'system' as const,
         onColorModeChange: vi.fn(),
-        binaryStatus: { found: true, message: 'scrcpy 4.1' },
-        onDownload: vi.fn(),
+        binaryStatus: { found: true, message: 'scrcpy 5.0.1' },
         onSetPath: vi.fn(),
         onResetPath: vi.fn(),
-        isDownloading: false,
-        downloadProgress: 0,
         version: '5.6.2',
         apiKey: emptyManager(),
         onManageApiKey: vi.fn(),
@@ -35,11 +32,6 @@ describe('Header (smoke)', () => {
         expect(screen.getByText(/5\.6\.2/)).toBeInTheDocument();
     });
 
-    it('renders during a download in progress', () => {
-        render(<Header {...baseProps()} isDownloading={true} downloadProgress={42} />);
-        // Progress value 42 should reach the DOM in some form.
-        expect(document.body.textContent).toContain('42');
-    });
 });
 
 describe('compact API key entry', () => {
@@ -111,19 +103,14 @@ describe('compact API key entry', () => {
         await user.keyboard('{Enter}');
         expect(screen.getByRole('button', { name: zhCN.header.languageLabel })).toHaveAttribute('aria-expanded', 'false');
     });
-    it('keeps install and path controls available without an API key, including during download', async () => {
+    it('keeps path controls available without an API key', async () => {
         const props = { ...baseProps(), binaryStatus: { found: false, message: 'Not installed' } };
         const user = userEvent.setup();
-        const view = (isDownloading: boolean) => <I18nProvider initialLocale="en"><Header {...props} isDownloading={isDownloading} /></I18nProvider>;
-        const { rerender } = render(view(false));
-        await user.click(screen.getByRole('button', { name: en.header.installCore }));
+        render(<I18nProvider initialLocale="en"><Header {...props} /></I18nProvider>);
         await user.click(screen.getByRole('button', { name: en.header.selectFolder }));
         await user.click(screen.getByRole('button', { name: en.header.resetPath }));
-        expect(props.onDownload).toHaveBeenCalledOnce();
         expect(props.onSetPath).toHaveBeenCalledOnce();
         expect(props.onResetPath).toHaveBeenCalledOnce();
-        rerender(view(true));
-        expect(screen.queryByRole('button', { name: en.header.installCore })).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: en.header.selectFolder })).toBeEnabled();
         expect(screen.getByRole('button', { name: en.header.resetPath })).toBeEnabled();
         await user.click(screen.getByTestId('api-key-manage'));

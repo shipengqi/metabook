@@ -90,7 +90,7 @@ describe('API key settings', () => {
     });
     it('offers first-use configuration and deferral', () => {
         let deferredUse = false, configured = false;
-        render(<OnboardingModal isOpen onClose={() => { deferredUse = true; }} onManageApiKey={() => { configured = true; }} binaryStatus={{ found: true, message: '' }} onDownload={() => {}} isDownloading={false} downloadProgress={0} onComplete={() => {}} />);
+        render(<OnboardingModal isOpen onClose={() => { deferredUse = true; }} onManageApiKey={() => { configured = true; }} binaryStatus={{ found: true, message: '' }} onComplete={() => {}} />);
         fireEvent.click(screen.getByText('Configure later')); expect(deferredUse).toBe(true);
         fireEvent.click(screen.getByText(en.apiKey.manage)); expect(configured).toBe(true);
     });

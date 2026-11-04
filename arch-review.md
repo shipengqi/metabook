@@ -266,7 +266,7 @@ fn build_server_argv(scid_param: &str, opts: &ServerOpts) -> Vec<String> {
     argv.push("app_process".into());
     argv.push("/".into());
     argv.push("com.genymobile.scrcpy.Server".into());
-    argv.push("4.1".into());
+    argv.push("5.0.1".into());
     argv.push(scid_param.to_string());
     argv.push(format!("log_level={}", opts.log_level));
     argv.push(format!("video={}", opts.video));

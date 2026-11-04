@@ -20,7 +20,8 @@
 //! - **Structs that go over the wire as CamelCase in JS-land** use
 //!   `#[serde(rename_all = "camelCase")]` on the struct. Multi-word
 //!   Rust field names then flow through unchanged (e.g.
-//!   `host_os` → `hostOs`, `update_available` → `updateAvailable`).
+//!   `host_os` → `hostOs`, `supports_render_driver` →
+//!   `supportsRenderDriver`).
 //! - **Structs that must preserve snake_case JSON keys** (either for
 //!   legacy contract reasons or because the JS-side type spells them
 //!   snake_case) omit the `rename_all` attribute or `rename` the
@@ -127,22 +128,6 @@ pub struct RenderDriversOk {
     pub detected_drivers: Vec<String>,
     pub supported_drivers: Vec<DriverEntry>,
     pub diagnostics: String,
-}
-
-/// Return type of `check_scrcpy_update`. Legacy keys were
-/// `update_available`, `local_version`, `latest_version`, all in
-/// snake_case on the JS side — preserve that with an explicit
-/// `serde(rename_all = "snake_case")`. Post-PR-18 the `message`
-/// field is only populated on the "up-to-date" path; genuine
-/// fetch/network failures land in Err(AppError::Network).
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub struct UpdateCheckOk {
-    pub update_available: bool,
-    pub local_version: Option<String>,
-    pub latest_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
 }
 
 #[cfg(test)]
@@ -276,41 +261,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn update_check_ok_keeps_snake_case_and_skips_null_message() {
-        let v_no_msg = to_value(UpdateCheckOk {
-            update_available: false,
-            local_version: Some("3.2".into()),
-            latest_version: Some("3.2".into()),
-            message: None,
-        })
-        .unwrap();
-        // `message: null` is omitted, matching the legacy "no
-        // message on the up-to-date branch" contract.
-        assert_eq!(
-            v_no_msg,
-            json!({
-                "update_available": false,
-                "local_version": "3.2",
-                "latest_version": "3.2",
-            })
-        );
-
-        let v_with_msg = to_value(UpdateCheckOk {
-            update_available: false,
-            local_version: None,
-            latest_version: None,
-            message: Some("Scrcpy not installed or not working".into()),
-        })
-        .unwrap();
-        assert_eq!(
-            v_with_msg,
-            json!({
-                "update_available": false,
-                "local_version": null,
-                "latest_version": null,
-                "message": "Scrcpy not installed or not working",
-            })
-        );
-    }
 }

@@ -22,8 +22,8 @@
 
 - **Android 设备**：Android 5.0 或更高版本（摄像头模式需要 Android 12+，桌面模式需要 Android 11+）。
 - **USB 数据线**：高质量数据线（避免使用仅充电线）。
-- **电脑**：Windows、macOS 或 Linux。
-- **Scrcpy 二进制文件**：应用可自动下载，也可自行提供。
+- **电脑**：Windows（当前仅发布 Windows 版本）。
+- **Scrcpy 二进制文件**：已随安装包内置，版本由 CI 固定，无需手动下载或更新。
 ---
 
 ## API key 配置与管理
@@ -44,26 +44,14 @@ Linux/NixOS 必须有用户会话 D-Bus 和已解锁的 Secret Service（GNOME K
 
 ## 🚀 安装指南
 
-### 🪟 Windows
+### 🪟 Windows（当前唯一发布平台）
 1. 从 [Releases](https://github.com/shipengqi/metabook/releases) 页面下载最新 `.exe` 或 `.msi` 安装包。
 2. 运行安装程序或独立可执行文件。
-3. **智能配置**：首次启动时，MetaBook 会检测是否已安装 `scrcpy`，若未安装则提供一键下载。
-4. **scrcpy 自动更新**：启动时，MetaBook 会自动对比已安装的 scrcpy 版本与 GitHub 最新发布版本，若有新版本则弹出一键更新窗口。
+3. **开箱即用**：`scrcpy` 已随安装包内置，首次启动即可使用，无需下载、更新或手动配置。
 
-### 🍎 macOS
-1. 根据架构下载对应的 `.dmg` 文件（**Intel** 或 **Apple Silicon/M1/M2**）。
-2. 将 **MetaBook** 图标拖入 **应用程序** 文件夹。
-3. **安全提示**：由于应用未经 Apple 签名，可能需要：
-   - 前往 **系统设置 > 隐私与安全性**。
-   - 滚动至"安全性"部分，点击 **仍要打开**。
-
-### 🐧 Linux
-1. 下载 `.AppImage` 或 `.deb` 包。
-2. **AppImage**：右键 -> 属性 -> 权限 -> **允许作为程序执行**，然后双击运行。
-3. **依赖项**：如遇问题，请确保安装以下依赖：
-   ```bash
-   sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev
-   ```
+> MetaBook 目前仅发布 Windows 版本，macOS / Linux 尚未发布。
+>
+> 开发者在本地运行 `npm run tauri dev` 时没有内置资源目录，需要自行准备与代码钉死版本一致的 `scrcpy`。具体步骤见 `README.md` 的 *Local development: scrcpy version* 一节。
 
 ---
 
