@@ -237,6 +237,15 @@ environment.systemPackages = [
 ];
 ```
 
+## Documentation
+
+- [使用指南 / User Guide](GUIDE.md) — features, device setup and the Rhai script reference.
+- [Documentation map](docs/README.md) — which document is normative and where new docs belong.
+- [IPC surface](docs/ipc-surface.md) — authoritative Tauri command catalogue (frozen).
+- [User API key spec](docs/api-key-spec.md) — DTOs, error mapping and validation contract.
+- [E2E guide](docs/e2e.md) — running and extending the browser test suite.
+- [Architecture decisions](docs/adr/README.md) — numbered ADRs.
+
 ---
 
 ## License

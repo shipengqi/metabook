@@ -22,7 +22,8 @@ or a malicious process running as the same user. No credential owner implements 
 The coordinated IPC change adds get_api_key_status, set_api_key, delete_api_key and changes
 validate_api_key to no frontend arguments. ApiKeyOk remains exactly valid/status/message;
 existing AppError kinds and other commands remain unchanged. Only the main WebviewWindow
-may call credential commands. See docs/ipc-surface.md and api-spec.md for the complete contract.
+may call credential commands. See the [IPC surface](../ipc-surface.md) and the
+[API key spec](../api-key-spec.md) for the complete contract.
 The TS client/UI must migrate in the same coordinated delivery before this is usable.
 
 An async operation mutex serializes validation/save/delete; state uses short synchronous
@@ -99,5 +100,5 @@ Native smoke uses an explicit isolated keyring namespace and RAII cleanup; it is
 because the OS can prompt for access. Rust flow tests use only an in-memory store and local
 HTTP mocks. Windows Credential Manager/UI E2E and Linux unlocked/locked/missing provider
 checks require those platforms; macOS has no WKWebViewDriver. Keep platform/manual and real
-service acceptance separate from mocked validation. Existing repository-wide formatting and
-Clippy issues are recorded in implementation-notes.md, without unrelated refactors.
+service acceptance separate from mocked validation. Pre-existing repository-wide formatting
+and Clippy issues are out of scope for this change; no unrelated refactors were made.

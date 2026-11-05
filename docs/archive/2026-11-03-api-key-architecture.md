@@ -1,5 +1,11 @@
 # Metabook 用户自供 API key 架构
 
+> **历史文档 / Historical (2026-11-03)** — 本文件是当时的设计稿，**不是现行规范**。
+> 现行规范见 [README](../../README.md)、[ADR-011](../adr/ADR-011-user-api-key.md)、
+> [IPC surface](../ipc-surface.md) 与 [API key spec](../api-key-spec.md)。
+> 正文保留原貌，其中的路径均相对仓库根目录；仅作为当时的设计记录保留。
+> Not normative — kept as a record of the design at that point in time.
+
 日期：2026-11-03。替换工作区上一轮性能优化设计；本轮仅设计当前功能，架构角色不实现业务代码。
 
 > **后续实现状态（2026-11-04）**：本设计已落地。当前唯一配置变量是

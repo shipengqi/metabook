@@ -1,5 +1,9 @@
 # API 规范：用户 API key
 
+> **现行规范 / Normative** — 用户自供 API key 的 IPC 契约（DTO、错误映射、远端校验、并发语义）。
+> 命令目录见 [IPC surface](ipc-surface.md)，决策背景见 [ADR-011](adr/ADR-011-user-api-key.md)。
+> 修改本文件时必须与 `docs/ipc-surface.md` 在同一提交中同步。
+
 ## 1. 本地传输
 
 本地 API 为 Tauri invoke，不新增 HTTP 服务或 REST 路由。ipc://command 仅为文档路径标识；方法均为 IPC command，实际 invoke('command', args)，统一经 TauriClient。Rust 返回 AppResult<T>：resolve 为下述 JSON，reject 为既有 {kind,message}。

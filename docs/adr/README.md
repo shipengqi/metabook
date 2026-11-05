@@ -2,7 +2,9 @@
 
 Numbered, dated records of decisions that shape the codebase.
 Each ADR is short and self-contained: **Context** → **Decision**
-→ **Consequences**.
+→ **Consequences**. Part of the [documentation map](../README.md).
+
+**Keep this index in sync**: adding an ADR file also means adding its row below.
 
 - ADR-001 — Introduce a `TauriClient` seam on the frontend
 - ADR-002 — Introduce an `AdbClient` façade on the backend *(superseded by ADR-008)*
@@ -14,6 +16,7 @@ Each ADR is short and self-contained: **Context** → **Decision**
 - ADR-008 — `AdbBridge` trait + `MockAdb` test adapter (PR-11; supersedes ADR-002)
 - ADR-009 — `domain/scripts/bindings/*` retains three `commands::` back-edges by design
 - ADR-010 — End-to-end testing with WebdriverIO + tauri-driver
+- ADR-011 — User API key in the system credential store *(accepted; real endpoint integration/release configuration blocked)*
 
 ## When to add an ADR
 

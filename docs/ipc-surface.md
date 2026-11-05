@@ -162,7 +162,7 @@ DTOs contain no secret or secret fragments. Errors retain the existing {kind,mes
 
 Storage write errors use io / credential_store_write_failed; unavailable/locked/access-denied
 storage uses io / credential_store_unavailable. No raw keyring/reqwest error text is exposed.
-See api-spec.md for examples and ADR-011 for public Cargo configuration and debug E2E isolation.
+See [the API key spec](api-key-spec.md) for examples and [ADR-011](adr/ADR-011-user-api-key.md) for public Cargo configuration and debug E2E isolation.
 
 ### `screencap_device`
 - **Params**: `(device: string, customPath?: string)`

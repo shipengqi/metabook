@@ -3,7 +3,7 @@
 Agent-facing conventions for a **Tauri v2 desktop GUI** wrapping [scrcpy](https://github.com/Genymobile/scrcpy)
 (React 19 + Rust). Three pillars: mirroring/input, device management, embedded Rhai script engine.
 
-See also: [GUIDE.md](GUIDE.md) (users), [CONTEXT.md](CONTEXT.md) (domain vocab), [docs/adr/](docs/adr/) (decisions + rationale).
+See also: [docs/README.md](docs/README.md) (documentation map), [GUIDE.md](GUIDE.md) (users), [CONTEXT.md](CONTEXT.md) (domain vocab), [docs/adr/](docs/adr/) (decisions + rationale).
 
 ---
 
@@ -95,7 +95,10 @@ Runtime vs build:
   here.
 - `scripts/` — **build** tooling (Node), currently `prepare-binaries.mjs`.
 
-Docs: `docs/ipc-surface.md` (authoritative Tauri command list), `docs/adr/`.
+Docs: [docs/README.md](docs/README.md) is the map. Normative: `docs/ipc-surface.md`
+(authoritative Tauri command list) and `docs/api-key-spec.md` (API key contract).
+Operational: `docs/e2e.md`. Decisions: `docs/adr/`. Historical, non-normative:
+`docs/archive/`.
 
 **Don't confuse `scripts/` with `automation/`.**
 
@@ -165,9 +168,14 @@ Docs: `docs/ipc-surface.md` (authoritative Tauri command list), `docs/adr/`.
 
 ## Housekeeping
 
+- **Root Markdown is closed**: only `README.md`, `GUIDE.md`, `CLAUDE.md`,
+  `CONTEXT.md`. Living docs go in `docs/`; one-off agent reports, design drafts
+  and delivery logs go in `docs/archive/` with a `YYYY-MM-DD-` prefix and a
+  "historical, not normative" banner. See [docs/README.md](docs/README.md).
 - Delete dead code — don't comment it out (`#[allow(dead_code)]` on genuine WIP
   is fine).
 - New crate/npm dep: justify weight in the commit message (see Invariant #5).
 - README stays factually accurate — update it in the same commit that changed
   the behaviour it describes.
-- ADRs go in `docs/adr/`, one decision per file, numbered sequentially.
+- ADRs go in `docs/adr/`, one decision per file, numbered sequentially — **and
+  add the matching row to `docs/adr/README.md` in the same commit**.
