@@ -19,9 +19,7 @@ engine.register_fn("tap", move |x: i64, y: i64| -> Result<(), Box<rhai::EvalAltR
 });
 ```
 
-The plan (PR-16 in
-`.claude/plans/mattpocock-skills-improve-codebase-arch-lexical-blossom.md`)
-originally suggested a `bind_control_op!` macro:
+The PR-16 plan originally suggested a `bind_control_op!` macro:
 
 ```rust
 bind_control_op!(engine, "tap", |x: f64, y: f64| ControlOp::Tap(x, y));

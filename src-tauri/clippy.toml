@@ -5,8 +5,8 @@
 # the default lint would silently pass a `.await` held across their guards.
 #
 # See:
-#   - CLAUDE.md invariant #4 ("Locks are short. Never hold a parking_lot::Mutex
-#     across an .await")
+#   - the "locks are short" convention: never hold a `parking_lot::Mutex`
+#     across an `.await`
 #   - src-tauri/Cargo.toml `[lints.clippy]` where `await_holding_lock` is set
 #     to `warn` and denied in CI.
 await-holding-invalid-types = [

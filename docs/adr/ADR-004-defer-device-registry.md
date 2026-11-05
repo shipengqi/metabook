@@ -22,8 +22,7 @@ given Device," but access is fragmented: cleanup paths lock four
 mutexes serially, and the prefixed-string keys (`__mirror__`,
 `__headless__`) are a load-bearing implementation detail.
 
-The plan (`.claude/plans/mattpocock-skills-improve-codebase-arch-lexical-blossom.md`
-PR-14) called for folding all four into one:
+The PR-14 plan called for folding all four into one:
 
 ```rust
 pub struct DeviceRegistry { inner: Mutex<HashMap<Serial, DeviceSlot>> }

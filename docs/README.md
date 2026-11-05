@@ -9,12 +9,11 @@ Read this before adding a Markdown file to the repository.
 |---|---|---|
 | `README.md` | Users, contributors | Install, build, release, automation scripts |
 | `GUIDE.md` | End users (中文) | Feature walkthrough, device setup, Rhai script reference |
-| `CLAUDE.md` | Agents, contributors | Invariants, coding conventions, testing, housekeeping |
 | `CONTEXT.md` | Agents, contributors | Normative domain vocabulary |
 
 **This is the complete root set — do not add new `.md` files at the repository root.**
-The four files cross-link each other with root-relative paths; moving them breaks
-those links (see [CLAUDE.md](../CLAUDE.md)).
+The three files cross-link each other with root-relative paths; moving them breaks
+those links.
 
 ## Under `docs/`
 
@@ -33,8 +32,8 @@ Two paths are load-bearing and must not be moved or renamed:
 - `docs/ipc-surface.md` is read by `src-tauri/tests/command_surface.rs` and
   referenced by name in `src-tauri/src/error.rs`, `src/services/tauriClient.ts`
   and `.github/pull_request_template.md`. Any diff to it is reviewed as a
-  breaking change (CLAUDE.md Invariant #3 / [ADR-005](adr/ADR-005-app-error-with-ipc-freeze.md)).
-- `docs/e2e.md` is linked from `CLAUDE.md` and `README.md`.
+  breaking change (the IPC freeze, [ADR-005](adr/ADR-005-app-error-with-ipc-freeze.md)).
+- `docs/e2e.md` is linked from `README.md`.
 
 ## Which document to update
 
@@ -50,7 +49,7 @@ Two paths are load-bearing and must not be moved or renamed:
 ## Adding a document
 
 1. **Living documentation** goes under `docs/` (or `docs/adr/` for decisions).
-   Add a row to the table above. If it is agent-facing, link it from `CLAUDE.md`.
+   Add a row to the table above.
 2. **One-off agent output** — review reports, design drafts, delivery logs —
    goes under `docs/archive/` with a `YYYY-MM-DD-` prefix. Every archived file
    starts with a banner stating that it is historical, not normative, and

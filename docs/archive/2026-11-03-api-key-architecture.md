@@ -26,7 +26,7 @@
 - src/services/tauriClient.{ts,real.ts,fake.ts} 是 IPC 边界。Rust AppResult<T>、{kind,message} 和 docs/ipc-surface.md 与契约测试联动。
 - automation/configs/backend.json 的 key 属于用户脚本配置；当前 HTTP binding 只有通用 http，没有 README 所称的内建 fetch_task。应用 key 不自动导入该 JSON、不注入任意 Rhai HTTP 请求、不改变 OSS 凭据；文档明确两个作用域。
 
-这是新功能，允许协调新增三个 command 并移除 validate_api_key 的前端参数，同步文档/客户端/测试。保留 ApiKeyOk 三字段和现有 AppError 14 种 kind。旧性能设计中“IPC 不变”的限制不适用于本轮功能；本轮仍需遵守 CLAUDE.md 的协调提交规则。保持其他 command、既有功能门控范围、设备生命周期、版本和 Vite rolldown/oxc 配置，禁止顺带重构。
+这是新功能，允许协调新增三个 command 并移除 validate_api_key 的前端参数，同步文档/客户端/测试。保留 ApiKeyOk 三字段和现有 AppError 14 种 kind。旧性能设计中“IPC 不变”的限制不适用于本轮功能；本轮仍需遵守协调提交规则。保持其他 command、既有功能门控范围、设备生命周期、版本和 Vite rolldown/oxc 配置，禁止顺带重构。
 
 ## 2. 存储选择
 

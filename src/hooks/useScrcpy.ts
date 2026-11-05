@@ -5,9 +5,7 @@
  *
  * Before PR-3 of the codebase-design refactor, this file was a 567-line
  * "hydra" hook that owned devices, logs, config, theme, binary status,
- * event subscriptions, and IPC calls. See the refactor plan at
- * `.claude/plans/mattpocock-skills-improve-codebase-arch-lexical-blossom.md`
- * for the reasoning behind splitting it into:
+ * event subscriptions, and IPC calls. The PR-3 refactor split it into:
  *
  *   - {@link ./useTheme.ts}          — theme + colour mode
  *   - {@link ./useLogs.ts}           — bounded log buffer + `scrcpy-log`

@@ -76,9 +76,9 @@ trait` (RPITIT). Rationale:
 - `async_trait` produces `Pin<Box<dyn Future>>`, which keeps
   `AdbBridge` naturally `dyn`-safe with zero further work.
 
-Invariant #5 of `CLAUDE.md` requires justifying new deps: `async-trait`
-is a proc-macro (no runtime binary-size cost) and is a de facto
-standard across the tokio/axum/tower ecosystem.
+New Rust deps must be justified by weight: `async-trait` is a
+proc-macro (no runtime binary-size cost) and is a de facto standard
+across the tokio/axum/tower ecosystem.
 
 ### `MockAdb` location
 

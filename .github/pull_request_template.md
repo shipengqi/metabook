@@ -1,6 +1,6 @@
 <!--
-Thanks for the PR! Please skim CLAUDE.md before opening if you haven't lately —
-the invariants below aren't stylistic preferences; several are enforced by tests
+Thanks for the PR! Please skim the invariants below before opening —
+they aren't stylistic preferences; several are enforced by tests
 in `src-tauri/tests/` and will fail CI if broken.
 
 Delete sections that don't apply. Keep it terse.
@@ -39,7 +39,7 @@ Delete sections that don't apply. Keep it terse.
 - New spec(s) added: <!-- e2e/specs/xxx.spec.ts, or "none" + reason below -->
 - Reason for no e2e spec (if applicable):
 
-## Invariants I checked (CLAUDE.md)
+## Invariants I checked
 
 <!-- Tick the ones this PR touches; delete the rest. -->
 

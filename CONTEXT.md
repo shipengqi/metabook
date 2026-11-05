@@ -4,7 +4,7 @@ The precise meaning of the words this codebase uses. Any new module,
 comment, or ADR must use these terms as defined — if a concept isn't
 here yet, add it, don't quietly reinvent a synonym.
 
-Companion to [CLAUDE.md](CLAUDE.md) (agent-facing rules) and
+Companion to [docs/README.md](docs/README.md) (documentation map) and
 [docs/adr/](docs/adr/) (architecture decisions).
 
 ---
@@ -200,8 +200,8 @@ name-set consistency.
 A command's return-value JSON shape. Since PR-18 there is exactly one:
 `AppResult<T>` — Ok is `T` (a `commands/wire.rs` struct or a Style-N
 primitive: `String`, `()`, `(u32,u32)`, `Vec<u8>`, `Vec<BatchResult>`),
-Err is `{ kind, message }` via `AppError`. See CLAUDE.md Invariant #3
-and ADR-005. Adding a new envelope style is not allowed;
+Err is `{ kind, message }` via `AppError`. See ADR-005 for the
+IPC-contract-freeze rule. Adding a new envelope style is not allowed;
 `tests/command_surface.rs` enforces this.
 
 ### TauriClient (`src/services/tauriClient.ts`)

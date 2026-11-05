@@ -198,9 +198,6 @@ runnable" invariant.
 - **Complements** ADR-005 (`AppError` + IPC freeze — preserved).
 - **Complements** ADR-002 (`AdbClient` façade — still concrete, no
   trait needed).
-- Plan file: `.claude/plans/pr-14-partitioned-acorn.md` for the
-  sub-PR sequence and completion checklist.
-- Master plan:
-  `.claude/plans/mattpocock-skills-improve-codebase-arch-lexical-blossom.md`
-  §🅰️ PR-14 (moved from "Unfinished" to "Completed" by the same
-  session that landed this ADR).
+- PR-14 was tracked in a sub-PR sequence plan and a master plan; the
+  latter moved from "Unfinished" to "Completed" in the same session
+  that landed this ADR.
