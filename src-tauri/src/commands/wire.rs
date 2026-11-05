@@ -35,6 +35,8 @@ use serde::Serialize;
 
 /// Return type of `check_scrcpy`. Field names match the legacy
 /// `json!({"found": ..., "message": ...})` emission exactly.
+#[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "export-ts", ts(export))]
 #[derive(Debug, Serialize)]
 pub struct BinaryStatus {
     pub found: bool,
@@ -45,12 +47,16 @@ pub struct BinaryStatus {
 /// snake_case because the TS-side `DevicesResponse` interface spells
 /// it that way — flipping to camelCase would ripple into every
 /// consumer.
+#[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "export-ts", ts(export))]
 #[derive(Debug, Serialize)]
 pub struct DevicesOk {
     pub devices: Vec<String>,
     pub offline_devices: Vec<String>,
 }
 
+#[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "export-ts", ts(export))]
 #[derive(Debug, Serialize)]
 pub struct MdnsService {
     pub name: String,
@@ -59,6 +65,8 @@ pub struct MdnsService {
 }
 
 /// Return type of `get_mdns_devices`.
+#[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "export-ts", ts(export))]
 #[derive(Debug, Serialize)]
 pub struct MdnsOk {
     pub services: Vec<MdnsService>,
@@ -70,6 +78,8 @@ pub struct MdnsOk {
 /// refused" (e.g. "cannot connect to X:5555"). IPC-layer failures
 /// (spawn failed, timeout) are Err(AppError::*) and never produce an
 /// `AdbOk`.
+#[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "export-ts", ts(export))]
 #[derive(Debug, Serialize)]
 pub struct AdbOk {
     pub success: bool,
@@ -79,6 +89,8 @@ pub struct AdbOk {
 /// Return type of `adb_shell`. Asymmetric with legacy: the Ok branch
 /// now always carries `output` (empty string when the shell wrote
 /// nothing). Failure to spawn adb → Err(AppError::SpawnFailed).
+#[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "export-ts", ts(export))]
 #[derive(Debug, Serialize)]
 pub struct AdbShellOk {
     pub success: bool,
@@ -88,6 +100,8 @@ pub struct AdbShellOk {
 /// Return type of `run_terminal_command`. `binary` is `"adb"` or
 /// `"scrcpy"` — the resolver picks based on the leading token of
 /// `cmd`.
+#[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "export-ts", ts(export))]
 #[derive(Debug, Serialize)]
 pub struct TerminalOk {
     pub success: bool,
@@ -104,12 +118,16 @@ pub use crate::domain::api_key::{ApiKeyStatus, ApiKeyValidationResult as ApiKeyO
 /// Return type of `list_scrcpy_options`. `output` is stdout + stderr
 /// concatenated (legacy behaviour) — the caller inspects it as raw
 /// text with `output.split('\n')`.
+#[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "export-ts", ts(export))]
 #[derive(Debug, Serialize)]
 pub struct ScrcpyOptionsOk {
     pub success: bool,
     pub output: String,
 }
 
+#[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "export-ts", ts(export))]
 #[derive(Debug, Serialize)]
 pub struct DriverEntry {
     pub id: String,
@@ -120,6 +138,8 @@ pub struct DriverEntry {
 /// wire — the TS interface is `RenderDriverSupport { hostOs,
 /// supportsRenderDriver, detectedDrivers, supportedDrivers,
 /// diagnostics }`.
+#[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "export-ts", ts(export))]
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderDriversOk {

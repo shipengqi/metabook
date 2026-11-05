@@ -3,18 +3,17 @@ name: Pull Request CI
 on:
   pull_request:
     branches: [ main ]
-    # Docs-only PRs skip CI. If ONLY these paths change, none of the three
-    # jobs below runs (no lint/test/e2e cost, no queue time). Adding a
-    # non-listed path — e.g. any `src/**`, `src-tauri/**`, `e2e/**`,
-    # `package.json`, or a workflow file — re-arms every job as normal.
+    # Docs and *.md changes now run the FULL CI. `docs/ipc-surface.md` is
+    # the authoritative IPC catalogue and is checked by a Rust contract
+    # test (`command_surface.rs`); skipping CI on docs-only PRs silently
+    # disabled that guard and let the emitted-events table drift.
     #
-    # Note: if any job here becomes a REQUIRED status check on `main`,
-    # `paths-ignore` will leave the check "pending" forever on docs-only
-    # PRs and block merge. Switch to a `paths-filter` + sentinel-job
-    # pattern in that case (search: "dorny/paths-filter always-succeed").
+    # Cost is accepted deliberately: a docs-only PR now also triggers
+    # build-check and the ~45 min Windows e2e job. Do NOT switch to a
+    # `paths-filter` + sentinel-job pattern casually — it changes which
+    # statuses are reported and requires a matching branch-protection /
+    # required-checks update, otherwise merges can be blocked.
     paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
       - 'LICENSE'
       - '.gitignore'
       - '.editorconfig'
@@ -60,15 +59,33 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libdbus-1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev
 
+      # Regenerate the TS bindings from the Rust wire types and fail if
+      # the committed `src/types/generated/` files are stale. `git status`
+      # (not `git diff`) so newly added-but-untracked files are caught too.
+      - name: Generate TS bindings from Rust types
+        run: cargo test --features export-ts --lib export_bindings
+        working-directory: src-tauri
+        env:
+          METABOOK_VALIDATE_URL: ${{ vars.METABOOK_VALIDATE_URL }}
+
+      - name: Fail if generated TS bindings are stale
+        run: test -z "$(git status --porcelain -- src/types/generated)"
+
+      # `Cargo.toml`'s [lints.clippy] sets await_holding_lock = "warn";
+      # -D warnings is what actually enforces it (see the comment there).
       - name: Lint Backend (Rust)
-        run: cargo clippy
+        run: cargo clippy -- -D warnings
         working-directory: src-tauri
 
       # Rust integration tests (command_surface, error_wire,
       # adb_bridge_wired_into_domain). Zero-cost given the cache above.
+      # The env var makes `compiled_validate_url_is_usable_when_configured`
+      # exercise its non-empty branch instead of short-circuiting.
       - name: Test Backend (Rust)
         run: cargo test
         working-directory: src-tauri
+        env:
+          METABOOK_VALIDATE_URL: ${{ vars.METABOOK_VALIDATE_URL }}
 
   build-check:
     runs-on: ubuntu-22.04

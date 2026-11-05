@@ -431,6 +431,8 @@ export const en = {
             targetDevices: 'Target',
             devices: '',
             stop: 'Stop',
+            stopping: 'Stopping…',
+            stopUnconfirmed: 'No stop confirmation from the backend; the script may still be running.',
             run: 'Run',
             selectDirHint: 'Click',
             selectDirHint2: 'to select a script directory first',

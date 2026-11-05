@@ -6,6 +6,7 @@ import React from 'react';
 import { Channel } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useTauriClient } from '../../services/TauriClientContext';
+import type { GroupInputEvent } from '../../services/generated';
 import { isAppError, appErrorMessage } from '../../services/appError';
 import { useI18n } from '../../i18n';
 
@@ -255,7 +256,10 @@ function DeviceStream({
     return { x, y };
   };
 
-  const broadcast = (event: object) => {
+  // `GroupInputEvent` is generated from the Rust `#[serde(tag = "type")]`
+  // enum, so a typo in `type` or a missing field is now a compile error
+  // instead of a silently dropped group-control input.
+  const broadcast = (event: GroupInputEvent) => {
     tauri.broadcastInput(broadcastTargets, event).catch(console.error);
   };
 

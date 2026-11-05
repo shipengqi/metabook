@@ -77,6 +77,27 @@ pub(super) async fn shell_impl(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Upper bound on `sleep(seconds)`. Far below `Instant` / `Duration`
+/// overflow territory, and generous for any real automation script.
+const MAX_SLEEP_SECS: f64 = 86_400.0;
+
+/// Validate a script-supplied sleep duration before it reaches
+/// `Duration::from_secs_f64`, which **panics** on `+INFINITY` and on
+/// overflow. Under `[profile.release] panic = "abort"`, that panic
+/// would terminate the whole GUI — a script must never be able to do
+/// that. A range check rejects `NaN` and both infinities too (none of
+/// them is `contained` by `0.0..=MAX_SLEEP_SECS`); the old `f64::max`
+/// silently degraded NaN to 0.0. Pure function: no `RUN_CTX`, so it is
+/// testable on every platform (see engine.rs's Windows harness caveat).
+fn validate_sleep_secs(secs: f64) -> Result<std::time::Duration, String> {
+    if !(0.0..=MAX_SLEEP_SECS).contains(&secs) {
+        return Err(format!(
+            "sleep: seconds must be finite and in [0, {MAX_SLEEP_SECS}]"
+        ));
+    }
+    Ok(std::time::Duration::from_secs_f64(secs))
+}
+
 pub fn register(engine: &mut Engine) {
     // ── device_serial() ─────────────────────────────────────────────────
     engine.register_fn("device_serial", || -> String {
@@ -94,9 +115,10 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn(
         "sleep",
         |secs: f64| -> Result<(), Box<rhai::EvalAltResult>> {
+            let total =
+                validate_sleep_secs(secs).map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let cancel = with_run_ctx(|ctx| ctx.cancel.clone());
-            let end =
-                std::time::Instant::now() + std::time::Duration::from_secs_f64(secs.max(0.0));
+            let end = std::time::Instant::now() + total;
             let interval = std::time::Duration::from_millis(100);
             while std::time::Instant::now() < end {
                 if cancel.is_cancelled() {
@@ -158,16 +180,13 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn(
         "load_json",
         |path: &str| -> Result<rhai::Dynamic, Box<rhai::EvalAltResult>> {
-            let text = std::fs::read_to_string(path).map_err(
-                |e| -> Box<rhai::EvalAltResult> {
-                    format!("load_json: cannot read '{}': {}", path, e).into()
-                },
-            )?;
-            let json: serde_json::Value = serde_json::from_str(&text).map_err(
-                |e| -> Box<rhai::EvalAltResult> {
+            let text = std::fs::read_to_string(path).map_err(|e| -> Box<rhai::EvalAltResult> {
+                format!("load_json: cannot read '{}': {}", path, e).into()
+            })?;
+            let json: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| -> Box<rhai::EvalAltResult> {
                     format!("load_json: invalid JSON in '{}': {}", path, e).into()
-                },
-            )?;
+                })?;
             Ok(json_to_rhai(&json))
         },
     );
@@ -177,6 +196,34 @@ pub fn register(engine: &mut Engine) {
 mod tests {
     use super::*;
     use crate::testing::mock_adb::{AdbCall, MockAdb};
+
+    #[test]
+    fn sleep_rejects_inf_nan_negative_and_absurd() {
+        for bad in [
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            -1.0,
+            -0.001,
+            1e30,
+            MAX_SLEEP_SECS + 1.0,
+        ] {
+            assert!(
+                validate_sleep_secs(bad).is_err(),
+                "sleep({bad}) must be rejected before Duration::from_secs_f64"
+            );
+        }
+    }
+
+    #[test]
+    fn sleep_accepts_finite_values_in_range() {
+        for good in [0.0, 0.1, 30.0, MAX_SLEEP_SECS] {
+            assert!(
+                validate_sleep_secs(good).is_ok(),
+                "sleep({good}) should be accepted"
+            );
+        }
+    }
 
     /// Prove `shell_impl` calls the bridge with the exact argv the
     /// Rhai binding passed AND returns trimmed stdout. The
@@ -188,8 +235,7 @@ mod tests {
         #[cfg(unix)]
         let status = <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(0);
         #[cfg(windows)]
-        let status =
-            <ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw(0);
+        let status = <ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw(0);
         let canned = std::process::Output {
             status,
             stdout: b"Pixel 7\n".to_vec(),
@@ -225,8 +271,7 @@ mod tests {
             mock.calls(),
             vec![AdbCall::ShellOutput {
                 device: "emu-5554".to_string(),
-                cmd: "monkey -p com.example.app -c android.intent.category.LAUNCHER 1"
-                    .to_string(),
+                cmd: "monkey -p com.example.app -c android.intent.category.LAUNCHER 1".to_string(),
             }]
         );
     }

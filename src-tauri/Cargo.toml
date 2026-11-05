@@ -40,6 +40,17 @@ thiserror = "2"
 # No runtime binary-size cost; ~40 ns per call is negligible against
 # `TokioCommand::spawn` (~1 ms). See docs/adr/ADR-008.
 async-trait = "0.1"
+# TS binding generator. OPTIONAL and off by default: the derive is gated by
+# `cfg_attr(feature = "export-ts", ...)` so production/release builds have
+# zero ts-rs code and zero added binary weight. `default-features = false`
+# avoids the default `format` toolchain; `serde-compat` is re-enabled
+# explicitly because `wire.rs` relies on `rename_all` / `tag` handling.
+ts-rs = { version = "12", default-features = false, features = ["serde-compat"], optional = true }
+
+# `cargo test --features export-ts --lib export_bindings` regenerates
+# `src/types/generated/*.ts`; CI asserts the committed files are current.
+[features]
+export-ts = ["dep:ts-rs"]
 
 # Native per-user credential storage; no plaintext fallback. ADR-011.
 [target.'cfg(target_os = "windows")'.dependencies]

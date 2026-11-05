@@ -122,17 +122,22 @@ pub fn rand_f64() -> f64 {
 //   (including the empty-string fallback when getprop fails — retrying on
 //   every tap would just repeat the same 30 ms adb spawn).
 
+// Split into aliases so `clippy::type_complexity` (denied in CI via
+// `-D warnings`) doesn't fire on the static / accessor signatures.
+type CachedCoords = (SystemTime, Arc<serde_json::Value>);
+type CoordsCacheMap = HashMap<PathBuf, CachedCoords>;
+type CoordsCache = Mutex<CoordsCacheMap>;
+
 /// Full path to `ui_coords.json` → (mtime, parsed value). Different
 /// `scripts_dir`s each cache their own file — switching directories
 /// doesn't invalidate anything.
-static COORDS_CACHE: OnceLock<Mutex<HashMap<PathBuf, (SystemTime, Arc<serde_json::Value>)>>> =
-    OnceLock::new();
+static COORDS_CACHE: OnceLock<CoordsCache> = OnceLock::new();
 
 /// Device serial → `ro.product.model`. Populated on first
 /// `resolve_coord(device, ...)` call.
 static MODEL_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
-fn coords_cache() -> &'static Mutex<HashMap<PathBuf, (SystemTime, Arc<serde_json::Value>)>> {
+fn coords_cache() -> &'static CoordsCache {
     COORDS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -292,8 +297,7 @@ pub fn resolve_coord(
         m
     } else {
         let bridge: Arc<dyn AdbBridge> = app.state::<AdbState>().inner().clone();
-        let m = Handle::current()
-            .block_on(probe_model_impl(&bridge, device, MODEL_PROBE_TIMEOUT));
+        let m = Handle::current().block_on(probe_model_impl(&bridge, device, MODEL_PROBE_TIMEOUT));
         model_cache().lock().insert(device.to_string(), m.clone());
         m
     };
@@ -513,10 +517,7 @@ mod tests {
             // The pattern used in `resolve_coord`. If a future edit
             // reverts to `if let Some(_) = cache.lock().get(...)`, this
             // thread deadlocks and the recv_timeout below fires.
-            let cached: Option<String> = cache_for_thread
-                .lock()
-                .get("dev")
-                .cloned();
+            let cached: Option<String> = cache_for_thread.lock().get("dev").cloned();
             let value = if let Some(v) = cached {
                 v
             } else {
@@ -528,9 +529,9 @@ mod tests {
             let _ = tx.send(value);
         });
 
-        let got = rx
-            .recv_timeout(Duration::from_secs(2))
-            .expect("cache miss → insert pattern deadlocked (regression: MutexGuard held across if-let)");
+        let got = rx.recv_timeout(Duration::from_secs(2)).expect(
+            "cache miss → insert pattern deadlocked (regression: MutexGuard held across if-let)",
+        );
         assert_eq!(got, "Pixel 7");
         assert_eq!(cache.lock().get("dev"), Some(&"Pixel 7".to_string()));
     }

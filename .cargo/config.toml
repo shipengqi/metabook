@@ -1,0 +1,13 @@
+# ts-rs export configuration for `npm run gen:ts`.
+#
+# `relative = true` resolves the path relative to THIS config file's
+# directory (the repository root), so the generated files land in
+# `src/types/generated/` whether cargo is invoked from the repo root or
+# from `src-tauri/` (as the CI step does). Cargo searches for config.toml
+# by walking up from the current working directory, so both locations
+# find this file.
+[env]
+TS_RS_EXPORT_DIR = { value = "src/types/generated", relative = true }
+# i64/u64/usize map to TS `number`, matching the hand-written types
+# (e.g. ApiKeyStatus.revision) and avoiding a bigint mismatch.
+TS_RS_LARGE_INT = "number"

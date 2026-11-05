@@ -23,6 +23,7 @@ import type {
     DeviceStreamConfig,
     DevicesResponse,
     FrameChannel,
+    GroupInputEvent,
     MdnsResponse,
     RenderDriverSupport,
     ScrcpyOptionsResult,
@@ -141,7 +142,7 @@ export class RealTauriClient implements TauriClient {
     stopDeviceStream(device: string): Promise<void> {
         return invoke<void>('stop_device_stream', { device });
     }
-    broadcastInput(devices: string[], event: unknown): Promise<void> {
+    broadcastInput(devices: string[], event: GroupInputEvent): Promise<void> {
         return invoke<void>('broadcast_input', { devices, event });
     }
     getStreamSize(device: string): Promise<[number, number]> {

@@ -34,7 +34,11 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
     logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [currentRun?.logs]);
 
-  const isRunning = currentRun?.status === 'running';
+  // `stopping` must count as "busy" too, otherwise the Run button
+  // reappears while the backend is still cancelling and the user could
+  // start a second run against the same devices.
+  const isRunning = currentRun?.status === 'running' || currentRun?.status === 'stopping';
+  const isStopping = currentRun?.status === 'stopping';
   const selectedList = [...selectedDevices].filter(d => onlineDevices.includes(d));
   const { t } = useI18n();
   const ctx = useContext(MultiDeviceContext);
@@ -118,10 +122,11 @@ export default function ScriptPanel({ selectedDevices, onlineDevices, scriptsDir
               // data-testid literal ("script-stop-btn") mirrors
               // e2e/helpers/testids.ts::testIds.scriptStopBtn.
               data-testid="script-stop-btn"
-              className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border border-red-800 text-red-400 hover:bg-red-900/40 transition-all"
+              className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border border-red-800 text-red-400 hover:bg-red-900/40 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
               onClick={stopScript}
+              disabled={isStopping}
             >
-              <Square size={11} fill="currentColor" /> {t('multi.scriptPanel.stop')}
+              <Square size={11} fill="currentColor" /> {t(isStopping ? 'multi.scriptPanel.stopping' : 'multi.scriptPanel.stop')}
             </button>
           ) : (
             <button

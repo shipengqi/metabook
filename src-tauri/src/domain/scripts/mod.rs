@@ -20,6 +20,10 @@
 //! - {@link runner} (PR-D): `launch(app, script_path, devices, scripts_dir)`
 //!   — reads the source, mints a `run_id`, and fans out one
 //!   `spawn_blocking` task per device.
+//! - {@link supervisor}: the per-run barrier that awaits every device
+//!   task before the run is deregistered; keeps per-run vs per-device
+//!   cleanup responsibilities separate.
+//! - {@link state}: `ScriptRuns`, the shared cancel-token registry.
 //!
 //! # What does NOT live here
 //!
@@ -36,4 +40,5 @@ pub mod engine;
 pub mod oss;
 pub mod runner;
 pub mod state;
+pub(crate) mod supervisor;
 pub mod util;

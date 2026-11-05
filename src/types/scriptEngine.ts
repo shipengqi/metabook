@@ -2,7 +2,7 @@ export interface ScriptRun {
   id: string;
   scriptName: string;
   devices: string[];
-  status: 'running' | 'stopped' | 'error';
+  status: 'running' | 'stopping' | 'stopped' | 'error';
   logs: ScriptLogLine[];
 }
 

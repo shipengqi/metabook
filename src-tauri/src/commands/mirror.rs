@@ -308,6 +308,12 @@ pub enum FramePayload {
 }
 
 /// Input event sent from the Master canvas to be broadcast to all followers.
+///
+/// `#[serde(tag = "type")]` makes this an internally-tagged enum; ts-rs
+/// (with `serde-compat`) mirrors it as a TS discriminated union, so the
+/// frontend can no longer pass an untyped `unknown` to `broadcast_input`.
+#[cfg_attr(feature = "export-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "export-ts", ts(export))]
 #[derive(serde::Deserialize, Clone)]
 #[serde(tag = "type")]
 pub enum GroupInputEvent {

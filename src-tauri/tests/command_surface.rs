@@ -35,7 +35,9 @@ use std::path::PathBuf;
 /// The extractor is permissive: it strips whitespace, comments, and the
 /// `commands::` prefix, then splits by comma.
 fn commands_from_lib_rs() -> BTreeSet<String> {
-    let lib_rs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src").join("lib.rs");
+    let lib_rs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("lib.rs");
     let src = std::fs::read_to_string(&lib_rs)
         .unwrap_or_else(|e| panic!("cannot read {}: {}", lib_rs.display(), e));
 
@@ -136,7 +138,9 @@ fn ipc_surface_matches_handler_table() {
             for c in &missing_from_handlers {
                 msg.push_str(&format!("  - {c}\n"));
             }
-            msg.push_str("→ Either add the handler via generate_handler! or remove the doc entry.\n");
+            msg.push_str(
+                "→ Either add the handler via generate_handler! or remove the doc entry.\n",
+            );
         }
         msg.push_str(&format!(
             "\nCurrent counts: handlers={}, docs={}.\n",
@@ -289,7 +293,10 @@ fn no_domain_reverse_deps_on_adb_command_helpers() {
         // Normalise the file path to forward-slash suffix for
         // cross-platform comparison against `file_allowlist`.
         let path_str = path.to_string_lossy().replace('\\', "/");
-        if file_allowlist.iter().any(|suffix| path_str.ends_with(suffix)) {
+        if file_allowlist
+            .iter()
+            .any(|suffix| path_str.ends_with(suffix))
+        {
             return;
         }
         let mut inside_sentinel = false;
@@ -413,7 +420,10 @@ fn every_tauri_command_returns_appresult_or_style_n() {
 
             if !has_appresult && !has_style_n && !is_unit_return {
                 let name_start = sig.find("fn ").map(|i| i + 3).unwrap_or(0);
-                let name_end = sig[name_start..].find('(').map(|i| name_start + i).unwrap_or(name_start);
+                let name_end = sig[name_start..]
+                    .find('(')
+                    .map(|i| name_start + i)
+                    .unwrap_or(name_start);
                 let fn_name = sig[name_start..name_end].trim().to_string();
                 violations.push((
                     path.to_string_lossy().into_owned(),
@@ -600,4 +610,369 @@ fn api_key_domain_has_no_body_read_or_logging_paths() {
             );
         }
     }
+}
+
+// ─── Emitted event payload contract ──────────────────────────────────────────
+//
+// `ipc_surface_matches_handler_table` freezes the *command* surface but
+// only parses `### ` headings, so the "Emitted events" table had no test
+// at all — and drifted in six rows at once. This test makes the table,
+// the Rust `emit(...)` payloads, and the TS `listen<...>` generics agree
+// on one golden description of each event.
+//
+// Deliberately textual, like the rest of this file: no Tauri runtime, no
+// TypeScript parser, no extra dependencies.
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PayloadKind {
+    Unit,
+    Str,
+    Obj(&'static [&'static str]),
+}
+
+struct EventRow {
+    name: &'static str,
+    kind: PayloadKind,
+    doc_cell: &'static str,
+}
+
+fn expected_events() -> Vec<EventRow> {
+    vec![
+        EventRow {
+            name: "scrcpy-log",
+            kind: PayloadKind::Str,
+            doc_cell: "`string` (newline-separated lines OK)",
+        },
+        EventRow {
+            name: "device-list-changed",
+            kind: PayloadKind::Unit,
+            doc_cell: "`null` / unit `()`",
+        },
+        EventRow {
+            name: "stream-died",
+            kind: PayloadKind::Str,
+            doc_cell: "`string` (device serial)",
+        },
+        EventRow {
+            name: "stream-released",
+            kind: PayloadKind::Str,
+            doc_cell: "`string` (device serial)",
+        },
+        EventRow {
+            name: "script-log",
+            kind: PayloadKind::Obj(&["id", "line", "stream"]),
+            doc_cell: "`{ id: string, line: string, stream: 'stdout' | 'stderr' }`",
+        },
+        EventRow {
+            name: "script-stopped",
+            kind: PayloadKind::Obj(&["id"]),
+            doc_cell: "`{ id: string }`",
+        },
+    ]
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+/// Split a Markdown table row, turning `\|` back into a literal `|`.
+fn md_cells(line: &str) -> Vec<String> {
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek() == Some(&'|') {
+            cur.push('|');
+            chars.next();
+        } else if c == '|' {
+            cells.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    cells.push(cur.trim().to_string());
+    cells
+}
+
+/// Event name → payload cell, read from the "Emitted events" section.
+fn events_from_doc() -> std::collections::BTreeMap<String, String> {
+    let md = repo_root().join("docs").join("ipc-surface.md");
+    let src = std::fs::read_to_string(&md)
+        .unwrap_or_else(|e| panic!("cannot read {}: {}", md.display(), e));
+
+    let mut out = std::collections::BTreeMap::new();
+    let mut in_section = false;
+    for line in src.lines() {
+        if line.starts_with("## ") {
+            in_section = line.starts_with("## Emitted events");
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        assert!(
+            !line.starts_with("### "),
+            "a `### ` heading inside the events table would be parsed as a \
+             Tauri command by commands_from_ipc_surface_md()"
+        );
+        if line.starts_with("---") {
+            break;
+        }
+        if !line.trim_start().starts_with('|') {
+            continue;
+        }
+        let cells = md_cells(line);
+        if cells.len() < 3 {
+            continue;
+        }
+        // Skip the `|---|:---|` alignment row (and empty first cells).
+        if cells[1].chars().all(|c| matches!(c, '-' | ':' | ' ')) {
+            continue;
+        }
+        let name = cells[1].trim_matches('`').trim();
+        if name.is_empty()
+            || name == "Event"
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            continue;
+        }
+        out.insert(name.to_string(), cells[2].clone());
+    }
+    out
+}
+
+/// Text following each `emit("<event>", ...)` first argument in Rust sources.
+fn rust_emit_windows(event: &str) -> Vec<String> {
+    let needle = format!("\"{event}\"");
+    let mut out = Vec::new();
+    walk_rust_sources(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut |_path, source| {
+            let mut offset = 0usize;
+            while let Some(rel) = source[offset..].find(&needle) {
+                let at = offset + rel;
+                // The literal must be the first argument of `emit(`.
+                if source[..at].trim_end().ends_with("emit(") {
+                    let start = at + needle.len();
+                    let mut end = (start + 1200).min(source.len());
+                    while end > start && !source.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    out.push(source[start..end].to_string());
+                }
+                offset = at + needle.len();
+            }
+        },
+    );
+    out
+}
+
+/// Top-level keys of the first `json!({ ... })` object in `window`.
+fn json_object_keys(window: &str) -> Vec<String> {
+    let Some(rel) = window.find("json!({") else {
+        return Vec::new();
+    };
+    let open = rel + "json!({".len() - 1;
+    let b = window.as_bytes();
+    let mut keys = Vec::new();
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut string_start = 0usize;
+    let mut i = open;
+    while i < b.len() {
+        let c = b[i];
+        if in_string {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                in_string = false;
+                if depth == 1 {
+                    let mut j = i + 1;
+                    while j < b.len() && b[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < b.len() && b[j] == b':' {
+                        keys.push(window[string_start..i].to_string());
+                    }
+                }
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'"' => {
+                in_string = true;
+                string_start = i + 1;
+            }
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    keys
+}
+
+fn walk_ts_sources(root: &std::path::Path, f: &mut dyn FnMut(&std::path::Path, &str)) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_ts_sources(&path, f);
+        } else if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("ts") | Some("tsx")
+        ) {
+            if let Ok(source) = std::fs::read_to_string(&path) {
+                f(&path, &source);
+            }
+        }
+    }
+}
+
+/// Windows around each `'<event>'` string that appears near a `listen(`.
+fn ts_listen_windows(event: &str) -> Vec<String> {
+    let needle = format!("'{event}'");
+    let mut out = Vec::new();
+    walk_ts_sources(&repo_root().join("src"), &mut |_path, source| {
+        let mut offset = 0usize;
+        while let Some(rel) = source[offset..].find(&needle) {
+            let at = offset + rel;
+            let mut start = at.saturating_sub(350);
+            while start > 0 && !source.is_char_boundary(start) {
+                start -= 1;
+            }
+            let mut end = (at + needle.len() + 120).min(source.len());
+            while end > at && !source.is_char_boundary(end) {
+                end -= 1;
+            }
+            let window = &source[start..end];
+            if window.contains("listen") {
+                out.push(window.to_string());
+            }
+            offset = at + needle.len();
+        }
+    });
+    out
+}
+
+#[test]
+fn emitted_event_payloads_match_rust_ts_and_docs() {
+    use std::collections::BTreeSet;
+
+    let expected = expected_events();
+    let documented = events_from_doc();
+
+    let expected_names: BTreeSet<&str> = expected.iter().map(|e| e.name).collect();
+    let documented_names: BTreeSet<&str> = documented.keys().map(String::as_str).collect();
+    assert_eq!(
+        expected_names, documented_names,
+        "docs/ipc-surface.md emitted-events table is out of sync with the golden list"
+    );
+
+    for row in &expected {
+        // (1) doc payload cell
+        assert_eq!(
+            documented.get(row.name).map(String::as_str),
+            Some(row.doc_cell),
+            "wrong payload shape documented for `{}`",
+            row.name
+        );
+
+        // (2) Rust emit sites
+        let windows = rust_emit_windows(row.name);
+        assert!(
+            !windows.is_empty(),
+            "no Rust `emit(\"{}\", ...)` site found — a documented event must be emitted",
+            row.name
+        );
+        if let PayloadKind::Obj(keys) = row.kind {
+            let mut got = BTreeSet::new();
+            for window in &windows {
+                for key in json_object_keys(window) {
+                    got.insert(key);
+                }
+            }
+            let want: BTreeSet<String> = keys.iter().map(|k| k.to_string()).collect();
+            assert_eq!(
+                got, want,
+                "Rust `{}` emit payload keys drifted from the golden set",
+                row.name
+            );
+        }
+
+        // (3) TS listen sites
+        let listeners = ts_listen_windows(row.name);
+        assert!(
+            !listeners.is_empty(),
+            "no frontend `listen('{}')` site found",
+            row.name
+        );
+        if let PayloadKind::Obj(keys) = row.kind {
+            let joined = listeners.join("\n");
+            for key in keys {
+                assert!(
+                    joined.contains(key),
+                    "TS listener for `{}` does not mention key `{}`",
+                    row.name,
+                    key
+                );
+            }
+        }
+    }
+
+    // `scrcpy-status` is a zombie row: no Rust emitter exists.
+    assert!(
+        rust_emit_windows("scrcpy-status").is_empty(),
+        "scrcpy-status is now emitted; add it back to the events table + golden list"
+    );
+}
+
+#[test]
+fn http_binding_uses_explicit_timeouts() {
+    let src = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/domain/scripts/bindings/http.rs"),
+    )
+    .unwrap();
+    assert!(
+        src.contains(".connect_timeout("),
+        "http binding must set an explicit connect timeout (blocking calls bypass on_progress)"
+    );
+    assert!(
+        src.contains(".timeout("),
+        "http binding must set an explicit total timeout"
+    );
+    assert!(
+        !src.contains("Client::new()"),
+        "Client::new() has only an implicit 30s total timeout and no connect timeout"
+    );
+}
+
+#[test]
+fn sleep_binding_validates_finite_secs() {
+    let src = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/domain/scripts/bindings/device.rs"),
+    )
+    .unwrap();
+    assert!(src.contains("MAX_SLEEP_SECS"));
+    assert!(src.contains("validate_sleep_secs"));
+    assert!(
+        !src.contains("secs.max(0.0)"),
+        "sleep must reject non-finite seconds before Duration::from_secs_f64 (release panic=abort)"
+    );
 }

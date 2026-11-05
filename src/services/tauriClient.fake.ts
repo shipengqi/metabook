@@ -37,6 +37,7 @@ import type {
     DeviceStreamConfig,
     DevicesResponse,
     FrameChannel,
+    GroupInputEvent,
     MdnsResponse,
     RenderDriverSupport,
     ScrcpyOptionsResult,
@@ -178,7 +179,7 @@ export class FakeTauriClient implements TauriClient {
     }
     async stopMirrorStream(_device: string): Promise<void> {}
     async stopDeviceStream(_device: string): Promise<void> {}
-    async broadcastInput(_devices: string[], _event: unknown): Promise<void> {}
+    async broadcastInput(_devices: string[], _event: GroupInputEvent): Promise<void> {}
     async getStreamSize(_device: string): Promise<[number, number]> {
         return [0, 0];
     }

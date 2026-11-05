@@ -15,9 +15,25 @@
 //!      the right device / cancel token / run_id via the thread-local.
 //!    - Evaluates the script on the shared `Arc<Engine>`.
 //!    - Emits `script-log` events for completion, cancellation, or errors.
-//!    - Runs the "close headless session for this device" cleanup on the
-//!      shared runtime (via `Handle::current().block_on`), then unregisters
-//!      the `run_id` from `ScriptRuns.runs`.
+//!    - Drops its per-device [`CleanupGuard`], closing the headless
+//!      session for that device on the shared runtime.
+//! 4. Awaits **all** device tasks in a per-run supervisor, then
+//!    deregisters the `run_id` exactly once and emits `script-stopped`.
+//!
+//! # Two-layer lifecycle (MUST NOT be merged)
+//!
+//! - **per-device** — [`CleanupGuard`] owns the headless session teardown
+//!   (`adb forward --remove` + kill child). Created once per
+//!   `spawn_blocking` task, it knows only `(AppHandle, device)`.
+//! - **per-run** — the supervisor in [`launch`] owns the single
+//!   `ScriptRuns::deregister` and the `script-stopped` confirmation
+//!   event. It runs only after every device task has settled.
+//!
+//! Before this split, each device task removed the shared `run_id` from
+//! `ScriptRuns`, so the fastest device made `stop_script` a silent no-op
+//! for every remaining device ("Stop looks successful but the script
+//! keeps running"). The `run_id` is deliberately NOT part of
+//! `CleanupGuard` for exactly that reason.
 //!
 //! # Why `spawn_blocking` (not `spawn`)
 //!
@@ -27,6 +43,26 @@
 //! thread would block the runtime; `spawn_blocking` gives us a dedicated
 //! blocking thread from the pool where `Handle::current()` still resolves
 //! to the shared runtime handle, so bindings' `block_on` works.
+//!
+//! # Panic / release boundary
+//!
+//! `CleanupGuard::drop` and `RunCtxGuard::drop` only run when a panic
+//! *unwinds* (debug and `cargo test` builds). The release profile sets
+//! `panic = "abort"` (`src-tauri/Cargo.toml`), which terminates the
+//! process without running any destructor — **no RAII can make cleanup
+//! panic-safe in release builds**. Release correctness therefore rests
+//! on:
+//!
+//! 1. Removing script-reachable panic sources: `sleep` now rejects
+//!    non-finite / oversized seconds, and the `http` binding now has an
+//!    explicit connect + total timeout.
+//! 2. The per-run supervisor ignoring `JoinError`, so an unwind in one
+//!    device task cannot strand the `run_id`.
+//!
+//! Remaining panic sources (`engine.rs::with_run_ctx().expect`,
+//! `load_json` reading an arbitrary path, `AdbBridge::shell_output`
+//! without a timeout) are known and out of scope for this change;
+//! under `panic = "abort"` they still terminate the process.
 //!
 //! # Cleanup semantics
 //!
@@ -54,6 +90,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
@@ -65,6 +102,12 @@ use crate::commands::mirror::ensure_control_alive_with_app;
 use crate::domain::registry::{CleanupScope, DeviceRegistry};
 use crate::domain::scripts::engine::{RunContext, RunCtxGuard};
 use crate::domain::scripts::state::ScriptRuns;
+use crate::domain::scripts::supervisor::settle_all;
+
+/// Disambiguates two runs started within the same millisecond. The
+/// `run_id` is a map key *and* the event correlation id: a collision
+/// would let one run's `stop_script` cancel (or deregister) the other.
+static RUN_SEQ: AtomicU64 = AtomicU64::new(0);
 
 // ─── AST cache ────────────────────────────────────────────────────────────────
 //
@@ -85,13 +128,18 @@ use crate::domain::scripts::state::ScriptRuns;
 // practice hold tens of files, each compiling to KBs; a full-blown LRU
 // would be over-engineering here.
 
+// Split into aliases so `clippy::type_complexity` (denied in CI via
+// `-D warnings`) doesn't fire on the static / accessor signatures.
+type CachedAst = (SystemTime, Arc<rhai::AST>);
+type AstCacheMap = HashMap<PathBuf, CachedAst>;
+type AstCache = Mutex<AstCacheMap>;
+
 /// Absolute script path → (last-seen mtime, compiled AST). Populated on
 /// miss / stale; `Arc<AST>` is shared across every device in a run and
 /// across runs.
-static AST_CACHE: OnceLock<Mutex<HashMap<PathBuf, (SystemTime, Arc<rhai::AST>)>>> =
-    OnceLock::new();
+static AST_CACHE: OnceLock<AstCache> = OnceLock::new();
 
-fn ast_cache() -> &'static Mutex<HashMap<PathBuf, (SystemTime, Arc<rhai::AST>)>> {
+fn ast_cache() -> &'static AstCache {
     AST_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -117,8 +165,8 @@ fn compile_or_get_cached(
             return Ok(ast.clone());
         }
     }
-    let source = std::fs::read_to_string(script_path)
-        .map_err(|e| format!("Cannot read script: {}", e))?;
+    let source =
+        std::fs::read_to_string(script_path).map_err(|e| format!("Cannot read script: {}", e))?;
     let ast = engine
         .compile(&source)
         .map_err(|e| format!("Script compile error: {}", e))?;
@@ -165,11 +213,16 @@ pub async fn launch(
     let script_path_buf = PathBuf::from(&script_path);
     let ast = compile_or_get_cached(&engine, &script_path_buf)?;
 
-    let run_id = chrono::Local::now().format("%Y%m%d%H%M%S%3f").to_string();
-    let cancel = CancellationToken::new();
-
-    let script_runs = app.state::<ScriptRuns>();
-    script_runs.runs.lock().insert(run_id.clone(), cancel.clone());
+    // Timestamp alone is millisecond-resolution: two launches in the
+    // same millisecond would collide and one would overwrite the
+    // other's cancel token. A process-local sequence suffix makes the
+    // key unique without pulling in a UUID dependency.
+    let run_id = format!(
+        "{}-{}",
+        chrono::Local::now().format("%Y%m%d%H%M%S%3f"),
+        RUN_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let cancel = app.state::<ScriptRuns>().register(&run_id);
 
     // Move the device fan-out onto a spawned task so `launch` can
     // return `run_id` to the caller (and thus to the frontend, which
@@ -190,16 +243,44 @@ pub async fn launch(
     let run_id_clone = run_id.clone();
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        fan_out_devices(app_clone, devices, ast, scripts_dir, run_id_clone, cancel, engine).await;
+
+        // `fan_out_devices` awaits every device task before returning.
+        fan_out_devices(
+            app_clone.clone(),
+            devices,
+            ast,
+            scripts_dir,
+            run_id_clone.clone(),
+            cancel,
+            engine,
+        )
+        .await;
+
+        // ── per-run supervisor: the ONLY owner of deregistration ──
+        // Every device task (including its CleanupGuard) has settled.
+        // Keep the MutexGuard in a tiny synchronous scope: it must not
+        // straddle an `.await` (clippy `await_holding_lock`, denied in
+        // CI via `-D warnings`).
+        {
+            let script_runs = app_clone.state::<ScriptRuns>();
+            let _ = script_runs.deregister(&run_id_clone);
+        }
+
+        // Terminal confirmation — emitted for BOTH cancellation and
+        // natural completion. The frontend moves `running`/`stopping`
+        // to `stopped` only on receipt of this event. Deregistering
+        // first means a re-run can never observe a stale token for
+        // this id once the confirmation has been delivered.
+        let _ = app_clone.emit("script-stopped", serde_json::json!({ "id": run_id_clone }));
     });
 
     Ok(run_id)
 }
 
 /// Iterate devices: preflight control socket, emit failure log lines,
-/// and spawn per-device blocking eval tasks. Extracted from `launch`
-/// so the outer function can return `run_id` before this runs (see
-/// `launch`'s docblock).
+/// spawn per-device blocking eval tasks, then await all of them.
+/// Extracted from `launch` so the outer function can return `run_id`
+/// before this runs (see `launch`'s docblock).
 async fn fan_out_devices(
     app: AppHandle,
     devices: Vec<String>,
@@ -209,6 +290,12 @@ async fn fan_out_devices(
     cancel: CancellationToken,
     engine: Arc<rhai::Engine>,
 ) {
+    // Only *successfully spawned* tasks are collected. A preflight
+    // failure `continue`s without pushing, so the barrier below never
+    // waits on a task that doesn't exist. This is why a per-device
+    // reference count is unnecessary.
+    let mut handles = Vec::new();
+
     for device in devices.iter() {
         let device = device.clone();
         let ast = ast.clone();
@@ -234,7 +321,7 @@ async fn fan_out_devices(
             continue;
         }
 
-        spawn_device_task(SpawnCtx {
+        handles.push(spawn_device_task(SpawnCtx {
             app,
             device,
             ast,
@@ -242,8 +329,14 @@ async fn fan_out_devices(
             run_id: run_id_dev,
             cancel: cancel_dev,
             engine,
-        });
+        }));
     }
+
+    // The tasks are already running concurrently on the blocking pool;
+    // awaiting the handles in order is just a barrier. A panicking
+    // (unwind) task yields `Err(JoinError)`, which `settle_all`
+    // deliberately ignores so the run_id can never be stranded.
+    settle_all(handles).await;
 }
 
 /// Per-device spawn context. Owned by `spawn_device_task`; every field
@@ -258,10 +351,37 @@ struct SpawnCtx {
     engine: Arc<rhai::Engine>,
 }
 
+/// RAII owner of the **per-device** headless-session cleanup.
+///
+/// Deliberately holds no `run_id`: deregistration is a per-run concern
+/// owned by the supervisor in `launch`. Putting it here would make N
+/// devices remove the shared key N times — the exact bug this module
+/// was restructured to fix.
+///
+/// Only effective when a panic unwinds (debug / test). See the module
+/// docblock's "Panic / release boundary" for what release builds do.
+struct CleanupGuard {
+    app: AppHandle,
+    device: String,
+}
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        // `spawn_blocking` threads carry the shared runtime handle
+        // (the old inline `Handle::current().block_on(...)` relied on
+        // exactly this). Use `try_current` rather than `current`: a
+        // panic inside Drop while unwinding would abort the process.
+        // The Drop body must be panic-free for the same reason.
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.block_on(cleanup_headless_session(&self.app, &self.device));
+        }
+    }
+}
+
 /// Spawn one blocking task that runs `engine.eval_ast(ast)` under a
-/// per-run `RunCtxGuard`, then runs the headless-session cleanup on
-/// the shared runtime.
-fn spawn_device_task(ctx: SpawnCtx) {
+/// per-run `RunCtxGuard` and cleans up its headless session on scope
+/// exit. Returns the handle so the per-run supervisor can await it.
+fn spawn_device_task(ctx: SpawnCtx) -> tauri::async_runtime::JoinHandle<()> {
     let SpawnCtx {
         app,
         device,
@@ -277,6 +397,14 @@ fn spawn_device_task(ctx: SpawnCtx) {
     let run_id_fin = run_id.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
+        // Scope covers eval + emit_result; dropping the guard at the
+        // end of this closure performs the per-device cleanup even if
+        // `eval_ast` or `emit_result` unwinds.
+        let _cleanup = CleanupGuard {
+            app: app_run.clone(),
+            device: device_run.clone(),
+        };
+
         let eval_result = {
             // Install per-run context; guard drops at end of scope → clears.
             let _ctx_guard = RunCtxGuard::enter(Arc::new(RunContext {
@@ -290,18 +418,8 @@ fn spawn_device_task(ctx: SpawnCtx) {
         };
 
         emit_result(&app_run, &device_run, &run_id_fin, eval_result);
-
-        // Cleanup on the shared runtime. `Handle::current()` works because
-        // we're on a tokio blocking thread that holds the runtime handle.
-        tokio::runtime::Handle::current().block_on(async {
-            cleanup_headless_session(&app_run, &device_run).await;
-            app_run
-                .state::<ScriptRuns>()
-                .runs
-                .lock()
-                .remove(&run_id_fin);
-        });
-    });
+        // `_cleanup` drops here. No `ScriptRuns::remove` in this task.
+    })
 }
 
 /// Emit either a completion or an error `script-log` line.
@@ -310,12 +428,13 @@ fn spawn_device_task(ctx: SpawnCtx) {
 /// shapes we need to recognise as "cancelled, not an error":
 ///
 /// 1. **`EvalAltResult::ErrorTerminated`** — raised by rhai when
-///    [`register_all`]'s `on_progress` hook returns `Some(Dynamic::…)`.
-///    The Rhai VM triggers this from between-op checks; `Display` renders
-///    as `"Script terminated (line …, position …)"` — the payload value
-///    ("脚本已停止") is NOT in the string. Matching on the variant is
-///    both more robust than string-sniffing and forward-compatible with
-///    rhai bumps (the Display format is not API).
+///    [`crate::domain::scripts::bindings::register_all`]'s `on_progress`
+///    hook returns `Some(Dynamic::…)`. The Rhai VM triggers this from
+///    between-op checks; `Display` renders as `"Script terminated (line
+///    …, position …)"` — the payload value ("脚本已停止") is NOT in the
+///    string. Matching on the variant is both more robust than
+///    string-sniffing and forward-compatible with rhai bumps (the
+///    Display format is not API).
 ///
 /// 2. **`EvalAltResult::ErrorRuntime`** carrying the "脚本已停止" sentinel
 ///    — raised by bindings that check `ctx.cancel` themselves and return
@@ -371,8 +490,7 @@ fn emit_result(
 async fn cleanup_headless_session(app: &AppHandle, device: &str) {
     let registry = app.state::<DeviceRegistry>();
     let bridge_state = app.state::<crate::domain::adb::AdbState>();
-    let bridge: std::sync::Arc<dyn crate::domain::adb::AdbBridge> =
-        bridge_state.inner().clone();
+    let bridge: std::sync::Arc<dyn crate::domain::adb::AdbBridge> = bridge_state.inner().clone();
 
     let is_headless = registry
         .with_control(device, |s| s.headless)
@@ -386,7 +504,5 @@ async fn cleanup_headless_session(app: &AppHandle, device: &str) {
     if is_headless {
         scope |= CleanupScope::CONTROL;
     }
-    let _ = registry
-        .evict_and_shutdown(&bridge, device, scope)
-        .await;
+    let _ = registry.evict_and_shutdown(&bridge, device, scope).await;
 }

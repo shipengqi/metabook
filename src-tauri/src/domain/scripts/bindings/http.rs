@@ -15,10 +15,30 @@
 //! `spawn_blocking`, so a blocking `reqwest::blocking::Client` is fine
 //! — it doesn't tie up an async task slot. Migrating to
 //! `reqwest::Client` + `Handle::block_on` would gain nothing here.
+//!
+//! # Why an explicit timeout
+//!
+//! A bare blocking client does carry an implicit ~30s *total* timeout,
+//! but no `connect_timeout` at all. While a script is blocked inside a native
+//! Rust binding the Rhai VM does not advance, so `on_progress` never
+//! fires and `stop_script`'s cancel token cannot be observed — the run
+//! hangs until the socket gives up. Pinning connect 5s / total 10s
+//! (matching `domain::api_key::HttpKeyValidator`) bounds that window
+//! and keeps cancellation observable.
 
 use rhai::Engine;
 
 use crate::domain::scripts::util::{json_to_rhai, rhai_to_json};
+
+/// Build the blocking client with both timeouts set. Extracted as a
+/// pure function so it can be asserted without touching `RUN_CTX`.
+fn build_http_client() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())
+}
 
 pub fn register(engine: &mut Engine) {
     engine.register_fn(
@@ -28,7 +48,8 @@ pub fn register(engine: &mut Engine) {
          body: rhai::Map,
          headers: rhai::Map|
          -> Result<rhai::Map, Box<rhai::EvalAltResult>> {
-            let client = reqwest::blocking::Client::new();
+            let client =
+                build_http_client().map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let mut req = match method.to_uppercase().as_str() {
                 "GET" => client.get(url),
                 "POST" => client.post(url),
@@ -39,9 +60,12 @@ pub fn register(engine: &mut Engine) {
             };
 
             for (k, v) in &headers {
-                let val = v.clone().into_string().map_err(|_| -> Box<rhai::EvalAltResult> {
-                    "http: header values must be strings".into()
-                })?;
+                let val = v
+                    .clone()
+                    .into_string()
+                    .map_err(|_| -> Box<rhai::EvalAltResult> {
+                        "http: header values must be strings".into()
+                    })?;
                 req = req.header(k.as_str(), val);
             }
 
@@ -73,4 +97,14 @@ pub fn register(engine: &mut Engine) {
             Ok(result)
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_client_builds_with_both_timeouts() {
+        assert!(build_http_client().is_ok());
+    }
 }

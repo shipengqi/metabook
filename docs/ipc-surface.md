@@ -306,7 +306,8 @@ See [the API key spec](api-key-spec.md) for examples and [ADR-011](adr/ADR-011-u
 - **Params**: `(scriptPath: string, devices: string[], scriptsDir: string, app_handle)`
 - **Returns**: `AppResult<String>` — a `run_id` shared by all device tasks.
 - **Err**: `AppError::Script`.
-- **Emits**: `script-log`.
+- **Emits**: `script-log`; `script-stopped` once per run, after all device
+  tasks have settled (see Emitted events below).
 
 ### `stop_script`
 - **Params**: `(scriptId: string)`
@@ -367,16 +368,47 @@ to trigger the disconnect-and-reconnect retry.
 ## Emitted events (Rust → frontend)
 
 For completeness — these are `app.emit(...)` targets, not `#[tauri::command]`s,
-but the frontend contract depends on them:
+but the frontend contract depends on them. Payload shapes here are
+**descriptive, not frozen**: ADR-005's three frozen items are command Ok
+payloads, the `AppError` kind vocabulary, and the `{ kind, message }`
+error object. `tests/command_surface.rs::emitted_event_payloads_match_rust_ts_and_docs`
+cross-checks this table against the Rust emit sites and the TS `listen`
+generics, so a row that drifts now fails CI instead of misleading a
+consumer.
 
-| Event                    | Payload shape                                                | Emitted from                                    |
-|--------------------------|--------------------------------------------------------------|-------------------------------------------------|
-| `scrcpy-log`             | `string` (newline-separated lines OK)                        | adb.rs, mirror.rs, script.rs                     |
-| `scrcpy-status`          | `{ device, running }`                                        | mirror.rs (status)                               |
-| `device-list-changed`    | `string[]`                                                    | `spawn_adb_device_tracker` in commands/adb.rs    |
-| `stream-died`            | `{ device: string, reason?: string }`                        | mirror.rs                                       |
-| `stream-released`        | `{ device: string }`                                         | mirror.rs                                       |
-| `script-log`             | `{ run_id, device?, line }`                                  | script.rs                                       |
+| Event                 | Payload shape                                                | Emitted from                                                                                                  | TS listen                                    |
+|-----------------------|--------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------|----------------------------------------------|
+| `scrcpy-log`          | `string` (newline-separated lines OK)                        | `commands/adb.rs:243-304,494,517` (adb only)                                                                   | `useLogs.ts:45` `listen<string>`             |
+| `device-list-changed` | `null` / unit `()`                                           | `spawn_adb_device_tracker`, `commands/adb.rs:120`                                                             | `useDeviceRegistry.ts:289` (payload ignored) |
+| `stream-died`         | `string` (device serial)                                     | `commands/mirror.rs:695`                                                                                       | `DeviceStream.tsx:236` `listen<string>`      |
+| `stream-released`     | `string` (device serial)                                     | `commands/mirror.rs:971`                                                                                       | `DeviceStream.tsx:213` `listen<string>`      |
+| `script-log`          | `{ id: string, line: string, stream: 'stdout' \| 'stderr' }` | `runner.rs:226-233,340-347,351-357`; `bindings/mod.rs:90-105`; `bindings/screenshot.rs:144-151,186-193` (7) | `useScriptEngine.ts:20`                      |
+| `script-stopped`      | `{ id: string }`                                             | `runner.rs::launch` per-run supervisor                                                                         | `useScriptEngine.ts`                         |
+
+`scrcpy-status` used to be listed as `{ device, running }`, but no Rust
+code ever emitted it — only a frontend `listen<any>` and a comment remain.
+It is removed because a row with no emit site cannot be cross-checked and
+is therefore a false contract. The dead frontend listener is a follow-up.
+
+**Run terminal confirmation.** `script-stopped` carries the same `id` as
+`script-log` (the shared `run_id`). It fires exactly once per run, after
+every device task has settled, its per-device headless cleanup has run,
+and the `run_id` has been deregistered — for **both** user cancellation
+and natural completion. The frontend moves to `stopped` only on receipt;
+while waiting it shows a `stopping` state with the Stop button disabled.
+A 15s UI-side fallback appends a warning log line if no confirmation
+arrives, and deliberately does **not** claim the stop succeeded. Cancelled
+runs still emit no `script-log` line (`emit_result` suppresses them).
+
+**Generated TypeScript types.** The Ok-payload DTOs in `commands/wire.rs`
+and the `GroupInputEvent` enum in `commands/mirror.rs` are the source of
+truth for `src/types/generated/*.ts`, produced by `npm run gen:ts` via the
+`export-ts` Cargo feature (off by default — no runtime dependency, no
+change to this wire surface). `npm run lint` and a CI `git status` check
+keep the generated files current. `AppError` stays hand-written because
+its kind vocabulary is frozen by ADR-005 and pinned by
+`tests/error_wire.rs`; `FramePayload` stays hand-written because it travels
+over a binary Tauri `Channel`, not serde JSON.
 
 ---
 
@@ -386,9 +418,12 @@ Before merging any refactor PR:
 
 - [ ] `cargo test --manifest-path src-tauri/Cargo.toml` passes. In particular:
   - [ ] `tests/command_surface.rs::ipc_surface_matches_handler_table` (names in this doc match lib.rs)
+  - [ ] `tests/command_surface.rs::emitted_event_payloads_match_rust_ts_and_docs` (event payloads: doc ↔ Rust emit ↔ TS listen)
+  - [ ] `tests/command_surface.rs::http_binding_uses_explicit_timeouts` and `::sleep_binding_validates_finite_secs`
   - [ ] `tests/command_surface.rs::every_tauri_command_returns_appresult_or_style_n` (return-type lint)
   - [ ] `tests/command_surface.rs::no_stringly_error_erasure_in_command_bodies` (no `.map_err(|e| e.to_string())` inside command bodies)
   - [ ] `tests/error_wire.rs` (kind vocabulary + JSON shape)
 - [ ] `npm run lint` (tsc --noEmit) passes.
+- [ ] `npm run gen:ts` leaves `src/types/generated/` unchanged (CI enforces with `git status --porcelain`).
 - [ ] `npm test` passes, including `services/__tests__/appError.test.ts`.
 - [ ] Manual smoke: launch the app, connect a device (USB or wireless), start a mirror stream, run one `.rhai` script. Trigger an `adb connect` to a non-responsive IP and confirm the retry logic still fires (indicates `kind === 'timeout'` catch is reached).

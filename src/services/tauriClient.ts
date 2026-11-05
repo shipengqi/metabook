@@ -59,100 +59,43 @@
  */
 import type { BatchOperationResult } from '../types/multiDevice';
 
-// ── Shared return types (mirror the Rust `commands/wire.rs` structs) ────
+// ── Shared return types (generated from the Rust wire structs) ──────────
 //
-// PR-18: these were previously either union-with-error-branch (Style A)
-// or optional-field envelopes that let the Ok / Err shape be
-// distinguished at the same value site. The Rust migration flipped Err
-// onto the `Promise` reject path (as an `AppError`), so these types now
-// describe **only the Ok payload**. Never inspect these values for
-// error state — catch the rejected `AppError` instead.
+// These Ok payloads used to be hand-written interfaces mirroring
+// `src-tauri/src/commands/wire.rs`. They are now derived from the Rust
+// types by `npm run gen:ts` (ts-rs, `export-ts` Cargo feature) and
+// re-exported under their historical names via `./generated.ts`, so no
+// consumer needs to change. `GroupInputEvent` is new: it replaces the
+// old `event: unknown` on `broadcastInput` with a discriminated union.
+//
+// Err still rejects with an `AppError`; these types describe **only the
+// Ok payload**. Never inspect them for error state — catch the rejected
+// `AppError` instead.
+import type {
+    AdbCommandResult,
+    AdbResult,
+    BinaryStatus,
+    DevicesResponse,
+    GroupInputEvent,
+    MdnsResponse,
+    RenderDriverSupport,
+    ScrcpyOptionsResult,
+    TerminalCommandResult,
+} from './generated';
 
-/** Ok payload from `get_devices`. Errors reject with an {@link AppError}. */
-export interface DevicesResponse {
-    devices: string[];
-    offline_devices: string[];
-}
-
-/** One entry from `get_mdns_devices`. Backend parses `adb mdns services` stdout. */
-export interface MdnsService {
-    name: string;
-    service: string;
-    address: string;
-}
-
-/** Ok payload from `get_mdns_devices`. */
-export interface MdnsResponse {
-    services: MdnsService[];
-}
-
-/**
- * Ok payload from `check_scrcpy`. `found: false` means scrcpy is not
- * installed (or exited non-zero on `--version`) — NOT an IPC error;
- * the command intentionally never rejects.
- */
-export interface BinaryStatus {
-    found: boolean;
-    message: string;
-}
-
-/** One driver-select entry inside `RenderDriverSupport`. Matches Rust `DriverEntry`. */
-export interface RenderDriverEntry {
-    id: string;
-    label: string;
-}
-
-/**
- * Ok payload from `get_render_drivers`. camelCase in the JSON
- * (Rust struct uses `#[serde(rename_all = "camelCase")]`).
- */
-export interface RenderDriverSupport {
-    hostOs: string;
-    supportsRenderDriver: boolean;
-    detectedDrivers: string[];
-    supportedDrivers: RenderDriverEntry[];
-    diagnostics: string;
-}
-
-/**
- * Ok payload shared by `adb_connect` / `adb_pair` / `adb_disconnect`
- * / `kill_adb` / `push_file` / `install_apk`.
- *
- * `success: false` here is **business** failure (e.g. "cannot connect
- * to 192.168.1.10" from adb) — the command completed and adb ran.
- * IPC-layer failures (spawn, timeout) reject with an {@link AppError}
- * instead. See `useDeviceRegistry.ts` for the retry logic that
- * discriminates the two.
- */
-export interface AdbResult {
-    success: boolean;
-    message: string;
-}
-
-/** Ok payload from `adb_shell`. */
-export interface AdbCommandResult {
-    success: boolean;
-    output: string;
-}
-
-/** Ok payload from `run_terminal_command`. */
-export interface TerminalCommandResult {
-    success: boolean;
-    binary: 'adb' | 'scrcpy' | string;
-    stdout: string;
-    stderr: string;
-}
-
-/**
- * Ok payload from `list_scrcpy_options`. `output` is stdout + stderr
- * concatenated (scrcpy prints its `--list-*` payloads to stderr).
- * `success: false` means non-zero exit; the caller may still parse
- * `output` for partial results.
- */
-export interface ScrcpyOptionsResult {
-    success: boolean;
-    output: string;
-}
+export type {
+    AdbCommandResult,
+    AdbResult,
+    BinaryStatus,
+    DevicesResponse,
+    GroupInputEvent,
+    MdnsResponse,
+    MdnsService,
+    RenderDriverEntry,
+    RenderDriverSupport,
+    ScrcpyOptionsResult,
+    TerminalCommandResult,
+} from './generated';
 
 /** Ok payload from `validate_api_key`. */
 export type ApiKeyValidationState = 'unconfigured' | 'unchecked' | 'valid' | 'invalid' | 'network_error' | 'service_error' | 'config_error';
@@ -260,8 +203,8 @@ export interface TauriClient {
     startMirrorStream(device: string, config: DeviceStreamConfig, onFrame: FrameChannel): Promise<[number, number]>;
     stopMirrorStream(device: string): Promise<void>;
     stopDeviceStream(device: string): Promise<void>;
-    /** Fan-out one input event across all follower devices. `event` shape is scrcpy-side (`{ type: "TouchDown", x, y }` etc.). */
-    broadcastInput(devices: string[], event: unknown): Promise<void>;
+    /** Fan-out one input event across all follower devices. */
+    broadcastInput(devices: string[], event: GroupInputEvent): Promise<void>;
     /** Returns `[w, h]`; `[0, 0]` when no active stream for that device. */
     getStreamSize(device: string): Promise<[number, number]>;
     /** Signals a keyframe request so a re-attached listener sees a fresh frame. */

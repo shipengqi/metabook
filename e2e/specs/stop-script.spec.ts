@@ -103,8 +103,12 @@ describe('stop-script — Stop button cancels a running Rhai script', () => {
 
         await stopBtn.click();
 
-        // Moment 3 — Stop click propagates → `stopScript` sets
-        // `currentRun.status = 'stopped'` → Stop unmounts, Run remounts.
+        // Moment 3 — Stop click propagates → `stopping` (Stop disabled, Run
+        // still hidden) → Rust per-run supervisor emits `script-stopped`
+        // after all device tasks settled and cleaned up → `stopped` →
+        // Stop unmounts, Run remounts. Unlike the old unconditional
+        // `setCurrentRun({status:'stopped'})`, the button now only flips
+        // after the backend confirms the run actually terminated.
         const runAfter = await ScriptPanelPage.runBtn;
         await runAfter.waitForClickable({ timeout: 20_000 });
         await ScriptPanelPage.stopBtn.waitForExist({ reverse: true, timeout: 5_000 });
