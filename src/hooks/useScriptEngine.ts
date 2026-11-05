@@ -17,12 +17,23 @@ interface UseScriptEngineParams {
  * chain instead (`on_progress` is per VM op, `sleep` polls every 100ms,
  * the `http` binding has a 10s total timeout, then cleanup runs).
  *
- * If it fires we deliberately do NOT set `status: 'stopped'` — that
- * would just reproduce the old "Stop looks successful but the script
- * keeps running" bug, 15 seconds later. We keep `stopping` (button
- * stays disabled) and append a stderr warning line.
+ * If it fires we deliberately do NOT set `status: 'stopped'`: that
+ * would remount the Run button and let the user start a SECOND script
+ * against devices where the first one may still be executing. We also
+ * do NOT stay in `stopping` forever — that leaves the Stop button
+ * disabled with no way out short of restarting the app.
+ *
+ * Instead we return to `running` (the truthful state: we have no
+ * evidence the script stopped), append a stderr warning, and re-enable
+ * Stop so the user can retry the cancellation. A late
+ * `script-stopped` still settles the run normally via the listener.
  */
 export const STOP_CONFIRM_TIMEOUT_MS = 15_000;
+
+/** Bounded so a long-lived session cannot accumulate run ids forever. */
+const TERMINAL_IDS_LIMIT = 32;
+const PENDING_LOGS_MAX_RUNS = 32;
+const PENDING_LOGS_MAX_LINES = 100;
 
 interface PendingStop {
   runId: string;
@@ -37,6 +48,46 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
   const [currentRun, setCurrentRun] = useState<ScriptRun | null>(null);
   const logIdRef = useRef(0);
   const stopTimerRef = useRef<PendingStop | null>(null);
+  // Terminal confirmations can arrive BEFORE `run_script`'s promise
+  // resolves and React commits `currentRun.id` (a run that fails every
+  // device preflight settles in ~100ms; runner.rs's 100ms fan-out delay
+  // is a hedge, not a guarantee on a slow WebView). Dropping that event
+  // wedges the UI in `running`/`stopping` forever. Buffer the ids so
+  // `runScript` / `stopScript` can settle once they catch up.
+  const terminalRunIdsRef = useRef<Set<string>>(new Set());
+  // `script-log` is gated on `currentRun.id` for the same reason: lines
+  // emitted inside the first 100ms of a run can beat the IPC round-trip.
+  // Buffer them per run id and flush into `currentRun.logs` when the id
+  // is known, so a fast `[sleep] entering` heartbeat is never lost.
+  const currentRunIdRef = useRef<string | null>(null);
+  const pendingLogsRef = useRef<Map<string, ScriptLogLine[]>>(new Map());
+
+  const bufferLog = useCallback((id: string, line: ScriptLogLine) => {
+    const map = pendingLogsRef.current;
+    const lines = map.get(id) ?? [];
+    lines.push(line);
+    if (lines.length > PENDING_LOGS_MAX_LINES) lines.splice(0, lines.length - PENDING_LOGS_MAX_LINES);
+    map.set(id, lines);
+    if (map.size > PENDING_LOGS_MAX_RUNS) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  }, []);
+
+  const takePendingLogs = useCallback((id: string): ScriptLogLine[] => {
+    const lines = pendingLogsRef.current.get(id) ?? [];
+    pendingLogsRef.current.delete(id);
+    return lines;
+  }, []);
+
+  const rememberTerminal = useCallback((id: string) => {
+    const ids = terminalRunIdsRef.current;
+    ids.add(id);
+    if (ids.size > TERMINAL_IDS_LIMIT) {
+      const oldest = ids.values().next().value;
+      if (oldest !== undefined) ids.delete(oldest);
+    }
+  }, []);
 
   const clearStopTimer = useCallback((id?: string) => {
     const pending = stopTimerRef.current;
@@ -58,6 +109,10 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
           stream,
           timestamp: Date.now(),
         };
+        if (currentRunIdRef.current !== id) {
+          bufferLog(id, logLine);
+          return;
+        }
         setCurrentRun(prev => {
           if (!prev || prev.id !== id) return prev;
           return {
@@ -68,7 +123,7 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
       }
     );
     return () => { unlisten.then(f => f()); };
-  }, []);
+  }, [bufferLog]);
 
   // Terminal confirmation for a run — emitted by the Rust per-run
   // supervisor after every device task settled, cleanup ran, and the
@@ -78,6 +133,8 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
   useEffect(() => {
     const unlisten = listen<{ id: string }>('script-stopped', (event) => {
       const { id } = event.payload;
+      // Record the id even when there is no matching `currentRun` yet.
+      rememberTerminal(id);
       clearStopTimer(id);
       setCurrentRun(prev =>
         prev && prev.id === id && (prev.status === 'running' || prev.status === 'stopping')
@@ -86,7 +143,7 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
       );
     });
     return () => { unlisten.then(f => f()); };
-  }, [clearStopTimer]);
+  }, [clearStopTimer, rememberTerminal]);
 
   // Never leave a timer running after unmount.
   useEffect(() => () => clearStopTimer(), [clearStopTimer]);
@@ -110,14 +167,21 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
     const scriptPath = `${scriptsDir}/${selectedScript}`;
     try {
       const runId = await tauri.runScript(scriptPath, devices, scriptsDir);
+      // Publish the id BEFORE rendering: any log line that raced ahead
+      // of this promise has been buffered and can now be flushed.
+      currentRunIdRef.current = runId;
       setCurrentRun({
         id: runId,
         scriptName: selectedScript,
         devices,
-        status: 'running',
-        logs: [],
+        // The backend may already have emitted `script-stopped` for a
+        // run that never got past device preflight. The listener stored
+        // the id; honour it instead of showing a Run that is stuck.
+        status: terminalRunIdsRef.current.has(runId) ? 'stopped' : 'running',
+        logs: takePendingLogs(runId),
       });
     } catch (e: unknown) {
+      currentRunIdRef.current = 'error';
       setCurrentRun({
         id: 'error',
         scriptName: selectedScript,
@@ -126,12 +190,27 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
         logs: [{ id: '0', line: appErrorMessage(e), stream: 'stderr', timestamp: Date.now() }],
       });
     }
-  }, [selectedScript, scriptsDir, tauri, clearStopTimer]);
+  }, [selectedScript, scriptsDir, tauri, clearStopTimer, takePendingLogs]);
 
   const stopScript = useCallback(async () => {
     const run = currentRun;
     if (!run || run.status !== 'running') return;
     const runId = run.id;
+
+    // Defensive guard. With the current `runScript` logic this branch is
+    // unreachable (an already-terminal id lands as status `stopped`, and
+    // the early return above handles that). It stays as a safety net for
+    // any future path that can leave `running` while the backend has
+    // already deregistered the id: Rust's `stop_script` is idempotent for
+    // unknown ids and emits nothing, so calling it would wedge `stopping`
+    // until the fuse — which deliberately never claims success.
+    if (terminalRunIdsRef.current.has(runId)) {
+      clearStopTimer(runId);
+      setCurrentRun(prev =>
+        prev && prev.id === runId ? { ...prev, status: 'stopped' } : prev
+      );
+      return;
+    }
 
     setCurrentRun(prev =>
       prev && prev.id === runId ? { ...prev, status: 'stopping' } : prev
@@ -146,7 +225,15 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
           stream: 'stderr',
           timestamp: Date.now(),
         };
-        return { ...prev, logs: [...prev.logs.slice(-500), warning] };
+        // Recover to an operable state. `running` is honest (the
+        // backend never confirmed termination) and re-enables Stop,
+        // whereas `stopped` would remount Run and risk a concurrent
+        // second script on the same devices.
+        return {
+          ...prev,
+          status: 'running',
+          logs: [...prev.logs.slice(-500), warning],
+        };
       });
       if (stopTimerRef.current?.runId === runId) {
         stopTimerRef.current = null;
@@ -156,9 +243,16 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
 
     // `stop_script` stays idempotent `AppResult<()>`: an unknown / already
     // finished id resolves Ok but produces no confirmation event. The
-    // timeout above is what keeps the UI honest in that case.
+    // fuse above is what keeps the UI honest AND operable in that case.
     await tauri.stopScript(runId).catch(() => {});
-  }, [currentRun, tauri, t]);
+    // The confirmation may have landed while the invoke was in flight.
+    if (terminalRunIdsRef.current.has(runId)) {
+      clearStopTimer(runId);
+      setCurrentRun(prev =>
+        prev && prev.id === runId ? { ...prev, status: 'stopped' } : prev
+      );
+    }
+  }, [currentRun, tauri, t, clearStopTimer]);
 
   const openScriptsDir = useCallback(async () => {
     if (!scriptsDir) return;

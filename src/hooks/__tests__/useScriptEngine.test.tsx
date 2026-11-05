@@ -85,18 +85,42 @@ describe('script stop confirmation handshake', () => {
         expect(result.current.currentRun?.status).toBe('stopping');
     });
 
-    it('the fuse keeps stopping and warns, never claiming success', async () => {
+    it('the fuse restores an operable Stop button without claiming success', async () => {
+        vi.useFakeTimers();
+        const { result, client } = setup();
+        await startRun(result);
+        await act(async () => { await result.current.stopScript(); });
+        expect(result.current.currentRun?.status).toBe('stopping');
+
+        await act(async () => { vi.advanceTimersByTime(STOP_CONFIRM_TIMEOUT_MS); });
+
+        // Must NOT be `stopped`: that would remount Run and allow a
+        // concurrent second script on devices that may still be busy.
+        expect(result.current.currentRun?.status).toBe('running');
+        expect(
+            result.current.currentRun?.logs.some(line => line.line.includes('No stop confirmation'))
+        ).toBe(true);
+
+        // Stop is clickable again and actually re-issues the cancel —
+        // no app restart required.
+        await act(async () => { await result.current.stopScript(); });
+        expect(client.stopScript).toHaveBeenCalledTimes(2);
+        expect(result.current.currentRun?.status).toBe('stopping');
+        vi.clearAllTimers();
+    });
+
+    it('a late confirmation still settles a run that already hit the fuse', async () => {
         vi.useFakeTimers();
         const { result } = setup();
         await startRun(result);
         await act(async () => { await result.current.stopScript(); });
-
         await act(async () => { vi.advanceTimersByTime(STOP_CONFIRM_TIMEOUT_MS); });
+        expect(result.current.currentRun?.status).toBe('running');
 
-        expect(result.current.currentRun?.status).toBe('stopping');
-        expect(
-            result.current.currentRun?.logs.some(line => line.line.includes('No stop confirmation'))
-        ).toBe(true);
+        emit('script-stopped', { id: 'run-1' });
+
+        expect(result.current.currentRun?.status).toBe('stopped');
+        vi.clearAllTimers();
     });
 
     it('natural completion also settles a running run', async () => {
@@ -106,5 +130,58 @@ describe('script stop confirmation handshake', () => {
         emit('script-stopped', { id: 'run-1' });
 
         expect(result.current.currentRun?.status).toBe('stopped');
+    });
+
+    // Regression: runner.rs's per-run supervisor can emit the terminal
+    // event ~100ms after `run_script` returns. On a slow WebView that
+    // beats the IPC round-trip + React commit, so `currentRun` is still
+    // null when the listener runs. Without buffering, the event is
+    // dropped and the UI stays `running` forever — which is what made
+    // the e2e Stop spec wedge in `stopping` on CI.
+    it('buffers a terminal event that arrives before runScript resolves', async () => {
+        const { result, client } = setup();
+        let resolveRun: (id: string) => void = () => {};
+        client.runScript = vi.fn(() => new Promise<string>(resolve => { resolveRun = resolve; }));
+
+        await act(async () => {
+            const pending = result.current.runScript(['dev-1']);
+            emit('script-stopped', { id: 'run-1' });
+            resolveRun('run-1');
+            await pending;
+        });
+
+        expect(result.current.currentRun?.status).toBe('stopped');
+    });
+
+    // Same race on the log channel: the `[sleep] entering` heartbeat is
+    // emitted ~100ms after `run_script` returns and used to be dropped
+    // by the `prev.id !== id` gate when `currentRun` was still null.
+    it('buffers log lines that arrive before runScript resolves', async () => {
+        const { result, client } = setup();
+        let resolveRun: (id: string) => void = () => {};
+        client.runScript = vi.fn(() => new Promise<string>(resolve => { resolveRun = resolve; }));
+
+        await act(async () => {
+            const pending = result.current.runScript(['dev-1']);
+            emit('script-log', { id: 'run-1', line: '[sleep] entering dev-1', stream: 'stdout' });
+            resolveRun('run-1');
+            await pending;
+        });
+
+        expect(result.current.currentRun?.logs.map(line => line.line))
+            .toContain('[sleep] entering dev-1');
+    });
+
+    it('a run that settled immediately cannot be stopped again', async () => {
+        const { result, client } = setup();
+        // Confirmation for a run that raced ahead of the UI: the hook
+        // must settle it and must not send a no-op `stop_script`.
+        emit('script-stopped', { id: 'run-1' });
+        await act(async () => { await result.current.runScript(['dev-1']); });
+        expect(result.current.currentRun?.status).toBe('stopped');
+
+        await act(async () => { await result.current.stopScript(); });
+        expect(result.current.currentRun?.status).toBe('stopped');
+        expect(client.stopScript).not.toHaveBeenCalled();
     });
 });

@@ -72,6 +72,17 @@ let tauriDriver: ChildProcess | null = null;
 let credentialNamespace = '';
 let uiCleaned = false;
 
+/**
+ * mocha (via `mochaOpts.retries`) re-runs a failed `it` in the SAME
+ * session. The spec reporter prints only the LAST attempt's error, and
+ * `afterTest` used to overwrite screenshot / page-source files under a
+ * slug derived from the test title — so the first, usually most
+ * informative failure was invisible in CI. Keyed by that slug, this
+ * counter lets `afterTest` number every failed attempt and keep all of
+ * them.
+ */
+const failedAttempts = new Map<string, number>();
+
 export const config: WebdriverIO.Config = {
     runner: 'local',
     tsConfigPath: './tsconfig.json',
@@ -140,11 +151,14 @@ export const config: WebdriverIO.Config = {
         // GC'd (~sub-second), so a single re-run inside the same
         // session picks up a healthy context most of the time.
         //
-        // If a spec is REALLY broken (not a flake), retries do NOT
-        // hide the failure — the retry runs the exact same
-        // assertion and fails identically. Baseline of 1 retry is
-        // deliberately shallow so a genuine regression still shows
-        // up on the first spec-run summary line.
+        // Caveat: the spec reporter itself prints only the FINAL
+        // attempt's error, and a retry often fails at a different
+        // line because the first attempt left dirty app state. That
+        // is what made the stop-script CI failure look like a
+        // `script-run-btn` problem. `afterTest` now numbers every
+        // failed attempt and logs its full stack (plus per-attempt
+        // screenshot / page-source artifacts), so the first error —
+        // the one with the real root cause — is always preserved.
         retries: 1,
     },
 
@@ -177,6 +191,7 @@ export const config: WebdriverIO.Config = {
     async beforeSession(_config, _capabilities, specs: string[]) {
         credentialNamespace = 'wdio-' + randomUUID();
         uiCleaned = false;
+        failedAttempts.clear();
         await apiKeyServer.start();
         const apiKeyEnv = {
             METABOOK_E2E_VALIDATE_URL: apiKeyServer.url,
@@ -370,18 +385,39 @@ export const config: WebdriverIO.Config = {
         } catch { /* afterSession cleans only this debug namespace if UI cleanup fails. */ }
     },
 
-    afterTest: async function (test, _ctx, { passed }) {
+    afterTest: async function (test, _ctx, { passed, error }) {
         if (passed) return;
         const screenshotDir = path.join(__dirname, 'screenshots');
         const logsDir = path.join(__dirname, 'logs');
         fs.mkdirSync(screenshotDir, { recursive: true });
         fs.mkdirSync(logsDir, { recursive: true });
         const name = slugify(test.parent, test.title);
+        const attempt = (failedAttempts.get(name) ?? 0) + 1;
+        failedAttempts.set(name, attempt);
+        const tag = `${name}__attempt${attempt}`;
+
+        // The spec reporter shows only the FINAL attempt's error. Emit
+        // every attempt to the CI log and append to a per-test file, so
+        // the first failure (the one with the real root cause) is never
+        // hidden by `mochaOpts.retries`. A retried attempt usually dies
+        // on dirty leftover state at a completely different line.
+        const detail = error?.stack || (error ? String(error) : '(no error payload)');
+        console.error(`\n[e2e] FAILED attempt ${attempt}: ${name}\n${detail}\n`);
+        fs.appendFileSync(
+            path.join(logsDir, `${name}__attempts.log`),
+            `=== attempt ${attempt} @ ${new Date().toISOString()} ===\n${detail}\n\n`
+        );
 
         try {
             // Clear password DOM properties before collecting failed-test artifacts.
             await browser.execute(() => { document.querySelectorAll<HTMLInputElement>('input[type="password"]').forEach(input => { input.value = ''; input.removeAttribute('value'); }); });
-            await browser.saveScreenshot(path.join(screenshotDir, `${name}.png`));
+            await browser.saveScreenshot(path.join(screenshotDir, `${tag}.png`));
+            // Keep the historical un-suffixed path pointing at the last
+            // attempt for anyone grepping ${name}.png.
+            fs.copyFileSync(
+                path.join(screenshotDir, `${tag}.png`),
+                path.join(screenshotDir, `${name}.png`)
+            );
         } catch (e) {
             console.error('[e2e] saveScreenshot failed:', e);
         }
@@ -390,8 +426,9 @@ export const config: WebdriverIO.Config = {
         // block writes it under %TEMP% when METABOOK_E2E=1) plus
         // record what wdio sees (URL + first 64KB page source). Both
         // are the go-to artifacts when a CI run fails with "url
-        // stays about:blank".
-        readMetabookBootLog(logsDir, name);
+        // stays about:blank". Artifacts are attempt-scoped so a retry
+        // cannot overwrite the first attempt's DOM state.
+        readMetabookBootLog(logsDir, tag);
 
         try {
             const url = await browser.getUrl();
@@ -404,10 +441,9 @@ export const config: WebdriverIO.Config = {
             // subtree so failure snapshots contain the script-log
             // area. Local dev artifact only; CI upload is bounded
             // elsewhere.
-            fs.writeFileSync(
-                path.join(logsDir, `${name}__wdio-view.log`),
-                `url=${url}\n\n=== pageSource (first 64KB) ===\n${source.slice(0, 65536)}\n`
-            );
+            const dump = `url=${url}\n\n=== pageSource (first 64KB) ===\n${source.slice(0, 65536)}\n`;
+            fs.writeFileSync(path.join(logsDir, `${tag}__wdio-view.log`), dump);
+            fs.writeFileSync(path.join(logsDir, `${name}__wdio-view.log`), dump);
         } catch (e) {
             console.error('[e2e] wdio-view dump failed:', e);
         }
