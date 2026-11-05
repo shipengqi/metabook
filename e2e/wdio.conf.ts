@@ -271,9 +271,22 @@ export const config: WebdriverIO.Config = {
             // ourselves. Ignored on POSIX.
             shell: os.platform() === 'win32',
         });
-        // Drain driver output without recording protocol payloads (including setValue).
-        tauriDriver.stdout?.on('data', () => {});
-        tauriDriver.stderr?.on('data', () => {});
+        // Tee *diagnostic* lines only. The driver / app stderr carries
+        // the Rust-side `[scrcpy-server]`, `[fake-adb]`, `[group]` and
+        // fake-scrcpy bind messages that tell us exactly where the
+        // headless mirror preflight stalls — the one signal missing
+        // from the stop-script CI artifacts. Everything else is
+        // dropped so WebDriver protocol payloads (including setValue
+        // with credentials) are never written to disk.
+        const diagnosticLine =
+            /\[(fake-adb|fake-scrcpy|scrcpy-server|group|sleep|e2e)\]|ScrcpyStartTimeout|spawn failed|--listen bind|--listen bound|push ok/i;
+        const teeDiagnostics = (chunk: Buffer) => {
+            for (const line of chunk.toString('utf8').split(/\r?\n/)) {
+                if (diagnosticLine.test(line)) logStream.write(line + '\n');
+            }
+        };
+        tauriDriver.stdout?.on('data', teeDiagnostics);
+        tauriDriver.stderr?.on('data', teeDiagnostics);
         tauriDriver.on('error', (err) => {
             console.error('[e2e] tauri-driver spawn error:', err);
             logStream.write(`[e2e] spawn error: ${err.stack || String(err)}\n`);

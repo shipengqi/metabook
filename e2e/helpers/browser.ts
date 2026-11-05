@@ -81,8 +81,18 @@ export async function seedE2ELocalStorage(
     try {
         await b.execute(function (scriptsDir: string) {
             try {
-                window.localStorage.setItem('__metabook_e2e__', '1');
-                window.localStorage.setItem('__metabook_e2e_scripts_dir__', scriptsDir);
+            window.localStorage.setItem('__metabook_e2e__', '1');
+            window.localStorage.setItem('__metabook_e2e_scripts_dir__', scriptsDir);
+            // `App.tsx::AppInner` opens the full-screen OnboardingModal
+            // while the API key is still validating on a fresh mount
+            // (`!intro_done && !apiKey.busy && configured === false`).
+            // `ApiKeySettingsPage.deferIntro()` can miss that window
+            // because `checkScrcpy` / key validation are async, leaving
+            // a modal covering the whole app for the rest of the spec.
+            // Seeding the flag here makes the post-reload mount skip it
+            // entirely. `checkScrcpy` returns found:true under the fake
+            // binaries, so the modal's other trigger cannot fire either.
+            window.localStorage.setItem('scrcpy_api_key_intro_done', 'true');
             } catch (err) {
                 // Any storage failure here is fatal for the spec,
                 // but we can't throw from inside execute() —
