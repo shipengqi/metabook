@@ -432,7 +432,7 @@ export const en = {
             devices: '',
             stop: 'Stop',
             stopping: 'Stopping…',
-            stopUnconfirmed: 'No stop confirmation from the backend; the script may still be running.',
+            stopUnconfirmed: 'No stop confirmation from the backend — the script may still be running. Stop is available again; click it to retry.',
             run: 'Run',
             selectDirHint: 'Click',
             selectDirHint2: 'to select a script directory first',

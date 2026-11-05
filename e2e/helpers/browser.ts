@@ -59,7 +59,8 @@ export async function waitForRoot(
 }
 
 /**
- * Seed `__metabook_e2e__` + `__metabook_e2e_scripts_dir__` into
+ * Seed `__metabook_e2e__`, `__metabook_e2e_scripts_dir__`,
+ * `scrcpy_api_key_intro_done` and `metabook_locale` into
  * localStorage on the tauri.localhost origin, then trigger
  * `window.location.reload()`. The caller MUST run `waitForRoot()`
  * afterwards to observe the second mount.
@@ -81,8 +82,27 @@ export async function seedE2ELocalStorage(
     try {
         await b.execute(function (scriptsDir: string) {
             try {
-                window.localStorage.setItem('__metabook_e2e__', '1');
-                window.localStorage.setItem('__metabook_e2e_scripts_dir__', scriptsDir);
+            window.localStorage.setItem('__metabook_e2e__', '1');
+            window.localStorage.setItem('__metabook_e2e_scripts_dir__', scriptsDir);
+            // `App.tsx::AppInner` opens the full-screen OnboardingModal
+            // while the API key is still validating on a fresh mount
+            // (`!intro_done && !apiKey.busy && configured === false`).
+            // `ApiKeySettingsPage.deferIntro()` can miss that window
+            // because `checkScrcpy` / key validation are async, leaving
+            // a modal covering the whole app for the rest of the spec.
+            // Seeding the flag here makes the post-reload mount skip it
+            // entirely. `checkScrcpy` returns found:true under the fake
+            // binaries, so the modal's other trigger cannot fire either.
+            window.localStorage.setItem('scrcpy_api_key_intro_done', 'true');
+            // `wdio.conf.ts` sets LANG=C.UTF-8 "to force UTC + English",
+            // but WebView2 derives `navigator.language` from the Windows
+            // display locale, NOT from LANG. Without an explicit
+            // `metabook_locale`, a zh-CN runner renders Chinese API-key
+            // feedback and api-key.spec.ts's
+            // `stringContaining('not saved')` assertion fails. Pin the
+            // locale so every spec is language-deterministic on every
+            // runner (CI is en-US, local dev is often zh-CN).
+            window.localStorage.setItem('metabook_locale', 'en');
             } catch (err) {
                 // Any storage failure here is fatal for the spec,
                 // but we can't throw from inside execute() —

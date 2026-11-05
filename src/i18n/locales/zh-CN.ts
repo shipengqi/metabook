@@ -434,7 +434,7 @@ export const zhCN: Translations = {
             devices: '台',
             stop: '停止',
             stopping: '正在停止…',
-            stopUnconfirmed: '未收到后端的停止确认，脚本可能仍在运行。',
+            stopUnconfirmed: '未收到后端的停止确认，脚本可能仍在运行。「停止」已重新可用，可再次点击重试。',
             run: '运行',
             selectDirHint: '请先点击',
             selectDirHint2: '选择脚本目录',

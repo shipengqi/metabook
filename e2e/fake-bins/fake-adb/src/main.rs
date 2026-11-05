@@ -267,6 +267,39 @@ fn parse_forward_argv(rest: &[String]) -> ForwardArgv {
 /// with `scrcpy[.exe]`. This matches how the whole PATH-shim works
 /// — both fakes live in `<METABOOK_E2E_BIN_DIR>` and Metabook
 /// resolves them by bare name from the same dir.
+/// Clear `HANDLE_FLAG_INHERIT` on our own stdout/stderr before spawning
+/// the detached listener.
+///
+/// On Windows, Rust's `Command::output()` (which is what
+/// `SystemAdb::forward_tcp` uses) creates *inheritable* pipe handles,
+/// and `Command::spawn` launches children with `bInheritHandles = TRUE`.
+/// A long-lived detached child that inherits those pipe write ends keeps
+/// them open forever, so `.output().await` never sees EOF and the
+/// scrcpy-server preflight hangs BEFORE the peek-probe loop — no
+/// `script-log` line, no `ScrcpyStartTimeout`, just a stuck `running`
+/// state. Running fake-adb from a shell does not reproduce it because
+/// console handles are not pipes; only the app's captured stdout does.
+#[cfg(target_os = "windows")]
+fn prevent_stdio_inheritance() {
+    extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> isize;
+        fn SetHandleInformation(h_object: isize, dw_mask: u32, dw_flags: u32) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // -11
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4; // -12
+    const HANDLE_FLAG_INHERIT: u32 = 0x1;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    unsafe {
+        for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let handle = GetStdHandle(which);
+            if handle != 0 && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
 fn spawn_fake_scrcpy_listener(host_port: u16) -> std::io::Result<u32> {
     let mut fake_scrcpy = std::env::current_exe()?;
     fake_scrcpy.pop(); // strip `adb[.exe]`
@@ -296,6 +329,9 @@ fn spawn_fake_scrcpy_listener(host_port: u16) -> std::io::Result<u32> {
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+
+    #[cfg(target_os = "windows")]
+    prevent_stdio_inheritance();
 
     let child = cmd.spawn()?;
     Ok(child.id())
