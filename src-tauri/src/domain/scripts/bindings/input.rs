@@ -28,15 +28,13 @@
 //! server calls `performContextMenuAction(paste)` via `InputConnection`.
 
 use rhai::Engine;
-use tokio::time::Duration;
 
-use crate::commands::input::{get_control_tx, send_hid_swipe, send_hid_tap, send_key, send_text};
-use crate::commands::mirror::ensure_control_alive_with_app;
-use crate::commands::script::run_control_op;
+use crate::commands::input::{
+    clear_and_type_auto, send_hid_swipe, send_hid_tap, send_key, send_text_auto,
+};
+use crate::domain::scripts::bindings::runtime::{self, run_control_op};
 use crate::domain::registry::DeviceRegistry;
-use crate::domain::scripts::engine::with_run_ctx;
 use crate::domain::scripts::util::{rand_f64, resolve_coord};
-use crate::scrcpy::control_msg::ScrcpyControlMsg;
 
 pub fn register(engine: &mut Engine) {
     // ── tap(x, y) ───────────────────────────────────────────────────────
@@ -100,21 +98,17 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn(
         "tap",
         move |key: &str| -> Result<(), Box<rhai::EvalAltResult>> {
-            let (app, device, sd) = with_run_ctx(|ctx| {
-                (ctx.app.clone(), ctx.device.clone(), ctx.scripts_dir.clone())
-            });
-            let (x, y) = resolve_coord(&sd, &app, &device, key)
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-            tokio::runtime::Handle::current()
-                .block_on(async move {
-                    use tauri::Manager;
-                    ensure_control_alive_with_app(&app, &device)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let registry = app.state::<DeviceRegistry>();
-                    send_hid_tap(&registry, &device, x as i32, y as i32).await
-                })
-                .map_err(|e| e.into())
+            let run = runtime::current();
+            let (x, y) = resolve_coord(&run.scripts_dir, &run.app, &run.device, key)
+                .map_err(runtime::err)?;
+            let app = run.app.clone();
+            let device = run.device.clone();
+            runtime::block(&run, runtime::DEFAULT_TIMEOUT, async move {
+                use tauri::Manager;
+                runtime::ensure_control(&app, &device).await?;
+                let registry = app.state::<DeviceRegistry>();
+                send_hid_tap(&registry, &device, x as i32, y as i32).await
+            })
         },
     );
 
@@ -157,57 +151,49 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn(
         "swipe",
         move |from_key: &str, to_key: &str| -> Result<(), Box<rhai::EvalAltResult>> {
-            let (app, device, sd) = with_run_ctx(|ctx| {
-                (ctx.app.clone(), ctx.device.clone(), ctx.scripts_dir.clone())
-            });
-            let (x1, y1) = resolve_coord(&sd, &app, &device, from_key)
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-            let (x2, y2) = resolve_coord(&sd, &app, &device, to_key)
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-            tokio::runtime::Handle::current()
-                .block_on(async move {
-                    use tauri::Manager;
-                    ensure_control_alive_with_app(&app, &device)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let registry = app.state::<DeviceRegistry>();
-                    send_hid_swipe(
-                        &registry, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300,
-                    )
-                    .await
-                })
-                .map_err(|e| e.into())
+            let run = runtime::current();
+            let (x1, y1) = resolve_coord(&run.scripts_dir, &run.app, &run.device, from_key)
+                .map_err(runtime::err)?;
+            let (x2, y2) = resolve_coord(&run.scripts_dir, &run.app, &run.device, to_key)
+                .map_err(runtime::err)?;
+            let app = run.app.clone();
+            let device = run.device.clone();
+            runtime::block(&run, runtime::DEFAULT_TIMEOUT, async move {
+                use tauri::Manager;
+                runtime::ensure_control(&app, &device).await?;
+                let registry = app.state::<DeviceRegistry>();
+                send_hid_swipe(
+                    &registry, &device, x1 as i32, y1 as i32, x2 as i32, y2 as i32, 300,
+                )
+                .await
+            })
         },
     );
     engine.register_fn(
         "swipe",
         move |from_key: &str, to_key: &str, ms: i64| -> Result<(), Box<rhai::EvalAltResult>> {
-            let (app, device, sd) = with_run_ctx(|ctx| {
-                (ctx.app.clone(), ctx.device.clone(), ctx.scripts_dir.clone())
-            });
-            let (x1, y1) = resolve_coord(&sd, &app, &device, from_key)
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-            let (x2, y2) = resolve_coord(&sd, &app, &device, to_key)
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
-            tokio::runtime::Handle::current()
-                .block_on(async move {
-                    use tauri::Manager;
-                    ensure_control_alive_with_app(&app, &device)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let registry = app.state::<DeviceRegistry>();
-                    send_hid_swipe(
-                        &registry,
-                        &device,
-                        x1 as i32,
-                        y1 as i32,
-                        x2 as i32,
-                        y2 as i32,
-                        ms as u32,
-                    )
-                    .await
-                })
-                .map_err(|e| e.into())
+            let run = runtime::current();
+            let (x1, y1) = resolve_coord(&run.scripts_dir, &run.app, &run.device, from_key)
+                .map_err(runtime::err)?;
+            let (x2, y2) = resolve_coord(&run.scripts_dir, &run.app, &run.device, to_key)
+                .map_err(runtime::err)?;
+            let app = run.app.clone();
+            let device = run.device.clone();
+            runtime::block(&run, runtime::DEFAULT_TIMEOUT, async move {
+                use tauri::Manager;
+                runtime::ensure_control(&app, &device).await?;
+                let registry = app.state::<DeviceRegistry>();
+                send_hid_swipe(
+                    &registry,
+                    &device,
+                    x1 as i32,
+                    y1 as i32,
+                    x2 as i32,
+                    y2 as i32,
+                    ms as u32,
+                )
+                .await
+            })
         },
     );
 
@@ -270,22 +256,8 @@ pub fn register(engine: &mut Engine) {
         move |text: String| -> Result<(), Box<rhai::EvalAltResult>> {
             run_control_op(move |app, device| async move {
                 use tauri::Manager;
-                let is_ascii = text.is_ascii();
                 let registry = app.state::<DeviceRegistry>();
-                if is_ascii {
-                    // PR-18: same as `send_key` above.
-                    send_text(registry, device, text).await.map_err(|e| e.to_string())
-                } else {
-                    let (tx, _, _) = get_control_tx(&registry, &device)?;
-                    tx.send(ScrcpyControlMsg::SetClipboard {
-                        sequence: 0,
-                        paste: true,
-                        text,
-                    })
-                    .map_err(|e| e.to_string())?;
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                    Ok(())
-                }
+                send_text_auto(registry, device, text).await
             })
         },
     );
@@ -295,60 +267,9 @@ pub fn register(engine: &mut Engine) {
         "clear_and_type",
         move |text: String| -> Result<(), Box<rhai::EvalAltResult>> {
             run_control_op(move |app, device| async move {
-                use crate::scrcpy::constant::HID_ID_KEYBOARD;
                 use tauri::Manager;
                 let registry = app.state::<DeviceRegistry>();
-                // Ctrl+A
-                let (tx, _, _) = get_control_tx(&registry, &device)?;
-                let mut report = [0u8; 8];
-                report[0] = 0x01; // LCtrl
-                report[2] = 0x04; // A
-                tx.send(ScrcpyControlMsg::UhidInput {
-                    id: HID_ID_KEYBOARD,
-                    data: report.to_vec(),
-                })
-                .map_err(|e| e.to_string())?;
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                let (tx2, _, _) = get_control_tx(&registry, &device)?;
-                tx2.send(ScrcpyControlMsg::UhidInput {
-                    id: HID_ID_KEYBOARD,
-                    data: vec![0u8; 8],
-                })
-                .map_err(|e| e.to_string())?;
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                // Backspace
-                let (tx3, _, _) = get_control_tx(&registry, &device)?;
-                let mut del = [0u8; 8];
-                del[2] = 0x2a;
-                tx3.send(ScrcpyControlMsg::UhidInput {
-                    id: HID_ID_KEYBOARD,
-                    data: del.to_vec(),
-                })
-                .map_err(|e| e.to_string())?;
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                let (tx4, _, _) = get_control_tx(&registry, &device)?;
-                tx4.send(ScrcpyControlMsg::UhidInput {
-                    id: HID_ID_KEYBOARD,
-                    data: vec![0u8; 8],
-                })
-                .map_err(|e| e.to_string())?;
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                // Now type the text
-                let is_ascii = text.is_ascii();
-                if is_ascii {
-                    // PR-18: `send_text` now returns `AppResult<()>`.
-                    send_text(registry, device, text).await.map_err(|e| e.to_string())
-                } else {
-                    let (tx5, _, _) = get_control_tx(&registry, &device)?;
-                    tx5.send(ScrcpyControlMsg::SetClipboard {
-                        sequence: 0,
-                        paste: true,
-                        text,
-                    })
-                    .map_err(|e| e.to_string())?;
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                    Ok(())
-                }
+                clear_and_type_auto(registry, device, text).await
             })
         },
     );

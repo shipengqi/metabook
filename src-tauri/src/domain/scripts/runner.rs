@@ -98,7 +98,7 @@ use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio_util::sync::CancellationToken;
 
-use crate::commands::mirror::ensure_control_alive_with_app;
+use crate::domain::scripts::bindings::runtime::ensure_control;
 use crate::domain::registry::{CleanupScope, DeviceRegistry};
 use crate::domain::scripts::engine::{RunContext, RunCtxGuard};
 use crate::domain::scripts::state::ScriptRuns;
@@ -309,7 +309,7 @@ async fn fan_out_devices(
         // blocking task. Reuses an existing mirror or headless socket
         // when available; avoids the disruptive `adb forward
         // --remove-all` the old inline code used to issue.
-        if let Err(e) = ensure_control_alive_with_app(&app, &device).await {
+        if let Err(e) = ensure_control(&app, &device).await {
             let _ = app.emit(
                 "script-log",
                 serde_json::json!({

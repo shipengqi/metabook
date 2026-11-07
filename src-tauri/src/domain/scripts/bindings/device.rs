@@ -31,10 +31,10 @@ use std::sync::Arc;
 
 use rhai::{Dynamic, Engine};
 use tauri::Manager;
-use tokio::runtime::Handle;
 
 use crate::domain::adb::{AdbBridge, AdbState};
 use crate::domain::registry::DeviceRegistry;
+use crate::domain::scripts::bindings::runtime;
 use crate::domain::scripts::engine::with_run_ctx;
 use crate::domain::scripts::util::{json_to_rhai, rand_f64};
 
@@ -140,11 +140,13 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn(
         "start_app",
         |package: &str| -> Result<(), Box<rhai::EvalAltResult>> {
-            let (device, app) = with_run_ctx(|ctx| (ctx.device.clone(), ctx.app.clone()));
-            let bridge = app.state::<AdbState>();
-            Handle::current()
-                .block_on(start_app_impl(&bridge, &device, package))
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })
+            let run = runtime::current();
+            let bridge = run.app.state::<AdbState>();
+            runtime::block(
+                &run,
+                runtime::DEFAULT_TIMEOUT,
+                start_app_impl(&bridge, &run.device, package),
+            )
         },
     );
 
@@ -155,11 +157,13 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn(
         "shell",
         |cmd: &str| -> Result<String, Box<rhai::EvalAltResult>> {
-            let (device, app) = with_run_ctx(|ctx| (ctx.device.clone(), ctx.app.clone()));
-            let bridge = app.state::<AdbState>();
-            Handle::current()
-                .block_on(shell_impl(&bridge, &device, cmd))
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })
+            let run = runtime::current();
+            let bridge = run.app.state::<AdbState>();
+            runtime::block(
+                &run,
+                runtime::DEFAULT_TIMEOUT,
+                shell_impl(&bridge, &run.device, cmd),
+            )
         },
     );
 

@@ -29,11 +29,11 @@
 //! - **Here**: pure runtime plumbing (context struct, guard, accessor).
 //!   No dependency on `crate::commands::*` — this layer is called from
 //!   the command adapter, not the other way around.
-//! - **NOT here**: `run_control_op` (the "ensure control socket alive
-//!   then run this async closure" helper). That one bridges into
-//!   `commands::mirror::ensure_control_alive_with_app`, which lives in
-//!   the command layer — keeping it there avoids a domain → commands
-//!   back-edge.
+//! - **NOT here**: `run_control_op` — it now lives in
+//!   `bindings/runtime.rs` alongside the other cross-cutting binding
+//!   plumbing (timeouts, cancellation, error mapping). The control-socket
+//!   preflight it needs is injected as a fn pointer at engine build time,
+//!   so no `domain -> commands` import is required.
 
 use std::cell::RefCell;
 use std::sync::Arc;

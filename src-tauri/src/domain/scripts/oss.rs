@@ -1,8 +1,12 @@
-//! Aliyun OSS upload for script screenshots + PNG → JPEG re-encoding.
+//! Aliyun OSS capability + PNG → JPEG re-encoding.
 //!
-//! Two responsibilities that live together because the only OSS caller
-//! (`capture_burst` in `commands/script.rs`) always re-encodes the PNG
-//! screencap into a JPEG before uploading:
+//! The runtime provides *functions*, not configuration: credentials,
+//! bucket and endpoint are supplied by the script through
+//! `bindings/oss.rs::oss_upload_file`. Nothing in this module reads a
+//! config file from disk.
+//!
+//! Two responsibilities live together because screenshot scripts
+//! commonly re-encode a PNG screencap into a JPEG before uploading:
 //!
 //! 1. **`png_to_jpeg`** — decode a PNG buffer, optionally downscale, encode
 //!    JPEG at a given quality. Pure computation, no IO, easy to unit-test.
@@ -12,58 +16,23 @@
 //!    are exposed separately so unit tests can lock the wire format without
 //!    hitting the network.
 //!
-//! # Config layout
-//!
-//! `configs/oss.json` under the user's `scripts_dir`:
-//!
-//! ```json
-//! {
-//!   "access_key_id":     "LTAI…",
-//!   "access_key_secret": "…",
-//!   "bucket_name":       "my-bucket",
-//!   "endpoint":          "https://oss-cn-beijing.aliyuncs.com"
-//! }
-//! ```
-//!
-//! Missing file or missing keys → error; callers treat this as
-//! "OSS upload disabled" (best-effort) rather than fatal.
-
-use std::path::Path;
+//! Object keys must contain only URL-safe bytes; see
+//! [`sanitize_key_segment`] and the guard in `bindings/oss.rs`. A key that
+//! reqwest would percent-encode while the signature signs it raw yields a
+//! 403 SignatureDoesNotMatch.
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
-/// Credentials + target bucket for Aliyun OSS uploads.
+/// Credentials + target bucket for one Aliyun OSS upload.
 ///
-/// All fields are `pub` because `capture_burst` clones them into a
-/// `spawn_blocking` closure — the struct is not `Clone` on purpose
-/// (secrets shouldn't be casually duplicated; the call site is explicit
-/// about which fields it moves).
+/// Fields are `pub` because the Rhai binding constructs this from a
+/// script-supplied map. The struct is deliberately not `Clone` — secrets
+/// shouldn't be casually duplicated.
 pub struct OssConfig {
     pub access_key_id: String,
     pub access_key_secret: String,
     pub bucket_name: String,
     pub endpoint: String,
-}
-
-impl OssConfig {
-    /// Load OSS credentials from `<scripts_dir>/configs/oss.json`.
-    ///
-    /// Any of: file missing, invalid JSON, missing/blank field → `Err`.
-    /// The caller (`capture_burst`) treats `Err` as "OSS disabled" and
-    /// falls back to local-only save.
-    pub fn load(scripts_dir: &str) -> Result<Self, String> {
-        let path = Path::new(scripts_dir).join("configs").join("oss.json");
-        let s = std::fs::read_to_string(&path)
-            .map_err(|e| format!("Cannot read configs/oss.json: {}", e))?;
-        let v: serde_json::Value = serde_json::from_str(&s)
-            .map_err(|e| format!("Invalid configs/oss.json: {}", e))?;
-        Ok(OssConfig {
-            access_key_id:     v["access_key_id"].as_str().ok_or("missing access_key_id")?.to_string(),
-            access_key_secret: v["access_key_secret"].as_str().ok_or("missing access_key_secret")?.to_string(),
-            bucket_name:       v["bucket_name"].as_str().ok_or("missing bucket_name")?.to_string(),
-            endpoint:          v["endpoint"].as_str().ok_or("missing endpoint")?.to_string(),
-        })
-    }
 }
 
 // ─── Aliyun signature primitives (pure, unit-testable) ────────────────────────
@@ -120,6 +89,34 @@ pub fn endpoint_host(endpoint: &str) -> &str {
     endpoint
         .trim_start_matches("https://")
         .trim_start_matches("http://")
+        .trim_end_matches('/')
+}
+
+/// Make one OSS object-key segment safe for BOTH the request URL and the
+/// `CanonicalizedResource` used in the HMAC-SHA1 signature.
+///
+/// `task_name` / `label` come straight from a user script and may contain
+/// spaces, CJK characters, `?`, `#` or `/`. reqwest percent-encodes those
+/// in the URL while the signature still signs the raw key — Aliyun then
+/// sees a different resource and returns 403 SignatureDoesNotMatch.
+/// Restricting to `[A-Za-z0-9._-]` keeps both sides byte-identical and
+/// also closes the `..` path-traversal shape.
+pub fn sanitize_key_segment(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "_".to_string()
+    } else {
+        cleaned
+    }
 }
 
 // ─── Network PUT ──────────────────────────────────────────────────────────────
@@ -129,11 +126,9 @@ pub fn endpoint_host(endpoint: &str) -> &str {
 /// `key` is the object path within the bucket, e.g.
 /// `"task/device/step_20240101_120000.jpg"`.
 ///
-/// 30-second timeout. Non-2xx status → `Err`. Callers should treat any
-/// error as best-effort (log + continue) — this function is fired
-/// from a `spawn_blocking` task in `capture_burst` and its errors are
-/// surfaced to the user via `script-log` events, not by short-circuiting
-/// the script.
+/// 30-second timeout. Non-2xx status → `Err`. Called synchronously from
+/// the `oss_upload_file` Rhai binding; an error propagates as a Rhai
+/// exception so the script can decide whether to retry or continue.
 pub fn oss_put(cfg: &OssConfig, key: &str, data: Vec<u8>, content_type: &str) -> Result<(), String> {
     let date = chrono::Utc::now()
         .format("%a, %d %b %Y %H:%M:%S GMT")
@@ -265,6 +260,28 @@ mod tests {
             endpoint_host("oss-cn-beijing.aliyuncs.com"),
             "oss-cn-beijing.aliyuncs.com"
         );
+        assert_eq!(
+            endpoint_host("https://oss-cn-beijing.aliyuncs.com/"),
+            "oss-cn-beijing.aliyuncs.com"
+        );
+    }
+
+    /// Every segment that ends up in an object key must survive the
+    /// round-trip through a URL unchanged — otherwise the signed
+    /// CanonicalizedResource and the path Aliyun sees diverge (403).
+    #[test]
+    fn sanitize_key_segment_keeps_only_url_safe_bytes() {
+        assert_eq!(sanitize_key_segment("dy.comment"), "dy.comment");
+        // `.` is legal in a URL path, so it is preserved (only `:` is
+        // replaced here); the binding applies its own `.`/`:` rule for
+        // device serials to keep local filenames stable.
+        assert_eq!(sanitize_key_segment("127.0.0.1:5555"), "127.0.0.1_5555");
+        assert_eq!(sanitize_key_segment("评论任务"), "____");
+        assert_eq!(sanitize_key_segment("a/b?c#d e"), "a_b_c_d_e");
+        assert_eq!(sanitize_key_segment(".."), "_");
+        assert_eq!(sanitize_key_segment(""), "_");
+        // Already-clean segments are untouched, so existing keys are stable.
+        assert_eq!(sanitize_key_segment("task_20261107_1"), "task_20261107_1");
     }
 
     /// Round-trip: a valid PNG in → JPEG bytes out, whose header starts

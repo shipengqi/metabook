@@ -2444,7 +2444,7 @@ dependencies = [
 
 [[package]]
 name = "metabook"
-version = "5.7.3"
+version = "5.8.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",

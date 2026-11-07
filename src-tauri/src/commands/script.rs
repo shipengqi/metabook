@@ -1,61 +1,24 @@
 use tauri::State;
+use crate::domain::scripts::bindings::runtime::{self, PreflightFuture};
 use crate::domain::scripts::state::ScriptRuns;
 use crate::error::{AppError, AppResult};
 
-// ─── Rhai per-run context (§2.3) ──────────────────────────────────────────────
-//
-// `RunContext` / `RunCtxGuard` / `with_run_ctx` live in
-// `crate::domain::scripts::engine` (PR-B).
-//
-// `run_control_op` stays in this file — it bridges into
-// `commands::mirror::ensure_control_alive_with_app`, which would
-// introduce a domain → commands back-edge if moved. See engine.rs docs.
-
-use crate::domain::scripts::engine::with_run_ctx;
-
-/// Run an async control-socket operation from inside a Rhai binding.
+/// Adapter for the control-socket preflight, injected into the domain
+/// layer at engine build time.
 ///
-/// Every Rhai input binding (tap / swipe / press / type_text / …) needs
-/// the same six-line preamble:
-///
-/// 1. Read `(app, device)` out of the thread-local `RunContext`.
-/// 2. `Handle::current().block_on(async move { ... })` — Rhai bindings
-///    are synchronous but we live inside `spawn_blocking`, so we need a
-///    `Handle` from the Tokio runtime to reach adb / control sockets.
-/// 3. `ensure_control_alive_with_app(&app, &device).await?` — start a
-///    headless scrcpy server if no control socket exists yet.
-/// 4. Run the caller's work.
-/// 5. Map `String` errors into `Box<rhai::EvalAltResult>` so the Rhai
-///    engine surfaces them.
-///
-/// This helper collapses all of that into one call. The caller's closure
-/// receives the resolved `(app, device)` and returns `Result<T, String>`;
-/// this function handles the plumbing.
-///
-/// # Why a helper function and not a macro
-///
-/// Every binding has a different Rhai signature (`|x: i64, y: i64|`,
-/// `|arr: rhai::Array|`, `|key: &str, ms: i64|`, …). A `bind_control_op!`
-/// macro would need to reproduce that variance, whereas a plain generic
-/// helper leaves the outer `register_fn` closures readable and lets
-/// rustc infer types the usual way.
-pub fn run_control_op<F, Fut, T>(f: F) -> Result<T, Box<rhai::EvalAltResult>>
-where
-    F: FnOnce(tauri::AppHandle, String) -> Fut,
-    Fut: std::future::Future<Output = Result<T, String>>,
-{
-    let (app, device) = with_run_ctx(|ctx| (ctx.app.clone(), ctx.device.clone()));
-    tokio::runtime::Handle::current()
-        .block_on(async move {
-            // `ensure_control_alive_with_app` now returns
-            // `AppResult<()>` (PR-18 follow-up). Stringify at this
-            // Rhai boundary — `Box<rhai::EvalAltResult>: From<String>`.
-            crate::commands::mirror::ensure_control_alive_with_app(&app, &device)
-                .await
-                .map_err(|e| e.to_string())?;
-            f(app, device).await
-        })
-        .map_err(|e| e.into())
+/// `ensure_control_alive_with_app` owns the headless scrcpy startup chain
+/// and still lives in `commands::mirror`. Registering it here (commands
+/// layer) instead of importing it from `bindings/*` keeps the dependency
+/// direction `commands -> domain`. See ADR-009 and
+/// `domain/scripts/bindings/runtime.rs` — `run_control_op` now lives there.
+fn mirror_preflight(app: &tauri::AppHandle, device: &str) -> PreflightFuture {
+    let app = app.clone();
+    let device = device.to_string();
+    Box::pin(async move {
+        crate::commands::mirror::ensure_control_alive_with_app(&app, &device)
+            .await
+            .map_err(|e| e.to_string())
+    })
 }
 #[tauri::command]
 pub async fn check_runtime() -> AppResult<String> {
@@ -106,9 +69,13 @@ fn collect_scripts(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<
 /// All bindings and hooks read per-run state (device, cancel, run_id, …)
 /// from the thread-local RunContext (`domain::scripts::engine`), so the
 /// engine itself carries none. Registration is delegated to
-/// `domain::scripts::bindings::register_all` — this function is a 3-line
-/// adapter kept here because it's what `lib.rs` calls at startup.
+/// `domain::scripts::bindings::register_all`. It also installs the
+/// commands-layer control preflight into `bindings::runtime` — the one
+/// piece of wiring that must happen on this side of the
+/// `commands -> domain` boundary.
 pub fn build_rhai_engine() -> rhai::Engine {
+    // Inject the commands-layer preflight before any binding can run.
+    runtime::set_control_preflight(mirror_preflight);
     let mut engine = rhai::Engine::new();
     crate::domain::scripts::bindings::register_all(&mut engine);
     engine

@@ -21,6 +21,79 @@ fn device_not_connected(msg: String) -> AppError {
     AppError::DeviceNotConnected(msg)
 }
 
+/// Send text to the focused field, choosing the right transport.
+///
+/// ASCII goes through scrcpy's `InjectText`. Non-ASCII uses clipboard-paste
+/// (`paste: true`) because T9 / 九宫格 IMEs intercept HID Ctrl+V.
+pub(crate) async fn send_text_auto(
+    registry: State<'_, DeviceRegistry>,
+    device: String,
+    text: String,
+) -> Result<(), String> {
+    if text.is_ascii() {
+        send_text(registry, device, text)
+            .await
+            .map_err(|e| e.to_string())
+    } else {
+        let (tx, _, _) = get_control_tx(&registry, &device)?;
+        tx.send(ScrcpyControlMsg::SetClipboard {
+            sequence: 0,
+            paste: true,
+            text,
+        })
+        .map_err(|e| e.to_string())?;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        Ok(())
+    }
+}
+
+/// Ctrl+A + Backspace via UHID keyboard reports, then send text.
+///
+/// Keeping the raw HID frames here (rather than in a Rhai binding) means
+/// bindings only translate arguments and never construct protocol messages.
+pub(crate) async fn clear_and_type_auto(
+    registry: State<'_, DeviceRegistry>,
+    device: String,
+    text: String,
+) -> Result<(), String> {
+    use crate::scrcpy::constant::HID_ID_KEYBOARD;
+
+    let (tx, _, _) = get_control_tx(&registry, &device)?;
+    let mut report = [0u8; 8];
+    report[0] = 0x01; // LCtrl
+    report[2] = 0x04; // A
+    tx.send(ScrcpyControlMsg::UhidInput {
+        id: HID_ID_KEYBOARD,
+        data: report.to_vec(),
+    })
+    .map_err(|e| e.to_string())?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    for data in [vec![0u8; 8], {
+        let mut del = vec![0u8; 8];
+        del[2] = 0x2a; // Backspace
+        del
+    }] {
+        let (tx, _, _) = get_control_tx(&registry, &device)?;
+        tx.send(ScrcpyControlMsg::UhidInput {
+            id: HID_ID_KEYBOARD,
+            data,
+        })
+        .map_err(|e| e.to_string())?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let (tx, _, _) = get_control_tx(&registry, &device)?;
+    tx.send(ScrcpyControlMsg::UhidInput {
+        id: HID_ID_KEYBOARD,
+        data: vec![0u8; 8],
+    })
+    .map_err(|e| e.to_string())?;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    send_text_auto(registry, device, text).await
+}
+
 /// Look up the broadcast sender + dims for `device`.
 ///
 /// PR-14c/d: this used to `.lock()` the `ControlState.sockets` map

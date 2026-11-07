@@ -182,14 +182,12 @@ See [GUIDE.md](GUIDE.md) for the full built-in API and worked examples.
 
 ### Configuration
 
-Copy the example files and fill in your credentials:
+The script engine provides functions, not configuration. Any credentials
+your scripts need are supplied **by the scripts themselves** — the app does
+not read `oss.json` or any other config file on the script's behalf.
 
-```bash
-cp automation/configs/backend.json.example automation/configs/backend.json
-cp automation/configs/oss.json.example automation/configs/oss.json
-```
-
-`backend.json` — optional configuration for your own scripts. There is no built-in task-fetching function; scripts can use the generic HTTP binding. This file is separate from the application API key:
+For your own backend settings, create a JSON file anywhere in your scripts
+folder and load it with `load_json()`:
 
 ```json
 {
@@ -201,19 +199,13 @@ cp automation/configs/oss.json.example automation/configs/oss.json
 }
 ```
 
-`oss.json` — Aliyun OSS credentials (only required if a script uploads
-screenshots to OSS):
+OSS uploads work the same way: `oss_upload_file(cfg, key, path, content_type)`
+takes a Rhai map with `access_key_id`, `access_key_secret`, `bucket_name` and
+`endpoint`. Build that map from a literal, from `load_json()` on a file you
+own, or from any other source you prefer. See [GUIDE.md](GUIDE.md) for a
+worked example. `capture_burst(label)` only saves JPEGs locally — it never uploads.
 
-```json
-{
-  "access_key_id": "YOUR_ACCESS_KEY_ID",
-  "access_key_secret": "YOUR_ACCESS_KEY_SECRET",
-  "bucket_name": "YOUR_BUCKET_NAME",
-  "endpoint": "https://oss-cn-hangzhou.aliyuncs.com"
-}
-```
-
-Both files are gitignored — never commit real credentials.
+Config files containing credentials are gitignored — never commit real secrets.
 
 ### Running a script
 

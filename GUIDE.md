@@ -277,26 +277,92 @@ for phrase in task.phrases {
 
 | 函数 | 说明 |
 |------|------|
-| `tap(x, y)` | 点击像素坐标 `(x, y)` |
-| `tap(coord_key)` | 按坐标配置文件中的 key 点击（自动适配分辨率） |
-| `human_tap(x, y)` | 带随机抖动的点击，模拟真实手指 |
-| `swipe(x1, y1, x2, y2)` | 从一点滑动到另一点（默认 300ms） |
-| `swipe(x1, y1, x2, y2, ms)` | 指定时长的滑动 |
-| `swipe(from_key, to_key)` | 按坐标 key 滑动 |
-| `scroll_up(dist?)` | 向上滚动（默认 500px） |
-| `scroll_down(dist?)` | 向下滚动 |
+| `device_serial()` | 返回当前设备序列号 |
+| `scripts_dir()` | 返回当前脚本目录的绝对路径 |
+| `sleep(seconds)` | 暂停执行（期间响应「停止」） |
+| `rand_float()` | 返回 `[0.0, 1.0)` 随机数 |
+| `start_app(package)` | 启动 App，如 `"com.ss.android.ugc.aweme"` |
+| `shell(cmd)` | 执行 `adb shell` 命令，返回 stdout 字符串 |
+| `screen_size()` | 返回 `[width, height]` |
+| `load_json(path)` | 读取 JSON 文件，返回 Map / Array（脚本自己管理配置） |
+| `coord(key)` | 返回 `[x, y]`，按设备分辨率 / 型号自动适配 |
+| `scroll_up(dist)` | 从屏幕中心向上滑动 `dist` 像素（参数必填） |
+| `scroll_down(dist)` | 从屏幕中心向下滑动 `dist` 像素（参数必填） |
+| `tap(x, y)` / `tap([x, y])` / `tap(coord_key)` | 点击，三种重载 |
+| `human_tap(x, y)` / `human_tap([x, y])` | 带 ±3px 随机抖动的点击 |
+| `swipe(...)` | 滑动：支持 `(x1,y1,x2,y2)`、`(…, ms)`、`(from_key,to_key)`、`([x1,y1],[x2,y2])` 等 6 种重载 |
+| `press(key)` | 按硬件键（见下方） |
 | `type_text(s)` | 输入文字（中文自动走剪贴板粘贴） |
 | `clear_and_type(s)` | 全选清空后输入 |
-| `press(key)` | 按硬件键（见下方） |
-| `start_app(package)` | 启动 App，如 `"com.ss.android.ugc.aweme"` |
-| `shell(cmd)` | 执行 `adb shell` 命令，返回输出字符串 |
-| `sleep(seconds)` | 暂停执行 |
-| `comment_sleep(interval)` | 评论间隔：0 = 随机 2-5s；>0 = interval ±20% 抖动 |
-| `coord(key)` | 返回 `[x, y]`，按设备分辨率/型号自动适配 |
-| `screen_size()` | 返回 `[width, height]` |
-| `screenshot_save(label)` | 截图保存到 `screenshots/` 目录，返回文件路径 |
-| `device_serial()` | 返回当前设备序列号 |
-| `print(msg)` | 输出日志到面板 |
+| `screenshot_save(label)` | 截图保存 PNG 到 `screenshots/`，返回文件路径 |
+| `capture_burst(label)` | 连拍 3 张 JPEG 存本地，返回路径数组；**不上传** |
+| `capture_burst(label, options)` | 同上，但帧数 / 质量 / 缩放 / 间隔 / 超时由脚本指定 |
+| `http(method, url, body, headers)` | 发起 HTTP 请求，返回 `#{ status, body }` |
+| `oss_safe_key(s)` | 把任意字符串转成 URL / 签名安全的 key 段 |
+| `oss_upload_file(cfg, key, path, content_type)` | 上传本地文件到阿里云 OSS，返回访问 URL |
+| `print(msg)` | 输出日志到面板（Rhai 内置，非本引擎注册） |
+
+`comment_sleep(interval)` **不是内置函数**——它是 `automation/examples/comment_stop_repro.rhai` 里用 `fn` 自定义的脚本函数。策略性的等待 / 重试逻辑请在脚本里自己实现，引擎只提供基础能力。
+
+`capture_burst` 的可选参数（未提供的字段沿用默认值：3 帧、质量 50、不缩放、帧间隔 100~250ms、单次截图超时 3s）：
+
+```rhai
+let shots = capture_burst("comment", #{
+    count: 2,                  // 1..=20
+    quality: 70,               // 1..=100
+    max_width: 480,            // 0 = 保持原分辨率
+    min_interval_ms: 100,
+    max_interval_ms: 250,
+    screencap_timeout_ms: 3000
+});
+```
+
+返回值始终是本地 JPEG 路径数组；参数不合法会在调用时直接报错，不会静默降级。
+
+### OSS 上传（配置由脚本提供）
+
+引擎只提供能力，不代读任何配置文件。`capture_burst()` 只保存本地 JPEG，不会自动上传；上传与否、上传到哪、用什么凭证，全部由脚本决定。凭证、bucket、endpoint 由脚本自己给出（字面量，或用 `load_json` 读自己的配置文件）：
+
+```rhai
+// 1) 凭证由脚本提供。可以把配置放在自己的文件里，用 load_json 读出后直接传入：
+//    let cfg = load_json(`${scripts_dir()}/configs/oss.json`);
+//    也可以直接写字面量：
+let cfg = #{
+    access_key_id: "...",
+    access_key_secret: "...",
+    bucket_name: "my-bucket",
+    endpoint: "https://oss-cn-beijing.aliyuncs.com"
+};
+
+// 2) 只截图：返回本地 JPEG 路径数组（默认 3 张），文件保留在本地
+let paths = capture_burst("step");
+
+// 3) 逐张上传；key 完全由脚本决定，batch 用来避免多次运行互相覆盖
+let urls = [];
+let batch = "20261107_01";
+let prefix = `my_task/${oss_safe_key(device_serial())}/${batch}`;
+
+for i in 0..paths.len() {
+    let key = `${prefix}/frame_${i + 1}.jpg`;
+    try {
+        let url = oss_upload_file(cfg, key, paths[i], "image/jpeg");
+        urls.push(url);
+        print(`[${i + 1}] ${url}`);
+    } catch (err) {
+        // 单张失败不影响其余帧
+        print(`[${i + 1}] 上传失败: ${err}`);
+    }
+}
+
+print(`完成 ${urls.len()}/${paths.len()} 张`);
+```
+
+几个约定：
+
+- `capture_burst()` 返回的是**本地绝对路径数组**，文件不会再被删除，所以可以先拿全部路径、之后任意时刻再上传。
+- `oss_upload_file()` 是**同步**的：返回 URL 即上传完成；失败会抛错，用 `try/catch` 决定是否中断整段脚本。拿到 URL 后可以立刻用 `http()` 上报自己的业务系统。
+- `key` 只允许 `[A-Za-z0-9._/-~]`。含中文、空格或 `?` 等字符会直接报错——否则 URL 会被 percent-encode 而签名里的 CanonicalizedResource 不会，阿里云返回 403。请先用 `oss_safe_key()` 处理每一段。
+- **key 的唯一性由脚本保证**：OSS 同名 key 是覆盖写。示例里的 `batch` 请换成任务 ID / 序号等自己的标识。
 
 **`press()` 支持的按键名称：**
 `HOME`、`BACK`、`RECENT`、`POWER`、`VOLUME_UP`、`VOLUME_DOWN`、`ENTER`

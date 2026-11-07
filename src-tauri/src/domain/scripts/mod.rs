@@ -14,9 +14,9 @@
 //!   state (device serial, scripts_dir, cancel token) without capturing it.
 //! - {@link util} (PR-C): shared helpers used across bindings —
 //!   `resolve_coord`, `rhai_to_json` / `json_to_rhai`, `rand_f64`.
-//! - {@link bindings} (PR-C): 36 Rhai `register_fn`s grouped into five
-//!   semantic files (device / coord / input / screenshot / http) plus the
-//!   `register_all` entry point.
+//! - {@link bindings} (PR-C): 30 Rhai `register_fn`s grouped into six
+//!   semantic files (device / coord / input / screenshot / http / oss) plus
+//!   the `register_all` entry point.
 //! - {@link runner} (PR-D): `launch(app, script_path, devices, scripts_dir)`
 //!   — reads the source, mints a `run_id`, and fans out one
 //!   `spawn_blocking` task per device.
@@ -27,9 +27,11 @@
 //!
 //! # What does NOT live here
 //!
-//! - `run_control_op` — bridges to `commands::mirror::ensure_control_alive_with_app`,
-//!   so it stays in `commands/script.rs` (individual bindings still call
-//!   `commands::*` — see the layering note in `bindings/mod.rs`).
+//! - The control-socket preflight implementation — it still owns the
+//!   headless scrcpy startup chain in `commands::mirror`. `bindings/runtime.rs`
+//!   reaches it only through an injected `Preflight` fn pointer registered
+//!   by `commands::script::build_rhai_engine`, so the dependency stays
+//!   `commands -> domain` (see ADR-009).
 //! - `#[tauri::command]` adapters (`run_script` / `stop_script` /
 //!   `list_scripts` / `check_runtime` / `open_in_finder`) — those wrap
 //!   `runner::launch` and cousins with the Tauri argument-unpacking

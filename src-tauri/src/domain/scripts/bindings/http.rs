@@ -28,6 +28,7 @@
 
 use rhai::Engine;
 
+use crate::domain::scripts::bindings::runtime;
 use crate::domain::scripts::util::{json_to_rhai, rhai_to_json};
 
 /// Build the blocking client with both timeouts set. Extracted as a
@@ -48,6 +49,9 @@ pub fn register(engine: &mut Engine) {
          body: rhai::Map,
          headers: rhai::Map|
          -> Result<rhai::Map, Box<rhai::EvalAltResult>> {
+            let run = runtime::current();
+            runtime::check_cancel(&run)?;
+
             let client =
                 build_http_client().map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let mut req = match method.to_uppercase().as_str() {
@@ -94,6 +98,7 @@ pub fn register(engine: &mut Engine) {
             let mut result = rhai::Map::new();
             result.insert("status".into(), rhai::Dynamic::from(status));
             result.insert("body".into(), body_val);
+            runtime::check_cancel(&run)?;
             Ok(result)
         },
     );

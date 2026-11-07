@@ -69,9 +69,9 @@ for phrase in phrases {
 
     print(`[${dev}] 评论 ${i}/${phrases.len()}: ${phrase}`);
 
-    // 4) 连拍 —— 三张 JPEG，含 OSS 上传（若 configs/oss.json 存在）
+    // 4) 连拍 —— 三张 JPEG，仅本地保存；需要上传请自行调用 oss_upload_file()
     print(`[${dev}]   [${i}] capture_burst 开始`);
-    capture_burst(`comment_stop_repro_${i}`, "stop-repro");
+    capture_burst(`comment_stop_repro_${i}`);
     print(`[${dev}]   [${i}] capture_burst 结束`);
 
     // 5) 评论间隔 sleep —— 原脚本里的 "取消检查点"

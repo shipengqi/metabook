@@ -14,7 +14,7 @@
 use rhai::{Dynamic, Engine};
 
 use crate::commands::input::send_hid_swipe;
-use crate::commands::script::run_control_op;
+use crate::domain::scripts::bindings::runtime::run_control_op;
 use crate::domain::registry::DeviceRegistry;
 use crate::domain::scripts::engine::with_run_ctx;
 use crate::domain::scripts::util::resolve_coord;
