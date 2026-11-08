@@ -57,20 +57,43 @@ jobs:
         if: matrix.platform == 'windows-latest'
         run: npm run prepare-binaries
 
-      - name: Generate Changelog
+      # Structured release notes from Conventional Commits (angular preset).
+      # Must run after `npm install` — the CLI comes from devDependencies.
+      # If the platform matrix is re-enabled, move this step into its own job
+      # and share the body via job outputs instead of rebuilding it per platform.
+      - name: Generate release notes
         id: changelog
         shell: bash
         run: |
           CURRENT_TAG="${{ github.ref_name }}"
-          PREV_TAG=$(git tag --sort=-version:refname | grep -v "^${CURRENT_TAG}$" | head -1)
-          if [ -z "$PREV_TAG" ]; then
-            LOG=$(git log --pretty=format:"- %s (%h)")
+
+          # The pushed tag already exists on HEAD, so conventional-changelog's
+          # default range (latest semver tag..HEAD) would be empty. Pin the
+          # range explicitly. `git describe` finds the previous *reachable*
+          # tag, which is safer than sorting tag names as version strings.
+          PREV_TAG=$(git describe --tags --abbrev=0 "${CURRENT_TAG}^" 2>/dev/null || true)
+
+          if [ -n "$PREV_TAG" ]; then
+            NOTES=$(npm exec -- conventional-changelog -p angular \
+              --pkg package.json --from "$PREV_TAG" --to "$CURRENT_TAG" --stdout)
           else
-            LOG=$(git log --pretty=format:"- %s (%h)" "${PREV_TAG}..HEAD")
+            # First release: no previous tag, generate from the full history.
+            NOTES=$(npm exec -- conventional-changelog -p angular \
+              --pkg package.json -r 0 --stdout)
           fi
-          echo "BODY<<EOF" >> $GITHUB_OUTPUT
-          echo "$LOG" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+
+          if [ -z "$NOTES" ]; then
+            NOTES="_No user-facing changes in this release._"
+          fi
+
+          # Random delimiter: a commit subject containing the delimiter must
+          # not be able to terminate the block and inject extra step outputs.
+          DELIM="CHANGELOG_${{ github.run_id }}_${{ github.run_attempt }}_$RANDOM"
+          {
+            echo "BODY<<$DELIM"
+            echo "$NOTES"
+            echo "$DELIM"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: tauri-apps/tauri-action@v1
         env:
