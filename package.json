@@ -22,7 +22,7 @@
     "scrcpy_version": "5.0.1"
   },
   "dependencies": {
-    "@tailwindcss/postcss": "4.3.3",
+    "@tailwindcss/postcss": "4.3.5",
     "@tauri-apps/api": "2.11.1",
     "@tauri-apps/plugin-dialog": "2.7.3",
     "lucide-react": "1.66.0",
