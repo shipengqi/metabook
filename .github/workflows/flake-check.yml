@@ -148,6 +148,10 @@ jobs:
         run: cargo build --release
         working-directory: e2e/fake-bins
 
+      - name: Test scrcpy archive preparation
+        if: steps.gate.outputs.enabled == 'true'
+        run: node --test scripts/prepare-binaries.test.mjs
+
       # Real scrcpy is only there to satisfy the bundler's resource glob;
       # the e2e run itself uses fake-scrcpy from e2e/fake-bins.
       - name: Prepare scrcpy binaries

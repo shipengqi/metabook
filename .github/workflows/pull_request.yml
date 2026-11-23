@@ -44,6 +44,9 @@ jobs:
       - name: Test credential artifact scanner
         run: node --test scripts/check-api-key-bundle.test.mjs
 
+      - name: Test scrcpy archive preparation
+        run: node --test scripts/prepare-binaries.test.mjs
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -228,6 +231,9 @@ jobs:
       - name: Build fake-adb / fake-scrcpy
         run: cargo build --release
         working-directory: e2e/fake-bins
+
+      - name: Test scrcpy archive preparation
+        run: node --test scripts/prepare-binaries.test.mjs
 
       # `tauri.windows.conf.json` declares `binaries/scrcpy-bin/**/*` as a
       # bundle resource; the Windows build script rejects an empty glob

@@ -11,15 +11,14 @@
  */
 
 import { createWriteStream, mkdirSync, existsSync, rmSync, readdirSync, statSync, renameSync } from 'fs';
-import { join, dirname, basename } from 'path';
+import { join, dirname, basename, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { pipeline } from 'stream/promises';
-import { createGunzip } from 'zlib';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import https from 'https';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');
 
@@ -98,16 +97,17 @@ async function download(url, destPath) {
 // ---------------------------------------------------------------------------
 
 async function extractZip(zipPath, outDir) {
-  // Use unzip on macOS/Linux, PowerShell Expand-Archive on Windows
+  // Windows ships bsdtar, which handles ZIPs without PowerShell's
+  // Expand-Archive module. Pass paths as arguments without a shell.
   if (process.platform === 'win32') {
-    await execAsync(`powershell -Command "Expand-Archive -Force -Path '${zipPath}' -DestinationPath '${outDir}'"`, { shell: true });
+    await execFileAsync('tar.exe', ['-xf', zipPath, '-C', outDir]);
   } else {
-    await execAsync(`unzip -o "${zipPath}" -d "${outDir}"`);
+    await execFileAsync('unzip', ['-o', zipPath, '-d', outDir]);
   }
 }
 
 async function extractTarGz(tgzPath, outDir) {
-  await execAsync(`tar -xzf "${tgzPath}" -C "${outDir}"`);
+  await execFileAsync('tar', ['-xzf', tgzPath, '-C', outDir]);
 }
 
 // After extraction a versioned subfolder is created (e.g. scrcpy-win64-v3.2/).
@@ -126,39 +126,59 @@ function flattenSubdir(outDir) {
   }
 }
 
+export async function unpackBinaries(archivePath, outDir) {
+  if (archivePath.endsWith('.zip')) {
+    await extractZip(archivePath, outDir);
+  } else {
+    await extractTarGz(archivePath, outDir);
+  }
+  flattenSubdir(outDir);
+
+  // An extractor's zero exit code is not enough: an empty output used to
+  // report success here and fail later in Tauri's resource-glob validation.
+  const missing = ['adb.exe', 'scrcpy.exe', 'scrcpy-server'].filter(name => {
+    const path = join(outDir, name);
+    return !existsSync(path) || !statSync(path).isFile() || statSync(path).size === 0;
+  });
+  if (missing.length > 0) {
+    throw new Error(`scrcpy bundle missing or empty required files: ${missing.join(', ')} (in ${outDir})`);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
-console.log(`\nprepare-binaries: scrcpy v${SCRCPY_VERSION} for ${PLATFORM}\n`);
+async function main() {
+  console.log(`\nprepare-binaries: scrcpy v${SCRCPY_VERSION} for ${PLATFORM}\n`);
 
-if (PLATFORM !== 'windows') {
-  console.log(`Platform is ${PLATFORM} — skipping binary bundling (use system package manager).`);
-  process.exit(0);
+  if (PLATFORM !== 'windows') {
+    console.log(`Platform is ${PLATFORM} — skipping binary bundling (use system package manager).`);
+    process.exit(0);
+  }
+
+  // Create output dir fresh
+  if (existsSync(OUTPUT_DIR)) {
+    console.log(`  Cleaning ${OUTPUT_DIR}`);
+    rmSync(OUTPUT_DIR, { recursive: true });
+  }
+  mkdirSync(OUTPUT_DIR, { recursive: true });
+
+  const assetName = getAssetName(SCRCPY_VERSION, PLATFORM);
+  const downloadUrl = `https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/${assetName}`;
+  const tmpFile = join(ROOT, 'src-tauri', 'binaries', `_tmp_${assetName}`);
+
+  await download(downloadUrl, tmpFile);
+
+  console.log(`  Extracting...`);
+  await unpackBinaries(tmpFile, OUTPUT_DIR);
+
+  rmSync(tmpFile);
+
+  console.log(`\nDone. Binaries ready in src-tauri/binaries/scrcpy-bin/`);
+  console.log(readdirSync(OUTPUT_DIR).join('\n'));
 }
 
-// Create output dir fresh
-if (existsSync(OUTPUT_DIR)) {
-  console.log(`  Cleaning ${OUTPUT_DIR}`);
-  rmSync(OUTPUT_DIR, { recursive: true });
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
 }
-mkdirSync(OUTPUT_DIR, { recursive: true });
-
-const assetName = getAssetName(SCRCPY_VERSION, PLATFORM);
-const downloadUrl = `https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/${assetName}`;
-const tmpFile = join(ROOT, 'src-tauri', 'binaries', `_tmp_${assetName}`);
-
-await download(downloadUrl, tmpFile);
-
-console.log(`  Extracting...`);
-if (assetName.endsWith('.zip')) {
-  await extractZip(tmpFile, OUTPUT_DIR);
-} else {
-  await extractTarGz(tmpFile, OUTPUT_DIR);
-}
-
-rmSync(tmpFile);
-flattenSubdir(OUTPUT_DIR);
-
-console.log(`\nDone. Binaries ready in src-tauri/binaries/scrcpy-bin/`);
-console.log(readdirSync(OUTPUT_DIR).join('\n'));
