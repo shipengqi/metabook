@@ -171,19 +171,26 @@ describe('RealTauriClient forwards to invoke()', () => {
 
 
 describe('API key IPC contract and fake secrecy', () => {
-    it('invokes the four commands with only the contracted arguments', async () => {
+    it('invokes the five commands with only the contracted arguments', async () => {
         invokeMock.mockReset(); invokeMock.mockResolvedValue(undefined);
         const { RealTauriClient } = await loadReal(); const client = new RealTauriClient();
         await client.getApiKeyStatus(); expect(invokeMock).toHaveBeenLastCalledWith('get_api_key_status');
         await client.validateApiKey(); expect(invokeMock).toHaveBeenLastCalledWith('validate_api_key');
         await client.deleteApiKey(); expect(invokeMock).toHaveBeenLastCalledWith('delete_api_key');
-        const candidate = 'disposable-unit-candidate'; await client.setApiKey(candidate);
+        const candidate = 'disposable-unit-candidate';
+        await client.validateApiKeyCandidate(candidate);
+        const [candidateCommand, candidateArgs] = invokeMock.mock.calls[invokeMock.mock.calls.length - 1];
+        expect(candidateCommand).toBe('validate_api_key_candidate'); expect(Object.keys(candidateArgs)).toEqual(['apiKey']);
+        expect(candidateArgs.apiKey === candidate).toBe(true);
+        await client.setApiKey(candidate);
         const [command, args] = invokeMock.mock.calls[invokeMock.mock.calls.length - 1];
         expect(command).toBe('set_api_key'); expect(Object.keys(args)).toEqual(['apiKey']);
         expect(args.apiKey === candidate).toBe(true); invokeMock.mockClear();
     });
     it('fake stores metadata only and deletes idempotently', async () => {
         const client = new FakeTauriClient(), candidate = 'disposable-unit-candidate';
+        expect((await client.validateApiKeyCandidate(candidate)).valid).toBe(true);
+        expect(JSON.stringify(client).includes(candidate)).toBe(false);
         expect((await client.validateApiKey()).message).toBe('not_configured');
         const saved = await client.setApiKey(candidate); expect(saved.saved).toBe(true);
         expect(JSON.stringify(client).includes(candidate)).toBe(false);
@@ -195,6 +202,7 @@ describe('API key IPC contract and fake secrecy', () => {
         // Avoid parameterized titles or snapshots containing the candidate.
         const client = new FakeTauriClient();
         await expect(client.setApiKey(candidate)).rejects.toEqual({ kind: 'invalidConfig', message: 'api_key_format_invalid' });
+        await expect(client.validateApiKeyCandidate(candidate)).rejects.toEqual({ kind: 'invalidConfig', message: 'api_key_format_invalid' });
         expect((await client.getApiKeyStatus()).configured).toBe(false);
     });
 });

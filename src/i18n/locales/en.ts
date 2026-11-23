@@ -14,13 +14,20 @@ export const en = {
         "network_error": "Network unavailable",
         "service_error": "Service unavailable",
         "config_error": "Configuration error",
+        "format": "Invalid format",
         "errors": {
             "storage": "Storage unavailable",
             "unknown": "Operation failed"
         }
     },
-    "input": "New API key",
-    "save": "Save and validate",
+    "input": "API Key",
+    "placeholder": "Enter your API Key",
+    "validate": "Validate",
+    "validating": "Validating…",
+    "saving": "Saving…",
+    "validated": "Validated",
+    "save": "Save",
+    "saveFailed": "Save failed",
     "retry": "Validate again",
     "delete": "Delete API key",
     "deleteTitle": "Delete the saved API key?",
@@ -54,6 +61,7 @@ export const en = {
         "checking": "[API] Checking API key",
         "valid": "[API] API key valid",
         "failed": "[API] API key operation failed",
+        "candidateValid": "[API] Candidate valid",
         "candidateFailed": "[API] Candidate not saved",
         "saved": "[API] API key saved",
         "deleted": "[API] API key deleted"

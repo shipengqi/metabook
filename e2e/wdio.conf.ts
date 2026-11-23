@@ -393,7 +393,6 @@ export const config: WebdriverIO.Config = {
     after: async () => {
         try {
             await ApiKeySettingsPage.deleteIfConfigured();
-            await ApiKeySettingsPage.waitState('unconfigured');
             uiCleaned = true;
         } catch { /* afterSession cleans only this debug namespace if UI cleanup fails. */ }
     },

@@ -566,6 +566,7 @@ fn user_api_key_commands_have_safe_argument_surface() {
         "get_api_key_status",
         "set_api_key",
         "validate_api_key",
+        "validate_api_key_candidate",
         "delete_api_key",
     ] {
         assert!(commands_from_lib_rs().contains(command));
@@ -582,10 +583,10 @@ fn user_api_key_commands_have_safe_argument_surface() {
         assert!(!signature.contains("url:"));
         assert_eq!(
             signature.contains("api_key: String"),
-            command == "set_api_key"
+            command == "set_api_key" || command == "validate_api_key_candidate"
         );
     }
-    assert_eq!(source.matches("require_main(window.label())?;").count(), 4);
+    assert_eq!(source.matches("require_main(window.label())?;").count(), 5);
     let legacy = std::fs::read_to_string(root.join("src/commands/adb.rs")).unwrap();
     assert!(!legacy.contains("fn validate_api_key"));
 }

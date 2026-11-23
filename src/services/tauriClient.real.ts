@@ -97,6 +97,9 @@ export class RealTauriClient implements TauriClient {
     validateApiKey(): Promise<ApiKeyValidationResult> {
         return invoke<ApiKeyValidationResult>('validate_api_key');
     }
+    validateApiKeyCandidate(apiKey: string): Promise<ApiKeyValidationResult> {
+        return invoke<ApiKeyValidationResult>('validate_api_key_candidate', { apiKey });
+    }
     screencapDevice(device: string, customPath?: string): Promise<Uint8Array> {
         return invoke<Uint8Array>('screencap_device', { device, customPath });
     }

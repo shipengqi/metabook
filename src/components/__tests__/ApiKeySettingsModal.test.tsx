@@ -9,7 +9,7 @@ import { TauriClientProvider } from '../../services/TauriClientContext';
 import { I18nProvider } from '../../i18n';
 import { en } from '../../i18n/locales/en';
 import { deferred } from '../../test/apiKey';
-import type { SetApiKeyResult } from '../../services/tauriClient';
+import type { ApiKeyValidationResult, SetApiKeyResult } from '../../services/tauriClient';
 const key = 'test-disposable-private-candidate';
 function setup(client = new FakeTauriClient(), locale: 'en' | 'zh-CN' = 'en') {
     const logs: string[] = [];
@@ -20,8 +20,12 @@ function setup(client = new FakeTauriClient(), locale: 'en' | 'zh-CN' = 'en') {
     }
     return { logs, ...render(<I18nProvider initialLocale={locale}><TauriClientProvider value={client}><Harness /></TauriClientProvider></I18nProvider>) };
 }
-async function ready() { await waitFor(() => expect(screen.getByLabelText(/New API key|新的 API key/)).toBeEnabled()); }
-function typeKey(value = key) { fireEvent.change(screen.getByLabelText(/New API key|新的 API key/), { target: { value } }); }
+async function ready() { await waitFor(() => expect(screen.getByLabelText(/^API Key$/)).toBeEnabled()); }
+function input() { return screen.getByLabelText(/^API Key$/) as HTMLInputElement; }
+function typeKey(value = key) { fireEvent.change(input(), { target: { value } }); }
+function validateButton() { return screen.getByTestId('api-key-validate'); }
+function saveButton() { return screen.getByTestId('api-key-save'); }
+function feedback() { return screen.getByTestId('api-key-feedback'); }
 function assertNoLeak(logs: string[]) {
     // Boolean assertions never print secret-containing strings on failure.
     expect((document.body.textContent ?? '').includes(key)).toBe(false);
@@ -29,69 +33,112 @@ function assertNoLeak(logs: string[]) {
     expect(logs.join('\n').includes(key)).toBe(false);
 }
 describe('API key settings', () => {
-    it('masks input, accepts Enter, clears on success, enables gates immediately, and exports only safe logs', async () => {
+    it('validates first, then saves; shows colored feedback beside Validate and hides delete', async () => {
         const { logs } = setup(); await ready();
-        const input = screen.getByLabelText('New API key') as HTMLInputElement;
-        expect(input.type).toBe('password'); expect(input.autocomplete).toBe('off'); expect(input.getAttribute('spellcheck')).toBe('false');
-        typeKey(); fireEvent.submit(input.closest('form')!);
+        expect(input().type).toBe('password'); expect(input().autocomplete).toBe('off'); expect(input().getAttribute('spellcheck')).toBe('false');
+        expect(input()).toHaveAttribute('placeholder', en.apiKey.placeholder);
+        expect(screen.queryByTestId('api-key-delete')).toBeNull();
+        typeKey(); expect(saveButton()).toBeDisabled();
+        fireEvent.submit(input().closest('form')!);
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+        expect(feedback()).toHaveTextContent(en.apiKey.valid);
+        expect(feedback().className).toContain('text-emerald-500');
+        expect(feedback().parentElement).toBe(validateButton().parentElement);
+        fireEvent.click(saveButton());
         await waitFor(() => expect(screen.getByRole('button', { name: 'Gated action' })).toBeEnabled());
-        expect(input.value === '').toBe(true); assertNoLeak(logs);
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        assertNoLeak(logs);
         let report = ''; const client = new FakeTauriClient(); client.saveReport = async content => { report = content; return '/fake/report'; };
         await client.saveReport(logs.join('\n'), 'report'); expect(report.includes(key)).toBe(false);
     });
-    it('keeps a valid key and clears the rejected candidate without displaying reflected responses', async () => {
+    it('keeps a valid key when validation rejects the candidate and clears the rejected input', async () => {
+        const client = new FakeTauriClient(); await client.setApiKey('original-disposable');
+        client.validateApiKeyCandidate = async () => ({ valid: false, status: 401, message: 'invalid_key' });
+        const { logs } = setup(client); await ready(); typeKey(); fireEvent.click(validateButton());
+        await waitFor(() => expect(feedback()).toHaveTextContent(en.apiKey.invalid));
+        expect(feedback().className).toContain('text-red-400');
+        expect(saveButton()).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Gated action' })).toBeEnabled();
+        expect(input().value === '').toBe(true); assertNoLeak(logs);
+    });
+    it('shows a red save failure and preserves the previous key', async () => {
         const client = new FakeTauriClient(); await client.setApiKey('original-disposable');
         client.setApiKey = async () => ({ saved: false, validation: { valid: false, status: 401, message: key }, state: await client.getApiKeyStatus() });
-        const { logs } = setup(client); await ready(); typeKey(); fireEvent.click(screen.getByText('Save and validate'));
-        await waitFor(() => expect(screen.getByText(/new key was not saved/i)).toBeInTheDocument());
+        const { logs } = setup(client); await ready(); typeKey(); fireEvent.click(validateButton());
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+        fireEvent.click(saveButton());
+        await waitFor(() => expect(feedback()).toHaveTextContent(en.apiKey.saveFailed));
+        expect(feedback().className).toContain('text-red-400');
         expect(screen.getByRole('button', { name: 'Gated action' })).toBeEnabled();
-        expect((screen.getByLabelText('New API key') as HTMLInputElement).value === '').toBe(true); assertNoLeak(logs);
+        expect(input().value === '').toBe(true); assertNoLeak(logs);
     });
-    it.each(['api_key_network_unavailable','credential_store_write_failed','arbitrary-raw-error'])('clears candidates after rejection %s and localizes safe guidance', async message => {
-        const client = new FakeTauriClient(); client.setApiKey = async () => { throw { kind: 'io', message }; };
-        const { logs } = setup(client, 'zh-CN'); await ready(); typeKey(); fireEvent.click(screen.getByText('保存并校验'));
-        await waitFor(() => expect(screen.getByText(/新密钥未保存/)).toBeInTheDocument());
-        expect((screen.getByLabelText('新的 API key') as HTMLInputElement).value === '').toBe(true); assertNoLeak(logs);
+    it.each([
+        ['api_key_network_unavailable', '网络不可用'],
+        ['credential_store_write_failed', '凭据库不可用'],
+        ['arbitrary-raw-error', '操作未能完成'],
+    ])('clears candidates after validation rejection %s and localizes safe guidance', async (message, label) => {
+        const client = new FakeTauriClient(); client.validateApiKeyCandidate = async () => { throw { kind: 'io', message }; };
+        const { logs } = setup(client, 'zh-CN'); await ready(); typeKey(); fireEvent.click(validateButton());
+        await waitFor(() => expect(feedback()).toHaveTextContent(label));
+        expect(input().value === '').toBe(true); assertNoLeak(logs);
         expect((document.body.textContent ?? '').includes(message)).toBe(false);
     });
-    it('clears malformed input without submitting', async () => {
+    it('clears malformed input without calling the validator', async () => {
         const client = new FakeTauriClient(); let submitted = false;
-        client.setApiKey = async () => { submitted = true; throw {}; };
-        setup(client); await ready(); typeKey('with internal space'); fireEvent.click(screen.getByText('Save and validate'));
-        expect(submitted).toBe(false); expect((screen.getByLabelText('New API key') as HTMLInputElement).value === '').toBe(true);
-        expect(screen.getByLabelText('New API key')).toHaveAttribute('aria-invalid','true');
+        client.validateApiKeyCandidate = async () => { submitted = true; throw {}; };
+        setup(client); await ready(); typeKey('with internal space'); fireEvent.click(validateButton());
+        expect(submitted).toBe(false); expect(input().value === '').toBe(true);
+        expect(input()).toHaveAttribute('aria-invalid','true');
+        expect(feedback()).toHaveTextContent(en.apiKey.compact.format);
     });
-    it('prevents duplicate submit, closing, and deletion during a pending operation', async () => {
-        const client = new FakeTauriClient(), pending = deferred<SetApiKeyResult>(); let calls = 0;
-        client.setApiKey = async () => { calls++; return pending.promise; };
-        setup(client); await ready(); typeKey(); const form = screen.getByLabelText('New API key').closest('form')!;
+    it('invalidates a passed validation when the input changes', async () => {
+        setup(); await ready(); typeKey(); fireEvent.click(validateButton());
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+        typeKey('another-disposable-candidate');
+        expect(saveButton()).toBeDisabled();
+        expect(screen.queryByTestId('api-key-feedback')).toBeNull();
+    });
+    it('prevents duplicate validation, closing, and saving during a pending operation', async () => {
+        const client = new FakeTauriClient(), pending = deferred<ApiKeyValidationResult>(); let calls = 0;
+        client.validateApiKeyCandidate = async () => { calls++; return pending.promise; };
+        setup(client); await ready(); typeKey(); const form = input().closest('form')!;
         fireEvent.submit(form); fireEvent.submit(form); fireEvent.keyDown(document, { key: 'Escape' });
-        expect(screen.getByRole('dialog')).toBeInTheDocument(); expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled(); expect(screen.getByText('Delete API key')).toBeDisabled(); expect(calls).toBe(1);
-        await act(async () => { pending.reject({ message: 'invalid_key' }); });
-        expect((screen.getByLabelText('New API key') as HTMLInputElement).value === '').toBe(true);
+        expect(screen.getByRole('dialog')).toBeInTheDocument(); expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled(); expect(saveButton()).toBeDisabled(); expect(calls).toBe(1);
+        expect(screen.getByTestId('api-key-spinner')).toHaveAttribute('data-action', 'validate');
+        expect(validateButton()).toHaveAttribute('aria-busy', 'true');
+        await act(async () => { pending.resolve({ valid: true, status: 204, message: 'valid' }); });
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+    });
+    it('shows a saving spinner and label while the save is pending', async () => {
+        const client = new FakeTauriClient(), pending = deferred<SetApiKeyResult>();
+        setup(client); await ready(); typeKey(); fireEvent.click(validateButton());
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+        client.setApiKey = async () => pending.promise;
+        fireEvent.click(saveButton());
+        expect(screen.getByTestId('api-key-spinner')).toHaveAttribute('data-action', 'save');
+        expect(saveButton()).toHaveAttribute('aria-busy', 'true');
+        expect(saveButton()).toHaveTextContent(en.apiKey.saving);
+        await act(async () => { pending.resolve({ saved: true, validation: { valid: true, status: 204, message: 'valid' }, state: await client.getApiKeyStatus() }); });
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     });
     it('clears on cancel/reopen and restores focus to the opener', async () => {
         setup(); await ready(); fireEvent.click(screen.getByRole('button', { name: 'Close' }));
         const opener = screen.getByText('Open settings'); opener.focus(); fireEvent.click(opener); await ready(); typeKey();
         fireEvent.keyDown(document, { key: 'Escape' }); expect(screen.queryByRole('dialog')).toBeNull(); expect(opener).toHaveFocus();
-        fireEvent.click(opener); await ready(); expect((screen.getByLabelText('New API key') as HTMLInputElement).value === '').toBe(true);
+        fireEvent.click(opener); await ready();
+        expect(input().value === '').toBe(true); expect(saveButton()).toBeDisabled(); expect(screen.queryByTestId('api-key-feedback')).toBeNull();
     });
-    it('confirms deletion, cancels safely, and immediately disables the gate on success', async () => {
-        const client = new FakeTauriClient(); await client.setApiKey('original-disposable'); setup(client); await ready();
-        fireEvent.click(screen.getByText('Delete API key')); fireEvent.click(screen.getByText('Cancel')); expect(screen.getByRole('button', { name: 'Gated action' })).toBeEnabled();
-        fireEvent.click(screen.getByText('Delete API key')); fireEvent.click(screen.getByTestId('api-key-delete-confirm'));
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Gated action' })).toBeDisabled()); expect(screen.getByText('API key deleted.')).toBeInTheDocument();
-    });
-    it('clears the DOM password value on unmount while awaiting IPC', async () => {
-        const client = new FakeTauriClient(), pending = deferred<SetApiKeyResult>(); client.setApiKey = async () => pending.promise;
-        const { unmount } = setup(client); await ready(); typeKey(); const input = screen.getByLabelText('New API key') as HTMLInputElement;
-        fireEvent.submit(input.closest('form')!); unmount(); expect(input.value === '').toBe(true);
-        await act(async () => { pending.reject({ message: 'invalid_key' }); });
+    it('clears the DOM password value on unmount while validation is pending', async () => {
+        const client = new FakeTauriClient(), pending = deferred<ApiKeyValidationResult>(); client.validateApiKeyCandidate = async () => pending.promise;
+        const { unmount } = setup(client); await ready(); typeKey(); const field = input();
+        fireEvent.submit(field.closest('form')!); unmount(); expect(field.value === '').toBe(true);
+        await act(async () => { pending.resolve({ valid: true, status: 204, message: 'valid' }); });
     });
     it('offers first-use configuration and deferral', () => {
         let deferredUse = false, configured = false;
         render(<OnboardingModal isOpen onClose={() => { deferredUse = true; }} onManageApiKey={() => { configured = true; }} binaryStatus={{ found: true, message: '' }} onComplete={() => {}} />);
         fireEvent.click(screen.getByText('Configure later')); expect(deferredUse).toBe(true);
+        expect(screen.getByText(en.apiKey.manage)); expect(configured).toBe(false);
         fireEvent.click(screen.getByText(en.apiKey.manage)); expect(configured).toBe(true);
     });
 });

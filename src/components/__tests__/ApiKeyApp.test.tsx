@@ -70,8 +70,10 @@ describe('API key app/provider integration', () => {
     it('saves through the mounted manager, immediately enables actions, and revalidates after remount', async () => {
         const client = new FakeTauriClient(); const first = app(client);
         await screen.findByText('Configure later'); fireEvent.click(screen.getByText('Configure later')); fireEvent.click(screen.getByTestId('api-key-manage'));
-        fireEvent.change(screen.getByLabelText('New API key'), { target: { value: 'disposable-app-candidate' } });
-        fireEvent.click(screen.getByText('Save and validate'));
+        fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'disposable-app-candidate' } });
+        fireEvent.click(screen.getByTestId('api-key-validate'));
+        await waitFor(() => expect(screen.getByTestId('api-key-save')).toBeEnabled());
+        fireEvent.click(screen.getByTestId('api-key-save'));
         await waitFor(() => expect(screen.getByText('Protected action')).toBeEnabled()); first.unmount();
         app(client); await waitFor(() => expect(screen.getByText('Protected action')).toBeEnabled());
         expect(screen.queryByText('Configure later')).toBeNull();
@@ -103,11 +105,13 @@ describe('API key prompt consolidation', () => {
         app(); await screen.findByText(en.apiKey.compact.unconfigured);
         fireEvent.click(screen.getByTestId('api-key-manage'));
         fireEvent.change(screen.getByLabelText(en.apiKey.input), { target: { value: 'disposable-prompt-candidate' } });
-        fireEvent.click(screen.getByText(en.apiKey.save));
+        fireEvent.click(screen.getByTestId('api-key-validate'));
+        await waitFor(() => expect(screen.getByTestId('api-key-save')).toBeEnabled());
+        fireEvent.click(screen.getByTestId('api-key-save'));
         await waitFor(() => expect(screen.getByTestId('add-device-btn')).toBeEnabled());
         expect(screen.getByRole('button', { name: '群控' })).toBeEnabled();
         expect(screen.getByTestId('script-run-btn')).toBeEnabled();
-        fireEvent.click(screen.getByTestId('api-key-close'));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
         expect(screen.queryByText(en.apiKey.compact.unconfigured)).toBeNull();
         expect(screen.getAllByText(en.apiKey.compact.valid)).toHaveLength(1);
     });

@@ -6,6 +6,7 @@ import { safeApiKeyError, type ApiKeyError } from '../services/apiKeySafety';
 
 const DAY = 86_400_000;
 const FOCUS_THROTTLE = 60_000;
+export type CandidateCheck = { ok: true } | { ok: false; error: ApiKeyError };
 export function isApiKeyValid(state: ApiKeyStatus | null, now = Date.now()): boolean {
     const time = Date.parse(state?.lastValidatedAt ?? '');
     return state?.configured === true && state.validation === 'valid' && Number.isFinite(time) && now - time < DAY && time <= now;
@@ -127,6 +128,37 @@ export function useApiKeyValidation(onLog?: (msg: string) => void) {
     const retry = useCallback(() => perform('retry'), [perform]);
     automaticRetry.current = () => { void perform('retry', undefined, true); };
     const save = useCallback((candidate: string) => perform('save', candidate), [perform]);
+    const validateCandidate = useCallback(async (candidate: string): Promise<CandidateCheck> => {
+        if (!active.current || inFlight.current) return { ok: false, error: 'unknown' };
+        inFlight.current = true;
+        const id = ++sequence.current;
+        const current = () => active.current && id === sequence.current;
+        setBusy(true);
+        lastFocusActivity.current = Date.now();
+        let value = candidate;
+        try {
+            const result = await tauri.validateApiKeyCandidate(value);
+            value = '';
+            if (!current()) return { ok: false, error: 'unknown' };
+            log(result.valid ? 'candidateValid' : 'candidateFailed', result.status);
+            if (result.valid) return { ok: true };
+            return { ok: false, error: safeApiKeyError({ message: result.message }) };
+        } catch (failure: unknown) {
+            if (!current()) return { ok: false, error: 'unknown' };
+            const safe = safeApiKeyError(failure);
+            log('candidateFailed');
+            return { ok: false, error: safe };
+        } finally {
+            value = '';
+            if (current()) {
+                inFlight.current = false;
+                setBusy(false);
+                const expiryRequested = pendingExpiry.current;
+                pendingExpiry.current = false;
+                if (expiryRequested || isExpiryDue(stateRef.current)) revalidateExpired();
+            }
+        }
+    }, [tauri, log, revalidateExpired]);
     const remove = useCallback(() => perform('delete'), [perform]);
     const clearFeedback = useCallback(() => { setCandidateError(null); setNotice(null); }, []);
 
@@ -149,6 +181,6 @@ export function useApiKeyValidation(onLog?: (msg: string) => void) {
         return () => window.clearTimeout(timer);
     }, [state, revalidateExpired]);
 
-    return { state, busy, error, candidateError, notice, retry, save, remove, clearFeedback, apiKeyValid: isApiKeyValid(state) };
+    return { state, busy, error, candidateError, notice, retry, save, validateCandidate, remove, clearFeedback, apiKeyValid: isApiKeyValid(state) };
 }
 export type ApiKeyManager = ReturnType<typeof useApiKeyValidation>;

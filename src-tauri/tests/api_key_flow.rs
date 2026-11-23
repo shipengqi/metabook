@@ -123,6 +123,33 @@ async fn unconfigured_and_malformed_input_make_zero_requests() {
 }
 
 #[tokio::test]
+async fn candidate_validation_is_read_only_and_rejects_bad_format_without_requests() {
+    let (store, validator, service) = fixture();
+    assert!(service.set_key("stored-key".into()).await.unwrap().saved);
+    let original = wire(service.get_status().await.unwrap());
+    let before = validator.calls.load(Ordering::SeqCst);
+
+    let result = service
+        .validate_candidate_key("candidate-key".into())
+        .await
+        .unwrap();
+    assert_eq!(wire(result), serde_json::json!({"valid":true,"status":200,"message":"valid"}));
+    assert_eq!(validator.calls.load(Ordering::SeqCst), before + 1);
+    assert_eq!(store.read().unwrap().as_deref(), Some("stored-key"));
+    assert_eq!(wire(service.get_status().await.unwrap()), original);
+
+    for input in ["".into(), "ab cd".into(), "é".into(), "a".repeat(4097)] {
+        assert_eq!(
+            wire(service.validate_candidate_key(input).await.unwrap_err()),
+            serde_json::json!({"kind":"invalidConfig","message":"api_key_format_invalid"})
+        );
+    }
+    assert_eq!(validator.calls.load(Ordering::SeqCst), before + 1);
+    assert_eq!(store.read().unwrap().as_deref(), Some("stored-key"));
+    assert_eq!(wire(service.get_status().await.unwrap()), original);
+}
+
+#[tokio::test]
 async fn candidate_and_storage_failures_preserve_original_transaction() {
     let (store, validator, service) = fixture();
     assert!(

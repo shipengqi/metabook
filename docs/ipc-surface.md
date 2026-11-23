@@ -130,7 +130,7 @@ Ok payload structs live in `src-tauri/src/commands/wire.rs`.
 
 ## User API key (coordinated contract change, ADR-011)
 
-All four commands inject a WebviewWindow and reject non-main windows with
+All five commands inject a WebviewWindow and reject non-main windows with
 invalidConfig / api_key_window_forbidden. Window/state are not invoke arguments.
 DTOs contain no secret or secret fragments. Errors retain the existing {kind,message} shape.
 
@@ -145,6 +145,12 @@ DTOs contain no secret or secret fragments. Errors retain the existing {kind,mes
 - **Returns**: AppResult<SetApiKeyResult> — {saved: bool, validation: ApiKeyOk, state: ApiKeyStatus}.
 - **Err**: invalidConfig / api_key_format_invalid; endpoint, network, timeout and storage codes below.
 - **Notes**: Trim outer ASCII whitespace; require 1–4096 printable ASCII bytes (0x21–0x7e). Validate before writing. Candidate or write failure preserves original credential/state; saved=true only after storage commit. Success increments revision.
+
+### validate_api_key_candidate
+- **Params**: (apiKey: string).
+- **Returns**: AppResult<ApiKeyOk> — {valid: bool, status: u16, message: string}; same three safe fields.
+- **Err**: invalidConfig / api_key_format_invalid; endpoint, network and timeout codes below. No storage errors.
+- **Notes**: Validates the supplied candidate only. Never reads, writes, deletes, or mutates stored credential/state, and never grants the app gate. UI enables Save only after valid=true; Save still re-validates before writing. Same trim/format rules as set_api_key, same GET/X-API-Key/timeouts/status mapping as validate_api_key.
 
 ### validate_api_key
 - **Params**: none ({}); removed apiKey/url arguments.

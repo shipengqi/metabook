@@ -4,9 +4,9 @@ import { TEST_API_KEYS } from '../helpers/apiKeyServer';
 class ApiKeySettingsPage {
     get manage() { return $('[data-testid="' + testIds.apiKeyManage + '"]'); }
     get input() { return $('[data-testid="' + testIds.apiKeyInput + '"]'); }
+    get validateButton() { return $('[data-testid="' + testIds.apiKeyValidate + '"]'); }
     get saveButton() { return $('[data-testid="' + testIds.apiKeySave + '"]'); }
     get retryButton() { return $('[data-testid="' + testIds.apiKeyRetry + '"]'); }
-    get deleteButton() { return $('[data-testid="' + testIds.apiKeyDelete + '"]'); }
     get feedback() { return $('[data-testid="' + testIds.apiKeyFeedback + '"]'); }
     get closeButton() { return $('[data-testid="' + testIds.apiKeyClose + '"]'); }
     get addDevice() { return $('[data-testid="' + testIds.addDeviceBtn + '"]'); }
@@ -15,12 +15,18 @@ class ApiKeySettingsPage {
         if (await later.isExisting() && await later.isDisplayed()) await later.click();
     }
     async open() { await this.deferIntro(); await this.manage.waitForClickable(); await this.manage.click(); await this.input.waitForEnabled(); }
-    async save(key: string) {
+    async enter(key: string) {
         await this.input.waitForEnabled();
         // WDIO and native-driver output are disabled in the harness. Never log command args.
         try { await this.input.setValue(key); }
         catch { throw new Error('Unable to enter the test credential'); }
-        await this.saveButton.click();
+    }
+    async validate() {
+        await this.validateButton.waitForClickable();
+        await this.validateButton.click();
+        await this.input.waitForEnabled();
+    }
+    async waitCleared() {
         await browser.waitUntil(async () => await browser.execute(() => {
             const input = document.getElementById('api-key-input') as HTMLInputElement | null;
             return !!input && !input.disabled && input.value === '';
@@ -28,6 +34,24 @@ class ApiKeySettingsPage {
         // Boolean only: never ask WebDriver to return the password value.
         const cleared = await browser.execute(() => (document.getElementById('api-key-input') as HTMLInputElement | null)?.value === '');
         if (!cleared) throw new Error('API key input was not cleared');
+    }
+    async waitClosed() {
+        await browser.waitUntil(async () => await browser.execute(() => !document.getElementById('api-key-input')), {
+            timeout: 30_000,
+            timeoutMsg: 'API key settings dialog did not close after saving',
+        });
+    }
+    async save(key: string) {
+        await this.enter(key);
+        await this.validate();
+        await this.saveButton.waitForClickable();
+        await this.saveButton.click();
+        await this.waitClosed();
+    }
+    async reject(key: string) {
+        await this.enter(key);
+        await this.validate();
+        await this.waitCleared();
     }
     async waitState(state: string) {
         let lastSeen = '(no status element yet)';
@@ -49,14 +73,15 @@ class ApiKeySettingsPage {
         }
     }
     async retry() { await this.retryButton.waitForClickable(); await this.retryButton.click(); await this.input.waitForEnabled(); }
-    async close() { await this.closeButton.waitForClickable(); await this.closeButton.click(); }
+    async close() { if (await this.closeButton.isExisting()) await this.closeButton.click(); }
+    /** Cleanup through the retained IPC command; the settings dialog no longer exposes Delete. */
     async deleteIfConfigured() {
-        if (!(await this.input.isExisting())) await this.open();
-        await this.input.waitForEnabled();
-        if (await this.deleteButton.isEnabled()) {
-            await this.deleteButton.click(); await $('[data-testid="' + testIds.apiKeyDeleteConfirm + '"]').click();
-            await this.waitState('unconfigured');
-        }
+        await browser.execute(async () => {
+            const internals = (globalThis as unknown as {
+                __TAURI_INTERNALS__?: { invoke?: (command: string) => Promise<unknown> };
+            }).__TAURI_INTERNALS__;
+            if (internals?.invoke) await internals.invoke('delete_api_key');
+        });
     }
     async configureFixture() { await this.open(); await this.save(TEST_API_KEYS.first); await this.waitState('valid'); await this.close(); }
 }

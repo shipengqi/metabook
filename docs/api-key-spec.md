@@ -8,7 +8,7 @@
 
 本地 API 为 Tauri invoke，不新增 HTTP 服务或 REST 路由。ipc://command 仅为文档路径标识；方法均为 IPC command，实际 invoke('command', args)，统一经 TauriClient。Rust 返回 AppResult<T>：resolve 为下述 JSON，reject 为既有 {kind,message}。
 
-validate_api_key 从 {apiKey,url} 改为 {}，读取系统凭据及可信编译配置；ApiKeyOk 的 valid/status/message 三字段保持原形。三个新增 command 和参数变更同步 docs/ipc-surface.md、lib.rs 注册、commands 导出、real/fake TS 客户端/测试，不修改其他 API。所有密钥 command 检查调用 WebviewWindow 标签为 main，其他窗口 reject {kind:'invalidConfig',message:'api_key_window_forbidden'}。
+validate_api_key 从 {apiKey,url} 改为 {}，读取系统凭据及可信编译配置；ApiKeyOk 的 valid/status/message 三字段保持原形。另增 validate_api_key_candidate(apiKey) 仅校验候选、不落库。所有密钥 command 同步 docs/ipc-surface.md、lib.rs 注册、commands 导出、real/fake TS 客户端/测试，不修改其他 API。所有密钥 command 检查调用 WebviewWindow 标签为 main，其他窗口 reject {kind:'invalidConfig',message:'api_key_window_forbidden'}。
 
 ## 2. DTO
 
@@ -73,23 +73,29 @@ Rust 新 DTO 使用 serde camelCase。不返回 key、片段、长度、指纹�
 }
 ~~~
 
-429/5xx/其他非 2xx 同样 resolve saved=false，validation 为服务异常代码，state 保留原值。网络、超时、配置、存储异常 reject（§7）；远端成功但存储失败不能 saved=true。替换已有 key 的失败不取消旧 key 的 valid 状态；UI 将候选错误单独呈现。输入不回传；前端在任何提交完成时清空输入。
+429/5xx/其他非 2xx 同样 resolve saved=false，validation 为服务异常代码，state 保留原值。网络、超时、配置、存储异常 reject（§8）；远端成功但存储失败不能 saved=true。替换已有 key 的失败不取消旧 key 的 valid 状态；UI 将候选错误单独呈现。输入不回传；前端在校验失败或保存完成时清空输入。
 
-## 5. ipc://validate_api_key
+## 5. ipc://validate_api_key_candidate
+
+方法 IPC；TS validateApiKeyCandidate(apiKey: string): Promise<ApiKeyValidationResult>；请求 {"apiKey":"<用户输入>"}；Rust api_key: String。
+
+去首尾 ASCII 空白、1–4096 字节可打印无空白 ASCII 的规则与 set_api_key 相同；格式不符 reject invalidConfig / api_key_format_invalid，零请求。操作锁内只调用固定 URL 的 GET 校验，不读凭据库、不写凭据库、不改内存状态、不递增 revision，也不能让用户操作门禁通过。返回 §8 的 2xx/非 2xx 安全代码；网络、超时、配置异常按 §8 映射为 reject。UI 在 valid=true 后才允许点击保存；保存时 set_api_key 会再次校验再写库。
+
+## 6. ipc://validate_api_key
 
 方法 IPC；TS validateApiKey(): Promise<ApiKeyValidationResult>；请求 {}；不接收 api_key/url。旧前端参数用法全部移除。
 
 每次从凭据库读当前 key，使用固定 URL GET。启动、24 小时周期、手动重试、聚焦节流重验共用此 API；不并发发起。返回后 getApiKeyStatus 取得完整状态；hook 按操作序号防止过期结果覆写修改/删除。
 
-未配置：resolve {"valid":false,"status":0,"message":"not_configured"}，零请求。2xx/401/403/服务异常返回 §7 格式并更新当前状态/时间；revision 不变。当前 key 的网络/配置异常更新对应失败状态后 reject；存储读取异常取消当前校验可信度并 reject，UI 禁用旧 valid。收到 HTTP 响应或网络失败完成时更新 lastValidatedAt；配置/存储错误未发请求，不刷新时间。系统凭据库中 key 外部改变/删除时更新缓存元数据，并且校验旧值不能给新值有效状态。
+未配置：resolve {"valid":false,"status":0,"message":"not_configured"}，零请求。2xx/401/403/服务异常返回 §8 格式并更新当前状态/时间；revision 不变。当前 key 的网络/配置异常更新对应失败状态后 reject；存储读取异常取消当前校验可信度并 reject，UI 禁用旧 valid。收到 HTTP 响应或网络失败完成时更新 lastValidatedAt；配置/存储错误未发请求，不刷新时间。系统凭据库中 key 外部改变/删除时更新缓存元数据，并且校验旧值不能给新值有效状态。
 
-## 6. ipc://delete_api_key
+## 7. ipc://delete_api_key
 
 方法 IPC；TS deleteApiKey(): Promise<ApiKeyStatus>；请求 {}。
 
 前端一次删除确认。获取操作锁 → 删除凭据项；成功/NoEntry 清空内存状态并递增 revision，返回 unconfigured。重复删除幂等成功（revision 仍递增），无 HTTP。失败 reject io / credential_store_delete_failed，保留原状态。已运行脚本/镜像不终止，既有 key 依赖 UI 的新操作立即禁用。
 
-## 7. 外部 HTTP 校验与状态码
+## 8. 外部 HTTP 校验与状态码
 
 路径为 METABOOK_VALIDATE_URL 的完整路径；/api/apikeys/validate 仅示例，具体路径以部署方为准。方法 GET；无 query/body；X-API-Key: <当前或候选用户 key>。key 不进入 URL、环境变量或日志。允许 http 或 https 绝对地址（HTTPS 走系统 TLS 验证；HTTP 明文传输 key，仅限可信网络，由部署方承担传输安全）；仍需 host、禁止 userinfo/query/fragment/控制字符，无重定向，连接 5 秒/总请求 10 秒，无内部重试，不读取正文。地址由 build.rs 从 shell 环境变量或项目根 .env 在编译期注入，shell 值优先。
 

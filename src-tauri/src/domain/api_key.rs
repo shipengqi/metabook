@@ -246,6 +246,15 @@ impl HttpKeyValidator {
         Self::new(value, false)
     }
 }
+/// Shared input contract for candidate keys. Never logs or retains the input.
+fn normalized_key(input: &str) -> AppResult<&str> {
+    let key = input.trim_matches(|c: char| matches!(c as u32, 0x09..=0x0d | 0x20));
+    if key.is_empty() || key.len() > 4096 || !key.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(AppError::InvalidConfig("api_key_format_invalid".into()));
+    }
+    Ok(key)
+}
+
 fn copy_safe_error(err: &AppError) -> AppError {
     match err {
         AppError::InvalidConfig(code) => AppError::InvalidConfig(code.clone()),
@@ -378,10 +387,7 @@ impl ApiKeyService {
         Ok(self.snapshot())
     }
     pub async fn set_key(&self, input: String) -> AppResult<SetApiKeyResult> {
-        let key = input.trim_matches(|c: char| matches!(c as u32, 0x09..=0x0d | 0x20));
-        if key.is_empty() || key.len() > 4096 || !key.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
-            return Err(AppError::InvalidConfig("api_key_format_invalid".into()));
-        }
+        let key = normalized_key(&input)?;
         let _operation = self.operations.lock().await;
         self.initialize().await?;
         let validation = self.validator.validate(key).await?;
@@ -414,6 +420,12 @@ impl ApiKeyService {
             validation,
             state: self.snapshot(),
         })
+    }
+    /// Validate a candidate without reading, writing, or mutating credential state.
+    pub async fn validate_candidate_key(&self, input: String) -> AppResult<ApiKeyValidationResult> {
+        let key = normalized_key(&input)?.to_owned();
+        let _operation = self.operations.lock().await;
+        self.validator.validate(&key).await
     }
     pub async fn validate_key(&self) -> AppResult<ApiKeyValidationResult> {
         let _operation = self.operations.lock().await;

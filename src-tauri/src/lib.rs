@@ -204,6 +204,7 @@ pub fn run() {
             commands::get_scrcpy_bin_dir,
             commands::run_terminal_command,
             commands::validate_api_key,
+            commands::validate_api_key_candidate,
             commands::get_api_key_status,
             commands::set_api_key,
             commands::delete_api_key,

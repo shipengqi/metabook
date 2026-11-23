@@ -29,6 +29,15 @@ pub async fn set_api_key(
     service.set_key(api_key).await
 }
 #[tauri::command]
+pub async fn validate_api_key_candidate(
+    window: WebviewWindow,
+    service: State<'_, ApiKeyService>,
+    api_key: String,
+) -> AppResult<ApiKeyOk> {
+    require_main(window.label())?;
+    service.validate_candidate_key(api_key).await
+}
+#[tauri::command]
 pub async fn validate_api_key(
     window: WebviewWindow,
     service: State<'_, ApiKeyService>,

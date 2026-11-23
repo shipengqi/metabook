@@ -41,6 +41,24 @@ describe('API key metadata owner', () => {
         await act(async () => { await result.current.save('candidate-disposable'); });
         expect(result.current.apiKeyValid).toBe(true); expect(logs.join()).not.toContain(message);
     });
+    it('validates a candidate without storing it or changing the gate', async () => {
+        const client = new FakeTauriClient(), candidate = 'candidate-disposable';
+        const check = client.validateApiKeyCandidate.bind(client); client.validateApiKeyCandidate = vi.fn(check);
+        const { result } = setup(client); await waitFor(() => expect(result.current.busy).toBe(false));
+        await act(async () => { expect(await result.current.validateCandidate(candidate)).toEqual({ ok: true }); });
+        expect(client.validateApiKeyCandidate).toHaveBeenCalledWith(candidate);
+        expect(result.current.apiKeyValid).toBe(false);
+        expect((await client.getApiKeyStatus()).configured).toBe(false);
+        expect(JSON.stringify(client).includes(candidate)).toBe(false);
+    });
+    it('maps candidate validation failures to safe feedback without revoking trust', async () => {
+        const client = new FakeTauriClient(); await client.setApiKey('unit-disposable');
+        const { result } = setup(client); await waitFor(() => expect(result.current.apiKeyValid).toBe(true));
+        const previous = result.current.state;
+        client.validateApiKeyCandidate = async () => ({ valid: false, status: 401, message: 'invalid_key' });
+        await act(async () => { expect(await result.current.validateCandidate('candidate-disposable')).toEqual({ ok: false, error: 'invalid' }); });
+        expect(result.current.apiKeyValid).toBe(true); expect(result.current.state).toEqual(previous);
+    });
     it('revokes current trust on 401 and restores it on retry', async () => {
         const client = new FakeTauriClient(); await client.setApiKey('unit-disposable');
         const { result } = setup(client); await waitFor(() => expect(result.current.apiKeyValid).toBe(true));

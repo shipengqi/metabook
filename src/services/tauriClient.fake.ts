@@ -129,6 +129,11 @@ export class FakeTauriClient implements TauriClient {
         this.apiKeyState = { configured: false, storage: 'none', validation: 'unconfigured', lastValidatedAt: null, revision: this.apiKeyState.revision + 1 };
         return { ...this.apiKeyState };
     }
+    async validateApiKeyCandidate(apiKey: string): Promise<ApiKeyValidationResult> {
+        if (!normalizeApiKey(apiKey)) throw { kind: 'invalidConfig', message: 'api_key_format_invalid' };
+        // Metadata only: never retain or persist the candidate.
+        return { valid: true, status: 204, message: 'valid' };
+    }
     async validateApiKey(): Promise<ApiKeyValidationResult> {
         if (!this.apiKeyState.configured) return { valid: false, status: 0, message: 'not_configured' };
         this.apiKeyState = { ...this.apiKeyState, validation: 'valid', lastValidatedAt: new Date().toISOString() };

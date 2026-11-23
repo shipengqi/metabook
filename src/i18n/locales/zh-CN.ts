@@ -13,13 +13,20 @@ export const zhCN: Translations = {
         "network_error": "网络不可用",
         "service_error": "服务暂不可用",
         "config_error": "校验配置错误",
+        "format": "格式不正确",
         "errors": {
             "storage": "凭据库不可用",
             "unknown": "操作未能完成"
         }
     },
-    "input": "新的 API key",
-    "save": "保存并校验",
+    "input": "API Key",
+    "placeholder": "输入你的 API Key",
+    "validate": "校验",
+    "validating": "校验中…",
+    "saving": "保存中…",
+    "validated": "校验通过",
+    "save": "保存",
+    "saveFailed": "保存失败",
     "retry": "重新校验",
     "delete": "删除 API key",
     "deleteTitle": "删除已保存的 API key？",
@@ -53,6 +60,7 @@ export const zhCN: Translations = {
         "checking": "[API] 正在校验密钥",
         "valid": "[API] 密钥有效",
         "failed": "[API] 密钥操作失败",
+        "candidateValid": "[API] 候选密钥有效",
         "candidateFailed": "[API] 新密钥未保存",
         "saved": "[API] 密钥已保存",
         "deleted": "[API] 密钥已删除"

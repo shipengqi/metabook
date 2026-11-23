@@ -3,7 +3,7 @@ import { apiKeyServer, TEST_API_KEYS } from '../helpers/apiKeyServer';
 import { restartApp } from '../helpers/restart';
 
 describe('User API key via real IPC and Windows credential store', () => {
-    it('saves, preserves failed replacements, reuses after process restart, retries failures, and deletes persistently', async function () {
+    it('validates before saving, preserves failed candidates, reuses after process restart, and retries failures', async function () {
         this.retries(0); // This is a stateful transaction across native process restarts.
         try {
             await ApiKeySettingsPage.waitState('unconfigured');
@@ -14,12 +14,12 @@ describe('User API key via real IPC and Windows credential store', () => {
             await ApiKeySettingsPage.save(TEST_API_KEYS.first);
             await ApiKeySettingsPage.waitState('valid');
             await expect(ApiKeySettingsPage.addDevice).toBeEnabled();
-            await ApiKeySettingsPage.save(TEST_API_KEYS.invalid);
-            await expect(ApiKeySettingsPage.feedback).toHaveText(expect.stringContaining('not saved'));
+            await ApiKeySettingsPage.reject(TEST_API_KEYS.invalid);
+            await expect(ApiKeySettingsPage.feedback).toHaveText(expect.stringContaining('invalid'));
             await ApiKeySettingsPage.waitState('valid');
             await expect(ApiKeySettingsPage.addDevice).toBeEnabled();
             for (const candidate of [TEST_API_KEYS.limited, TEST_API_KEYS.unavailable]) {
-                await ApiKeySettingsPage.save(candidate);
+                await ApiKeySettingsPage.reject(candidate);
                 await ApiKeySettingsPage.waitState('valid');
                 await expect(ApiKeySettingsPage.addDevice).toBeEnabled();
             }
@@ -46,6 +46,8 @@ describe('User API key via real IPC and Windows credential store', () => {
             await ApiKeySettingsPage.retry();
             await ApiKeySettingsPage.waitState('valid');
             await ApiKeySettingsPage.deleteIfConfigured();
+            await ApiKeySettingsPage.retry();
+            await ApiKeySettingsPage.waitState('unconfigured');
             await expect(ApiKeySettingsPage.addDevice).toBeDisabled();
             await ApiKeySettingsPage.close();
             await restartApp();
@@ -54,7 +56,7 @@ describe('User API key via real IPC and Windows credential store', () => {
         } finally {
             apiKeyServer.setResponse(null);
             await apiKeyServer.start();
-            // Config after/afterSession also clean up if native session failure prevents UI access.
+            // Config after/afterSession also clean up via IPC if native failure prevents UI access.
             await ApiKeySettingsPage.deleteIfConfigured();
         }
     });

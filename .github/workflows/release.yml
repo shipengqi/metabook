@@ -95,6 +95,28 @@ jobs:
             echo "$DELIM"
           } >> "$GITHUB_OUTPUT"
 
+      # build.rs bakes METABOOK_VALIDATE_URL into the binary at compile time.
+      # CI has no .env, so an unset/empty repository Variable compiles an empty
+      # endpoint into the shipped exe and every validation fails at runtime
+      # with api_key_endpoint_not_configured. Fail the release BEFORE building
+      # instead of shipping a broken package. secrets.* and vars.* are separate
+      # namespaces: a value stored as a Secret does NOT reach vars.* below.
+      - name: Guard validation endpoint
+        env:
+          METABOOK_VALIDATE_URL: ${{ vars.METABOOK_VALIDATE_URL }}
+        shell: bash
+        run: |
+          url="$METABOOK_VALIDATE_URL"
+          if [ -z "$url" ]; then
+            echo "::error::METABOOK_VALIDATE_URL repository Variable is empty. Set it in Settings > Secrets and variables > Actions > Variables (not Secrets)."
+            exit 1
+          fi
+          case "$url" in
+            http://*|https://*) ;;
+            *) echo "::error::METABOOK_VALIDATE_URL must be an absolute http(s) URL, got: $url"; exit 1 ;;
+          esac
+          echo "Validation endpoint configured: $url"
+
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -183,6 +183,8 @@ export interface TauriClient {
     setApiKey(apiKey: string): Promise<SetApiKeyResult>;
     deleteApiKey(): Promise<ApiKeyStatus>;
     validateApiKey(): Promise<ApiKeyValidationResult>;
+    /** Validate a candidate without storing it or changing app state. */
+    validateApiKeyCandidate(apiKey: string): Promise<ApiKeyValidationResult>;
     /** Raw PNG bytes from `adb exec-out screencap -p`. */
     screencapDevice(device: string, customPath?: string): Promise<Uint8Array>;
     batchPushFile(devices: string[], filePath: string, customPath?: string): Promise<BatchOperationResult[]>;
