@@ -55,6 +55,10 @@ export-ts = ["dep:ts-rs"]
 # Native per-user credential storage; no plaintext fallback. ADR-011.
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+# F5: Job Object (KILL_ON_JOB_CLOSE) supervision for spawned adb/scrcpy
+# children. Already in the lockfile transitively; declaring it directly
+# pins the feature set we need. 0.61 has MSRV 1.71 (project uses 1.97).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }

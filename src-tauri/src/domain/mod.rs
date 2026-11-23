@@ -35,6 +35,9 @@ pub mod adb;
 pub mod api_key;
 pub mod binary;
 pub mod control_cleanup;
+// F5: centralised child-process lifecycle supervision (Job Object on
+// Windows, kill_on_drop everywhere). See module docs for the 3 layers.
+pub mod process_guard;
 // PR-14b: registered via `app.manage(DeviceRegistry::new())` in lib.rs.
 // Methods stay `#[allow(dead_code)]` at the call site until PR-14c
 // migrates the first command file (mirror.rs).

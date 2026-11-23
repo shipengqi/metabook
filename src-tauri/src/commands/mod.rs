@@ -87,18 +87,13 @@ pub(crate) fn get_binary_path(binary_name: &str, custom_folder: Option<String>) 
     resolver().resolve(binary_name, custom_folder.as_deref())
 }
 
-#[cfg(target_os = "windows")]
-pub(crate) const CREATE_NO_WINDOW: u32 = 0x08000000;
+// F5: `CREATE_NO_WINDOW` now lives in `domain/process_guard.rs`. The
+// command layer reuses `process_guard::configure` so spawn policy has
+// a single source of truth (was duplicated here and in domain/adb.rs).
 
 pub(crate) fn create_command<S: AsRef<std::ffi::OsStr>>(program: S) -> TokioCommand {
-    let cmd = TokioCommand::new(program);
-    #[cfg(target_os = "windows")]
-    {
-        let mut cmd = cmd;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd
-    }
-    #[cfg(not(target_os = "windows"))]
+    let mut cmd = TokioCommand::new(program);
+    crate::domain::process_guard::configure(&mut cmd);
     cmd
 }
 

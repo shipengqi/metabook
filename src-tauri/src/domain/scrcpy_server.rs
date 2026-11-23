@@ -265,11 +265,10 @@ impl ScrcpyServer {
     /// # Cleanup on error
     ///
     /// If `start` returns `Err` after `spawn_shell` succeeded (i.e. a
-    /// peek-probe timeout), the spawned `Child` is dropped here — the
-    /// scrcpy-server on-device will exit on its own when the local
-    /// side of the forward tears down. This matches pre-PR-12
-    /// behaviour: neither of the original call sites explicitly
-    /// killed the child on peek-probe timeout either.
+    /// peek-probe timeout), the spawned `Child` is killed and reaped
+    /// here (F5), and the `adb forward` rule created for it is removed —
+    /// the old "just drop the handle, the device will figure it out"
+    /// behaviour leaked an orphan adb client and a stale forward.
     pub async fn start(&self, serial: &str, opts: &ServerOpts) -> AppResult<Session> {
         // Push server jar. Same shape as pre-PR-12: on non-success we
         // stringify `push_result.error` — an adb-CLI failure.
@@ -324,7 +323,10 @@ impl ScrcpyServer {
         let owned = build_server_argv(&scid_param, opts);
         let argv: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
 
-        let server_child = self
+        // F5: `spawn_shell` now routes through the supervised spawn
+        // point (kill_on_drop + Job Object on Windows). `mut` is needed
+        // for the explicit kill+wait on the peek-probe timeout below.
+        let mut server_child = self
             .adb
             .spawn_shell(serial, &argv)
             .await
@@ -346,6 +348,11 @@ impl ScrcpyServer {
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let tcp = loop {
             if std::time::Instant::now() >= deadline {
+                // F5: kill + reap the spawned adb client and drop the
+                // forward we created for it. Without this the `Child`
+                // was simply dropped → orphan adb.exe + stale forward.
+                crate::domain::process_guard::kill_and_wait(&mut server_child).await;
+                let _ = self.adb.forward_remove(serial, port).await;
                 return Err(AppError::ScrcpyStartTimeout(port));
             }
             let s = match timeout(

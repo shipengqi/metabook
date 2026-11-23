@@ -43,11 +43,12 @@ use async_trait::async_trait;
 use tokio::process::Command as TokioCommand;
 use tokio::time::timeout;
 
-/// Windows-only: hide the console window that `CreateProcess` opens
-/// by default. Kept in sync with the copy in `commands/mod.rs`
-/// (both should move here eventually).
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
+use crate::domain::process_guard;
+
+// F5: `CREATE_NO_WINDOW` now lives in `domain/process_guard.rs` (the
+// single source of truth for spawn policy); `cmd()` calls
+// `process_guard::configure` below. The duplicate in `commands/mod.rs`
+// is removed in the same change.
 
 /// Row returned by the batch fan-out methods. Serialised as-is to
 /// the frontend — do NOT rename fields (part of the frozen IPC
@@ -184,14 +185,11 @@ impl SystemAdb {
     // set in exactly one place.
 
     fn cmd(&self) -> TokioCommand {
-        let cmd = TokioCommand::new(&*self.path);
-        #[cfg(target_os = "windows")]
-        {
-            let mut cmd = cmd;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            cmd
-        }
-        #[cfg(not(target_os = "windows"))]
+        let mut cmd = TokioCommand::new(&*self.path);
+        // F5: `kill_on_drop` + CREATE_NO_WINDOW in one place. Every adb
+        // command — short-lived `output()` or long-lived `spawn()` —
+        // inherits the same baseline policy.
+        crate::domain::process_guard::configure(&mut cmd);
         cmd
     }
 }
@@ -243,17 +241,27 @@ impl AdbBridge for SystemAdb {
         ip: &str,
         timeout_secs: u64,
     ) -> std::io::Result<Option<std::process::Output>> {
-        let child_res = self
-            .cmd()
-            .arg("connect")
-            .arg(ip)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-        let child = child_res?;
+        // F5: `process_guard::spawn` sets `kill_on_drop(true)`, so on
+        // timeout — when the `wait_with_output` future is dropped — the
+        // adb client is killed automatically instead of being leaked.
+        // (Previously the command came from bare `cmd().spawn()` with no
+        // kill-on-drop, so the timed-out child survived as an orphan.)
+        // `wait_with_output` is kept because it correctly drains piped
+        // stdout/stderr and reaps the child in one shot; splitting wait
+        // from output collection risks losing output if `wait()` closes
+        // the pipe handles on some platforms.
+        let child = process_guard::spawn(
+            self.cmd()
+                .arg("connect")
+                .arg(ip)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )?;
         match timeout(Duration::from_secs(timeout_secs), child.wait_with_output()).await {
             Ok(res) => res.map(Some),
-            Err(_) => Ok(None), // caller decides what "timeout" means
+            // kill_on_drop fires here: the dropped child is reaped by
+            // tokio's process driver. Caller decides what timeout means.
+            Err(_) => Ok(None),
         }
     }
 
@@ -378,8 +386,11 @@ impl SystemAdb {
         cmd.args(argv);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        // F5: supervised spawn — `cmd()` already set kill_on_drop;
+        // `spawn()` additionally registers the child with the Windows
+        // Job Object (and re-applies the idempotent baseline policy).
+        process_guard::spawn(&mut cmd)
     }
 }
 
