@@ -243,8 +243,20 @@ pub fn run() {
                     let registry = app.state::<DeviceRegistry>();
                     let mut children = registry.drain_all_children_sync();
                     for child in &mut children {
+                        // F5: this handler is sync (cannot `.await`), and
+                        // tokio's `Child` exposes no `into_std()`. Killing
+                        // here is best-effort: every child was spawned via
+                        // `process_guard::spawn` with `kill_on_drop(true)`,
+                        // so dropping the drained `Child` immediately
+                        // after `start_kill` finishes the job, and on
+                        // Windows the Job Object (P0-3) is the stronger
+                        // OS-level fallback that survives any exit path.
+                        // Note: `start_kill()` alone does not reap, but the
+                        // process is exiting, so the OS/init reaps orphans.
                         let _ = child.start_kill();
                     }
+                    // `children` drops here → kill_on_drop fires for any
+                    // child that had not yet exited.
                 }
             }
         })

@@ -3,6 +3,7 @@ import { useTauriClient } from '../services/TauriClientContext';
 import { useI18n } from '../i18n';
 import type { ApiKeyStatus } from '../services/tauriClient';
 import { safeApiKeyError, type ApiKeyError } from '../services/apiKeySafety';
+import { isE2E } from '../services/e2e';
 
 const DAY = 86_400_000;
 const FOCUS_THROTTLE = 60_000;
@@ -161,6 +162,19 @@ export function useApiKeyValidation(onLog?: (msg: string) => void) {
     }, [tauri, log, revalidateExpired]);
     const remove = useCallback(() => perform('delete'), [perform]);
     const clearFeedback = useCallback(() => { setCandidateError(null); setNotice(null); }, []);
+
+    // E2E seam: the in-dialog Retry button was removed in the two-step
+    // validate/save redesign; real users revalidate via the 60s-throttled
+    // focus path. The api-key E2E spec needs to change the fake server's
+    // response and revalidate within seconds, so expose the *same* retry
+    // callback under an opt-in flag. Gated by isE2E() — production builds
+    // never install it. See e2e/pageobjects/ApiKeySettingsPage.ts::retry.
+    useEffect(() => {
+        if (!isE2E()) return;
+        type Seam = { __metabookApiKeyRetry?: () => Promise<boolean> };
+        (globalThis as unknown as Seam).__metabookApiKeyRetry = () => retry();
+        return () => { delete (globalThis as unknown as Seam).__metabookApiKeyRetry; };
+    }, [retry]);
 
     useEffect(() => {
         active.current = true;

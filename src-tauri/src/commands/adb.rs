@@ -503,7 +503,7 @@ pub async fn kill_adb(window: Window, custom_path: Option<String>) -> AppResult<
     {
         let _ = TokioCommand::new("taskkill")
             .args(["/F", "/IM", "adb.exe", "/T"])
-            .creation_flags(super::CREATE_NO_WINDOW)
+            .creation_flags(crate::domain::process_guard::CREATE_NO_WINDOW)
             .output()
             .await;
     }
