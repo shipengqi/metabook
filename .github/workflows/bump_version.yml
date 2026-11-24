@@ -51,6 +51,29 @@ jobs:
           # Use sed to update version in Cargo.toml [package] section
           sed -i "s/^version = \".*\"/version = \"${{ env.NEW_VERSION }}\"/" src-tauri/Cargo.toml
 
+      - name: Update Cargo.lock
+        run: |
+          # Cargo.lock holds a copy of the root package version that cargo only
+          # refreshes on the next cargo invocation. Keep it in sync here so the
+          # bump PR doesn't leave a dirty working tree / stale 5.9.1-style entry.
+          python3 - <<'PY'
+          import os
+          import re
+
+          path = "src-tauri/Cargo.lock"
+          version = os.environ["NEW_VERSION"]
+          with open(path, encoding="utf-8") as f:
+              content = f.read()
+
+          pattern = re.compile(r'(?m)^(\[\[package\]\]\nname = "metabook"\nversion = ")[^"]+("$)')
+          updated, count = pattern.subn(lambda m: m.group(1) + version + m.group(2), content)
+          if count != 1:
+              raise SystemExit(f"expected exactly one metabook entry in {path}, found {count}")
+
+          with open(path, "w", encoding="utf-8", newline="") as f:
+              f.write(updated)
+          PY
+
       - name: Create Pull Request
         id: cpr
         uses: peter-evans/create-pull-request@v8
@@ -64,7 +87,7 @@ jobs:
           body: |
             Bumping version to v${{ env.NEW_VERSION }}
             - Bump type: ${{ github.event.inputs.bump_type }}
-            - Updated: `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`
+            - Updated: `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`
           labels: |
             version-bump
             automated-pr
