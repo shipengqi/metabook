@@ -14,7 +14,6 @@ class ApiKeySettingsPage {
     get input() { return $('[data-testid="' + testIds.apiKeyInput + '"]'); }
     get validateButton() { return $('[data-testid="' + testIds.apiKeyValidate + '"]'); }
     get saveButton() { return $('[data-testid="' + testIds.apiKeySave + '"]'); }
-    get retryButton() { return $('[data-testid="' + testIds.apiKeyRetry + '"]'); }
     get feedback() { return $('[data-testid="' + testIds.apiKeyFeedback + '"]'); }
     get closeButton() { return $('[data-testid="' + testIds.apiKeyClose + '"]'); }
     get addDevice() { return $('[data-testid="' + testIds.addDeviceBtn + '"]'); }
@@ -121,6 +120,9 @@ class ApiKeySettingsPage {
         });
     }
     async save(key: string) {
+        // d87a914: a successful save auto-closes the dialog. Guard every
+        // dialog operation so a caller can save several keys in a row.
+        if (!(await this.dialogMounted())) await this.open();
         await this.enter(key);
         await this.validate();
         await this.saveButton.waitForClickable();
@@ -128,6 +130,9 @@ class ApiKeySettingsPage {
         await this.waitClosed();
     }
     async reject(key: string) {
+        // After the previous save closed the dialog, enter() would wait
+        // 30s on a non-existent input — the root cause of the CI failure.
+        if (!(await this.dialogMounted())) await this.open();
         await this.enter(key);
         await this.validate();
         await this.waitCleared();
@@ -151,7 +156,26 @@ class ApiKeySettingsPage {
             );
         }
     }
-    async retry() { await this.retryButton.waitForClickable(); await this.retryButton.click(); await this.input.waitForEnabled(); }
+    /**
+     * d87a914 removed the in-dialog Retry button; real revalidation is
+     * 60s-throttled behind window focus. The app exposes the same retry
+     * callback as `__metabookApiKeyRetry` under the E2E flag so this spec
+     * can exercise it repeatedly without waiting a minute. Wait for the
+     * busy flag (aria-busy / dialog absence) to settle before returning.
+     */
+    async retry() {
+        const settled = await browser.execute(async () => {
+            const hook = (globalThis as unknown as { __metabookApiKeyRetry?: () => Promise<boolean> }).__metabookApiKeyRetry;
+            if (typeof hook !== 'function') return null;
+            // Await the real hook.retry() so React state is updated before
+            // the spec's waitState reads the status element.
+            await hook();
+            return true;
+        });
+        if (settled === null) {
+            throw new Error('__metabookApiKeyRetry E2E seam missing — API key hook not mounted or isE2E() false');
+        }
+    }
     async close() { if (await this.closeButton.isExisting()) await this.closeButton.click(); }
     /** Cleanup through the retained IPC command; the settings dialog no longer exposes Delete. */
     async deleteIfConfigured() {
