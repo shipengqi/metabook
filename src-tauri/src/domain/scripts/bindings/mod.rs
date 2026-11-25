@@ -151,6 +151,8 @@ mod tests {
         let scripts = [
             "automation/examples/screenshot_test.rhai",
             "automation/dy/comment.rhai",
+            "automation/dy/star.rhai",
+            "automation/douyin/comment.rhai",
         ];
 
         let mut checked = 0;

@@ -44,6 +44,7 @@ history/
 # Automation scripts (only examples/ and lib/ are tracked)
 automation/configs/
 automation/dy/
+automation/douyin/
 automation/test/
 automation/wb/
 automation/wechat/
