@@ -22,6 +22,13 @@ The stable-per-session identifier for a Device. Always a `string` on
 the wire and in TypeScript; never parsed into components. IP:port
 serials come from wireless ADB; other serials from USB / emulators.
 
+### Client ID
+The stable-per-installation identity of the Windows Metabook client,
+generated locally (`mb-<hex>`) and exposed to scripts as `client_id()`.
+Sent as `X-Client-Id` so livesrv can bind one API Key to one client;
+all phones driven by that client share the Key. **Not** a Device Serial:
+`device_serial()` returns the phone and is used as the Task's `device_id`.
+
 ### Session
 One live `scrcpy` mirroring + control connection for a Device.
 Distinguished from a **Group Control window** (which has one master

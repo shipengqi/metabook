@@ -308,6 +308,27 @@ for phrase in task.phrases {
 
 `comment_sleep(interval)` **不是内置函数**——它是 `automation/examples/comment_stop_repro.rhai` 里用 `fn` 自定义的脚本函数。策略性的等待 / 重试逻辑请在脚本里自己实现，引擎只提供基础能力。
 
+### 凭证、客户端身份与时间（新增能力）
+
+这几个函数由脚本**显式调用**，引擎不代读业务配置、也不写凭据：
+
+| 函数 | 语义 |
+|------|------|
+| `api_key()` | 只读：返回设置弹窗保存并校验过的 API Key（系统钥匙串）。未配置或读取失败会直接抛错；没有写入重载，脚本无法覆盖已保存的 Key。 |
+| `client_id()` | 返回本机 Windows 客户端的稳定 ID（`mb-` 前缀）。**不是手机序列号**；同一客户端控制的多台手机共用它，livesrv 用它校验 Key 绑定。 |
+| `device_serial()` | 返回当前**手机**的序列号，用作任务请求的 `device_id`；与 `client_id()` 是两套身份。 |
+| `now_ms()` | 返回毫秒 Unix 时间戳，用于按真实经过时间触发心跳、超时等，不依赖循环次数。 |
+
+访问 livesrv 任务接口时，把 Key 和客户端 ID 放进请求头，配置文件里只放后端 URL：
+
+```rhai
+let cfg = load_json(`${scripts_dir()}/configs/backend.json`); // 只含 url
+let headers = #{ "Authorization": api_key(), "X-Client-Id": client_id() };
+let resp = http("POST", `${cfg.url}/live/task/claim`, #{ device_id: device_serial() }, headers);
+```
+
+后台把 Key 绑定到 `client_id()`：设置弹窗里「校验」是只读检查，不会绑定；点「保存」才绑定本机，并停用该客户端原来的 Key。未绑定的 Key 不能领取任务。
+
 `capture_burst` 的可选参数（未提供的字段沿用默认值：3 帧、质量 50、不缩放、帧间隔 100~250ms、单次截图超时 3s）：
 
 ```rhai

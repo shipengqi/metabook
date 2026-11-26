@@ -174,9 +174,13 @@ Two top-level directories have similar names but very different roles:
 Metabook embeds a [Rhai](https://rhai.rs/) interpreter in the Rust backend —
 no Python or other language runtime needed. Scripts have extension `.rhai`
 and can call built-in functions like `tap(x, y)`, `swipe(...)`,
-`type_text(...)`, `shell(...)`, `screenshot_save(...)`, `http(method, url, body, headers)`,
-and `coord("some_key")` (which reads resolution-adaptive coordinates from
-`automation/configs/ui_coords.json`). See [`src-tauri/src/domain/scripts/bindings/`](src-tauri/src/domain/scripts/bindings/) for the full binding surface, grouped by semantic module (device, coord, input, screenshot, http).
+`type_text(...)`, `shell(...)`, `screenshot_save(...)`, `capture_burst(label)`,
+`now_ms()`, `http(method, url, body, headers)`, `api_key()`, `client_id()`,
+`oss_upload_via_livesrv(...)` and `coord("some_key")` (which reads
+resolution-adaptive coordinates from `automation/configs/ui_coords.json`).
+See [`src-tauri/src/domain/scripts/bindings/`](src-tauri/src/domain/scripts/bindings/)
+for the full binding surface, grouped by semantic module (client, credential,
+device, coord, input, screenshot, http, oss).
 
 See [GUIDE.md](GUIDE.md) for the full built-in API and worked examples.
 

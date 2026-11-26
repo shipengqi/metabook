@@ -41,6 +41,7 @@ Two paths are load-bearing and must not be moved or renamed:
 |---|---|
 | A Tauri command (add / remove / rename / reshape payload) | `docs/ipc-surface.md` + `src/services/tauriClient.ts` + contract tests, in one coordinated commit |
 | API key DTO, error kind or validation semantics | `docs/api-key-spec.md` + `docs/ipc-surface.md` + [ADR-011](adr/ADR-011-user-api-key.md) |
+| A Rhai binding is added / removed / renamed / given a new signature | `GUIDE.md` "内置函数参考" table + examples in the same commit; the `every_registered_fn_is_documented_in_guide` test fails until the table covers every `register_fn` name |
 | A domain term, or a concept gets renamed | `CONTEXT.md`; add an ADR if a boundary changes |
 | A new seam/port, a deferred item, or any "why did we do it this way?" | A new numbered ADR in `docs/adr/` **and** its row in `docs/adr/README.md` |
 | E2E fixtures, PageObjects, CI failure triage | `docs/e2e.md`; rationale stays in ADR-010 |
