@@ -384,13 +384,87 @@ impl SystemAdb {
         let mut cmd = self.cmd();
         cmd.args(["-s", device, "shell"]);
         cmd.args(argv);
+        // scrcpy-server writes its `[server] INFO/ERROR` lines to
+        // STDOUT and Java exception stacks to STDERR (verified against
+        // the bundled server 5.0.1). Both pipes MUST be captured and
+        // drained continuously: discarding stdout hides every server
+        // error, and leaving either pipe unread fills the OS buffer,
+        // blocks the child on its next write and hangs the mirror.
         cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         // F5: supervised spawn — `cmd()` already set kill_on_drop;
         // `spawn()` additionally registers the child with the Windows
         // Job Object (and re-applies the idempotent baseline policy).
-        process_guard::spawn(&mut cmd)
+        let mut child = process_guard::spawn(&mut cmd)?;
+
+        // Drain both streams into the process-wide log sink (installed
+        // by lib.rs setup → `scrcpy-log` Tauri event → frontend
+        // LogPanel + launching terminal). Spawning the readers here —
+        // not at the call site — keeps the two mirror paths (headless
+        // control + video) identical and means callers only ever see a
+        // plain `Child`.
+        let device_tag = device.to_string();
+        if let Some(stdout) = child.stdout.take() {
+            let tag = device_tag.clone();
+            tokio::spawn(async move {
+                drain_server_lines(
+                    tokio::io::BufReader::new(stdout),
+                    &tag,
+                    crate::domain::log_sink::emit,
+                )
+                .await;
+            });
+        }
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(async move {
+                drain_server_lines(
+                    tokio::io::BufReader::new(stderr),
+                    &device_tag,
+                    crate::domain::log_sink::emit,
+                )
+                .await;
+            });
+        }
+
+        Ok(child)
+    }
+}
+
+/// Drain a scrcpy-server output stream line-by-line, forwarding each
+/// line to `emit`.
+///
+/// Kept as a free function over `AsyncBufRead` (rather than inline in
+/// `spawn_shell`) so the drain behaviour can be unit-tested without
+/// spawning a real `adb` process. `emit` is a plain `fn` pointer — the
+/// production caller passes `crate::domain::log_sink::emit`.
+///
+/// The caller must run this to completion for the lifetime of the
+/// child. If the pipe is left unread, a chatty JVM fills the OS pipe
+/// buffer, blocks on its next write, and never emits a video frame —
+/// the symptom is `read codec id: early eof` with no log explaining it.
+pub(crate) async fn drain_server_lines<R, E>(
+    reader: R,
+    device_tag: &str,
+    emit: E,
+) where
+    R: tokio::io::AsyncBufRead + Unpin,
+    E: Fn(String),
+{
+    use tokio::io::AsyncBufReadExt;
+    let mut lines = reader.lines();
+    loop {
+        match lines.next_line().await {
+            Ok(Some(line)) => emit(format!("[scrcpy-server {}] {}", device_tag, line)),
+            Ok(None) => break, // child exited / stream closed
+            Err(e) => {
+                emit(format!(
+                    "[scrcpy-server {}] output read error: {}",
+                    device_tag, e
+                ));
+                break;
+            }
+        }
     }
 }
 
@@ -647,5 +721,35 @@ mod tests {
         let c = SystemAdb::new("__definitely_not_adb__");
         let r = c.spawn_shell("emulator-5554", &["echo", "hi"]).await;
         assert!(r.is_err(), "expected spawn-level Err for missing adb");
+    }
+
+    // A: scrcpy-server stdout/stderr must be drained into the log sink
+    // — this is the only signal when the JVM dies before writing a
+    // codec id (`read codec id: early eof`). Verifies every line
+    // arrives, tagged with the device serial, in order, without
+    // needing a real device. Server INFO/ERROR goes to stdout, Java
+    // stacks to stderr; both use this same drain path.
+    #[tokio::test]
+    async fn drain_server_lines_forwards_tagged_lines() {
+        use super::drain_server_lines;
+        use std::sync::{Arc, Mutex};
+
+        let collected = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = collected.clone();
+        let bytes = b"[server] INFO: starting\n[server] ERROR: codec init failed\n";
+        let reader = tokio::io::BufReader::new(&bytes[..]);
+
+        drain_server_lines(reader, "emulator-5554", move |line| {
+            sink.lock().unwrap().push(line);
+        })
+        .await;
+
+        assert_eq!(
+            *collected.lock().unwrap(),
+            vec![
+                "[scrcpy-server emulator-5554] [server] INFO: starting".to_string(),
+                "[scrcpy-server emulator-5554] [server] ERROR: codec init failed".to_string(),
+            ]
+        );
     }
 }

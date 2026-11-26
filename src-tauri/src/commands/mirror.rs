@@ -12,6 +12,19 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use super::get_binary_path;
 
+/// Emit a `[mirror]` diagnostic to the process-wide log sink.
+///
+/// The sink forwards to BOTH the launching terminal and the frontend
+/// `scrcpy-log` event (see `domain/log_sink.rs` + `lib.rs` setup), so
+/// read-stream failures like `read header failed: early eof` are
+/// visible in the client's 「系统日志」 panel instead of only in the
+/// backend console. Previously these were bare `eprintln!` calls —
+/// invisible to anyone watching the UI.
+#[inline]
+fn mlog(device: &str, msg: impl std::fmt::Display) {
+    crate::domain::log_sink::emit(format!("[mirror] {} {}", device, msg));
+}
+
 // PR-18 follow-up: the private helpers in this module used to
 // return `Result<_, String>` and rely on a `classify_mirror_error`
 // prefix-matching seam at the command boundary. That classifier
@@ -349,6 +362,17 @@ pub async fn start_mirror_stream(
     // passes it here; Rust never emits video frames globally anymore.
     on_frame: tauri::ipc::Channel<FramePayload>,
 ) -> AppResult<(u32, u32)> {
+    // Serialise the whole preempt → evict → spawn → insert sequence for
+    // this device. Two concurrent starts (React StrictMode double-mount
+    // in dev, or a card preview racing a standalone control window)
+    // would otherwise interleave: the second evicts the first's server
+    // before it reads the codec id → `read codec id: early eof` →
+    // spurious 「镜像不可用」 even though the second stream succeeded.
+    // Held to the end of the function (dropped on every return path);
+    // different devices use different mutexes so they still start in
+    // parallel.
+    let _start_guard = registry.lock_start(&device).await;
+
     // Preempt any existing stream for this device: notify the old consumer
     // (so a card preview can show a placeholder), then cancel its read loop.
     if let Some(mut entry) = registry.take_stream(&device) {
@@ -441,26 +465,38 @@ pub async fn start_mirror_stream(
     // on the scrcpy control socket" is a wire-protocol domain
     // failure, not a generic IO error.
     let mut codec_id_buf = [0u8; 4];
+    // Read failure at this exact step is the original symptom
+    // (`read codec id: early eof`) — log it inside the mapper so the
+    // client panel carries the signal too, not just the returned error.
     timeout(Duration::from_secs(10), read_half.read_exact(&mut codec_id_buf))
         .await?
-        .map_err(|e| AppError::ScrcpyProtocol(format!("read codec id: {}", e)))?;
+        .map_err(|e| {
+            let msg = format!("read codec id: {}", e);
+            mlog(&device, &msg);
+            AppError::ScrcpyProtocol(msg)
+        })?;
     let codec_id = u32::from_be_bytes(codec_id_buf);
-    eprintln!("[mirror] {} codec id: 0x{:08x}", device, codec_id);
+    mlog(&device, format_args!("codec id: 0x{:08x}", codec_id));
 
     // Step 2: first session header (12 bytes, MSB must be 1)
     let mut session_hdr = [0u8; 12];
     timeout(Duration::from_secs(10), read_half.read_exact(&mut session_hdr))
         .await?
-        .map_err(|e| AppError::ScrcpyProtocol(format!("read session header: {}", e)))?;
+        .map_err(|e| {
+            let msg = format!("read session header: {}", e);
+            mlog(&device, &msg);
+            AppError::ScrcpyProtocol(msg)
+        })?;
 
     if session_hdr[0] & 0x80 == 0 {
+        mlog(&device, "Expected session header (MSB=1) as first packet");
         return Err(AppError::ScrcpyProtocol(
             "Expected session header (MSB=1) as first packet".to_string(),
         ));
     }
     let width  = u32::from_be_bytes([session_hdr[4], session_hdr[5], session_hdr[6], session_hdr[7]]);
     let height = u32::from_be_bytes([session_hdr[8], session_hdr[9], session_hdr[10], session_hdr[11]]);
-    eprintln!("[mirror] {} video {}x{}", device, width, height);
+    mlog(&device, format_args!("video {}x{}", width, height));
 
     // Register control socket from the second connection
     {
@@ -495,7 +531,10 @@ pub async fn start_mirror_stream(
                             // ensure_control_socket can start a headless fallback
                             // instead of seeing a stale-but-present socket and skipping.
                             if registry_r.with_control(&device_log_r, |s| s.session_id) == Some(session_id_r) {
-                                eprintln!("[ctrl-reader] {} server closed control conn, evicting", device_log_r);
+                                crate::domain::log_sink::emit(format!(
+                                    "[ctrl-reader] {} server closed control conn, evicting",
+                                    device_log_r
+                                ));
                                 let _ = registry_r.evict_control(&device_log_r);
                             }
                             break;
@@ -615,7 +654,7 @@ pub async fn start_mirror_stream(
                 result = read_half.read_exact(&mut header) => {
                     if let Err(e) = result {
                         if !child_token.is_cancelled() {
-                            eprintln!("[mirror] {} read header failed: {}", device_clone, e);
+                            mlog(&device_clone, format_args!("read header failed: {}", e));
                         }
                         break;
                     }
@@ -629,7 +668,7 @@ pub async fn start_mirror_stream(
                     if pts_flags & (1u64 << 63) != 0 {
                         let w = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
                         let h = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
-                        eprintln!("[mirror] {} session update {}x{}", device_clone, w, h);
+                        mlog(&device_clone, format_args!("session update {}x{}", w, h));
                         if on_frame.send(FramePayload::Meta { width: w, height: h }).is_err() {
                             // Frontend disconnected — nothing to push to anymore.
                             break;
@@ -649,7 +688,7 @@ pub async fn start_mirror_stream(
                     payload.resize(size, 0);
                     if let Err(e) = read_half.read_exact(&mut payload).await {
                         if !child_token.is_cancelled() {
-                            eprintln!("[mirror] {} read payload failed: {}", device_clone, e);
+                            mlog(&device_clone, format_args!("read payload failed: {}", e));
                         }
                         break;
                     }
@@ -693,7 +732,7 @@ pub async fn start_mirror_stream(
                 }
             }
         }
-        eprintln!("[mirror] {} stream task ended", device_clone);
+        mlog(&device_clone, "stream task ended");
         // If the exit was not from an explicit cancellation (i.e. the TCP
         // connection dropped unexpectedly), tell any active consumer so it
         // can attempt to reconnect rather than showing a frozen frame.
@@ -950,6 +989,11 @@ async fn cleanup_device_stream(app: &tauri::AppHandle, device: &str) {
     let bridge_state = app.state::<crate::domain::adb::AdbState>();
     let bridge: std::sync::Arc<dyn crate::domain::adb::AdbBridge> =
         bridge_state.inner().clone();
+
+    // Same per-device lock as `start_mirror_stream`: a StrictMode
+    // cleanup (or a window close) racing an in-flight start must not
+    // evict the server between its spawn and its codec-id read.
+    let _start_guard = registry.lock_start(device).await;
 
     // Fire `notify_preempted` + cancel BEFORE the async teardown so the
     // frontend `Ended` Channel message arrives before `stream-released`.

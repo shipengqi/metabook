@@ -36,6 +36,10 @@ pub mod api_key;
 pub mod binary;
 pub mod client_id;
 pub mod control_cleanup;
+// Process-wide log sink: long-lived children (scrcpy-server) drain
+// stderr here; the command layer installs the `scrcpy-log` emitter in
+// lib.rs setup. Domain code never touches AppHandle directly.
+pub mod log_sink;
 // F5: centralised child-process lifecycle supervision (Job Object on
 // Windows, kill_on_drop everywhere). See module docs for the 3 layers.
 pub mod process_guard;

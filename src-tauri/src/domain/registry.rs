@@ -49,6 +49,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use tokio::process::Child;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
 
 use crate::domain::adb::AdbBridge;
@@ -126,11 +127,35 @@ pub struct CleanupReport {
 #[derive(Clone, Default)]
 pub struct DeviceRegistry {
     inner: Arc<Mutex<HashMap<String, DeviceSlot>>>,
+    /// Per-device async lock for multi-step operations that must be
+    /// atomic (e.g. `start_mirror_stream`: preempt old stream → evict
+    /// old server → spawn new server → insert). Without it, two
+    /// concurrent starts for the same serial interleave: the second
+    /// evicts the first's server before it can read the codec id, so
+    /// the first fails with `read codec id: early eof` and surfaces a
+    /// spurious 「镜像不可用」 even though the second succeeded.
+    /// One mutex per serial so different devices start in parallel.
+    start_locks: Arc<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
 }
 
 impl DeviceRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Acquire the per-device start lock. The returned guard must be
+    /// held across the whole multi-step start sequence and dropped
+    /// (including on error paths) before returning. Async (not
+    /// parking_lot) because the critical section contains `.await`s.
+    pub async fn lock_start(&self, serial: &str) -> OwnedMutexGuard<()> {
+        let mutex = {
+            let mut locks = self.start_locks.lock();
+            locks
+                .entry(serial.to_string())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+                .clone()
+        };
+        mutex.lock_owned().await
     }
 
     // ── Control socket ─────────────────────────────────────────────────
@@ -745,5 +770,52 @@ mod tests {
             cb();
         }
         assert!(fired.load(Ordering::SeqCst));
+    }
+
+    /// Per-device start lock: two locks for the SAME serial must
+    /// serialise (the second waits for the first to drop its guard),
+    /// while DIFFERENT serials must not block each other. This is the
+    /// invariant that stops the double-mount race from evicting a
+    /// server between spawn and codec-id read.
+    #[tokio::test]
+    async fn lock_start_serialises_same_device_but_not_others() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration as StdDuration;
+
+        let registry = DeviceRegistry::new();
+
+        // Same device: hold guard A, spawn B, assert B cannot enter
+        // before A drops.
+        let guard_a = registry.lock_start("emulator-5554").await;
+        let entered_b = Arc::new(AtomicUsize::new(0));
+        let entered_b_c = entered_b.clone();
+        let registry_b = registry.clone();
+        let task_b = tokio::spawn(async move {
+            let _g = registry_b.lock_start("emulator-5554").await;
+            entered_b_c.fetch_add(1, Ordering::SeqCst);
+        });
+
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+        assert_eq!(
+            entered_b.load(Ordering::SeqCst),
+            0,
+            "second start on same device must wait for the first"
+        );
+        drop(guard_a);
+        tokio::time::timeout(StdDuration::from_millis(500), task_b)
+            .await
+            .expect("B must finish after A drops its guard")
+            .unwrap();
+        assert_eq!(entered_b.load(Ordering::SeqCst), 1);
+
+        // Different device: acquire immediately while 5554 is held.
+        let _guard_5554 = registry.lock_start("emulator-5554").await;
+        let other = tokio::time::timeout(
+            StdDuration::from_millis(500),
+            registry.lock_start("emulator-5556"),
+        )
+        .await
+        .expect("different device must not block on 5554's lock");
+        drop(other);
     }
 }

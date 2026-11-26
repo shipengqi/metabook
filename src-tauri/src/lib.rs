@@ -21,7 +21,7 @@ pub mod domain;
 // Production code MUST NOT import from here. See docs/adr/ADR-008.
 pub mod testing;
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use crate::domain::adb::{AdbState, SystemAdb};
 use crate::domain::registry::DeviceRegistry;
 use crate::domain::scripts::state::ScriptRuns;
@@ -85,6 +85,19 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            // Forward long-lived child stderr (scrcpy-server) to the
+            // frontend LogPanel. The domain layer emits through
+            // `log_sink::emit` so it never depends on AppHandle; this
+            // is the single place that bridge is installed.
+            let log_app = app.handle().clone();
+            domain::log_sink::install(move |line| {
+                // Mirror to the launching terminal as well: if the
+                // frontend hasn't subscribed to `scrcpy-log` yet (or
+                // the LogPanel tab is closed), the line is still
+                // recoverable from the console that started the app.
+                eprintln!("{}", line);
+                let _ = log_app.emit("scrcpy-log", line);
+            });
             // PR-14e: `ScriptRuns` (renamed from `ScriptState`) lives in
             // `domain/scripts/state.rs` alongside its consumers.
             app.manage(ScriptRuns::default());
