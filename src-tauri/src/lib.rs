@@ -33,6 +33,10 @@ use std::os::unix::process::CommandExt;
 pub struct RhaiEngineState {
     pub engine: Arc<rhai::Engine>,
 }
+/// Stable Windows client ID used to bind a livesrv API Key to this machine.
+pub struct ClientIdState {
+    pub id: Arc<String>,
+}
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Fix for white screen on Linux (Wayland/NVIDIA)
@@ -88,11 +92,36 @@ pub fn run() {
             // sockets, scrcpy children (mirror + headless), and stream
             // slots. `ScrcpyState`/`ControlState`/`MirrorState` deleted.
             app.manage(DeviceRegistry::new());
-            app.manage(domain::api_key::ApiKeyService::production());
+            // Stable per-installation client ID. All phones driven by this
+            // Windows app send the same X-Client-Id and share its API Key.
+            // Validation reports this ID to livesrv; only the Save flow binds.
+            // A fixed placeholder would make unrelated installs share one
+            // identity, so persistence failure must fail startup instead.
+            let client_id_path = app
+                .path()
+                .app_config_dir()
+                .map(|dir| dir.join("client_id"))
+                .unwrap_or_else(|_| std::env::temp_dir().join("metabook-client-id"));
+            let client_id = Arc::new(domain::client_id::load_or_create(&client_id_path)?);
+            app.manage(ClientIdState {
+                id: client_id.clone(),
+            });
+            // One credential store instance is shared by the validation service
+            // and the script engine's read-only `api_key()` binding, so scripts
+            // reuse the key the user already saved/validated in the UI.
+            let credential_store: Arc<dyn domain::api_key::CredentialStore> =
+                Arc::new(domain::api_key::KeyringStore::production());
+            app.manage(domain::api_key::ApiKeyService::new(
+                credential_store.clone(),
+                Arc::new(
+                    domain::api_key::HttpKeyValidator::production()
+                        .with_client_id(client_id.clone()),
+                ),
+            ));
             // Build the Rhai engine ONCE at startup (§2.3) — every script
             // run reuses this Arc<Engine>, no re-registration per run.
             app.manage(RhaiEngineState {
-                engine: Arc::new(commands::build_rhai_engine()),
+                engine: Arc::new(commands::build_rhai_engine(credential_store.clone(), client_id)),
             });
             // Cache resource dir so get_binary_path() can find bundled binaries
             if let Ok(resource_dir) = app.path().resource_dir() {
@@ -203,6 +232,7 @@ pub fn run() {
             commands::save_report,
             commands::get_scrcpy_bin_dir,
             commands::run_terminal_command,
+            commands::get_client_id,
             commands::validate_api_key,
             commands::validate_api_key_candidate,
             commands::get_api_key_status,

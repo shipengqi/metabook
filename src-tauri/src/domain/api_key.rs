@@ -163,11 +163,20 @@ impl Clock for SystemClock {
 }
 #[async_trait::async_trait]
 pub trait KeyValidator: Send + Sync {
+    /// Read-only validation: must never mutate server-side binding state.
     async fn validate(&self, key: &str) -> AppResult<ApiKeyValidationResult>;
+    /// Validation performed when the user clicks Save. Implementations may
+    /// ask the server to bind (or rebind) the Key to this Windows client.
+    async fn validate_for_save(&self, key: &str) -> AppResult<ApiKeyValidationResult> {
+        self.validate(key).await
+    }
 }
 pub struct HttpKeyValidator {
     endpoint: AppResult<Url>,
     client: AppResult<Client>,
+    /// Sent as X-Client-Id on every validation so livesrv can report binding
+    /// conflicts. Binding itself only happens when X-Bind-Client is present.
+    client_id: Option<Arc<String>>,
 }
 fn endpoint(value: &str, loopback: bool) -> AppResult<Url> {
     if value.is_empty() {
@@ -218,6 +227,48 @@ fn endpoint(value: &str, loopback: bool) -> AppResult<Url> {
     Ok(url)
 }
 impl HttpKeyValidator {
+    async fn validate_request(&self, key: &str, bind_client: bool) -> AppResult<ApiKeyValidationResult> {
+        let url = self.endpoint.as_ref().map_err(copy_safe_error)?;
+        let client = self.client.as_ref().map_err(copy_safe_error)?;
+        let mut header = HeaderValue::from_str(key)
+            .map_err(|_| AppError::InvalidConfig("api_key_format_invalid".into()))?;
+        header.set_sensitive(true);
+        let mut request = client.get(url.clone()).header("X-API-Key", header);
+        if let Some(client_id) = &self.client_id {
+            let value = HeaderValue::from_str(client_id)
+                .map_err(|_| AppError::InvalidConfig("api_key_client_id_invalid".into()))?;
+            request = request.header("X-Client-Id", value);
+        }
+        if bind_client {
+            // Only the Save flow may bind/rebind the Key on the server.
+            request = request.header("X-Bind-Client", "1");
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|err| {
+                if err.is_timeout() {
+                    AppError::Timeout("api_key_validation_timeout".into())
+                } else {
+                    AppError::Network("api_key_network_unavailable".into())
+                }
+            })?;
+        let status = response.status().as_u16();
+        // Ignore the body, including malicious reflections of the credential.
+        let message = match status {
+            200..=299 => "valid",
+            401 | 403 => "invalid_key",
+            429 => "rate_limited",
+            500..=599 => "service_unavailable",
+            _ => "unexpected_status",
+        };
+        Ok(ApiKeyValidationResult {
+            valid: (200..300).contains(&status),
+            status,
+            message: message.into(),
+        })
+    }
+
     pub fn production() -> Self {
         #[cfg(debug_assertions)]
         if std::env::var_os("METABOOK_E2E").is_some() {
@@ -236,7 +287,13 @@ impl HttpKeyValidator {
                 .timeout(Duration::from_secs(10))
                 .build()
                 .map_err(|_| AppError::Network("api_key_network_unavailable".into())),
+            client_id: None,
         }
+    }
+    /// Attach the stable Windows client ID to validation requests.
+    pub fn with_client_id(mut self, client_id: Arc<String>) -> Self {
+        self.client_id = Some(client_id);
+        self
     }
     #[cfg(debug_assertions)]
     pub fn for_loopback_test(value: &str) -> Self {
@@ -264,37 +321,10 @@ fn copy_safe_error(err: &AppError) -> AppError {
 #[async_trait::async_trait]
 impl KeyValidator for HttpKeyValidator {
     async fn validate(&self, key: &str) -> AppResult<ApiKeyValidationResult> {
-        let url = self.endpoint.as_ref().map_err(copy_safe_error)?;
-        let client = self.client.as_ref().map_err(copy_safe_error)?;
-        let mut header = HeaderValue::from_str(key)
-            .map_err(|_| AppError::InvalidConfig("api_key_format_invalid".into()))?;
-        header.set_sensitive(true);
-        let response = client
-            .get(url.clone())
-            .header("X-API-Key", header)
-            .send()
-            .await
-            .map_err(|err| {
-                if err.is_timeout() {
-                    AppError::Timeout("api_key_validation_timeout".into())
-                } else {
-                    AppError::Network("api_key_network_unavailable".into())
-                }
-            })?;
-        let status = response.status().as_u16();
-        // Ignore the body, including malicious reflections of the credential.
-        let message = match status {
-            200..=299 => "valid",
-            401 | 403 => "invalid_key",
-            429 => "rate_limited",
-            500..=599 => "service_unavailable",
-            _ => "unexpected_status",
-        };
-        Ok(ApiKeyValidationResult {
-            valid: (200..300).contains(&status),
-            status,
-            message: message.into(),
-        })
+        self.validate_request(key, false).await
+    }
+    async fn validate_for_save(&self, key: &str) -> AppResult<ApiKeyValidationResult> {
+        self.validate_request(key, true).await
     }
 }
 struct State {
@@ -390,7 +420,8 @@ impl ApiKeyService {
         let key = normalized_key(&input)?;
         let _operation = self.operations.lock().await;
         self.initialize().await?;
-        let validation = self.validator.validate(key).await?;
+        // 保存时才允许服务端把 Key 绑定/换绑到本机。
+        let validation = self.validator.validate_for_save(key).await?;
         if !validation.valid {
             return Ok(SetApiKeyResult {
                 saved: false,
@@ -509,6 +540,57 @@ impl ApiKeyService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The candidate validator must be read-only on the server: no
+    /// X-Bind-Client header. Saving must send it so livesrv binds/rebinds.
+    #[tokio::test]
+    async fn only_save_validation_requests_client_binding() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback test listener");
+        let addr = listener.local_addr().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let mut raw = String::new();
+                loop {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if raw.contains("\r\n\r\n") {
+                        break;
+                    }
+                }
+                tx.send(raw.to_ascii_lowercase()).unwrap();
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let validator = HttpKeyValidator::for_loopback_test(&format!("http://{addr}/validate"))
+            .with_client_id(Arc::new("mb-test-client".to_owned()));
+        assert!(validator.validate("candidate-key").await.unwrap().valid);
+        assert!(validator.validate_for_save("save-key").await.unwrap().valid);
+        server.await.unwrap();
+
+        let candidate_headers = rx.recv().await.unwrap();
+        let save_headers = rx.recv().await.unwrap();
+        assert!(candidate_headers.contains("x-api-key: candidate-key"));
+        assert!(candidate_headers.contains("x-client-id: mb-test-client"));
+        assert!(!candidate_headers.contains("x-bind-client"));
+        assert!(save_headers.contains("x-api-key: save-key"));
+        assert!(save_headers.contains("x-client-id: mb-test-client"));
+        assert!(save_headers.contains("x-bind-client: 1"));
+    }
+
     #[test]
     fn trusted_endpoint_and_namespace_constraints() {
         assert!(endpoint("https://example.com/api/apikeys/validate", false).is_ok());

@@ -73,11 +73,14 @@ fn collect_scripts(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<
 /// commands-layer control preflight into `bindings::runtime` — the one
 /// piece of wiring that must happen on this side of the
 /// `commands -> domain` boundary.
-pub fn build_rhai_engine() -> rhai::Engine {
+pub fn build_rhai_engine(
+    credential_store: std::sync::Arc<dyn crate::domain::api_key::CredentialStore>,
+    client_id: std::sync::Arc<String>,
+) -> rhai::Engine {
     // Inject the commands-layer preflight before any binding can run.
     runtime::set_control_preflight(mirror_preflight);
     let mut engine = rhai::Engine::new();
-    crate::domain::scripts::bindings::register_all(&mut engine);
+    crate::domain::scripts::bindings::register_all(&mut engine, credential_store, client_id);
     engine
 }
 

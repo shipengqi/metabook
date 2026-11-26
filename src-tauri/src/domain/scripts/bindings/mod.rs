@@ -7,6 +7,8 @@
 //!
 //! # Groups
 //!
+//! - {@link client}      — client_id (stable Windows installation ID)
+//! - {@link credential} — api_key (read-only, from the OS credential store)
 //! - {@link device}     — device_serial, scripts_dir, sleep, rand_float,
 //!   start_app, shell, screen_size, load_json
 //! - {@link coord}      — coord(key), scroll_up, scroll_down
@@ -61,7 +63,9 @@
 //! to route through or (b) filing the equivalent of PR-11a for the new
 //! kind of operation.
 
+pub mod client;
 pub mod coord;
+pub mod credential;
 pub mod device;
 pub mod http;
 pub mod input;
@@ -80,7 +84,11 @@ use crate::domain::scripts::engine::with_run_ctx;
 /// engine is shared as `Arc<Engine>` across all script runs. All hooks
 /// resolve per-run state (device serial, cancel token, run id) from
 /// the thread-local `RunContext`; nothing per-run is captured here.
-pub fn register_all(engine: &mut Engine) {
+pub fn register_all(
+    engine: &mut Engine,
+    store: std::sync::Arc<dyn crate::domain::api_key::CredentialStore>,
+    client_id: std::sync::Arc<String>,
+) {
     // ── Cancellation hook: fires on every Rhai op (≈each VM instruction).
     // Returning `Some(err_msg)` aborts the current eval.
     engine.on_progress(|_ops| {
@@ -116,12 +124,14 @@ pub fn register_all(engine: &mut Engine) {
     });
 
     // ── Fan out to the semantic groups.
+    client::register(engine, client_id.clone());
+    credential::register(engine, store.clone());
     device::register(engine);
     coord::register(engine);
     input::register(engine);
     screenshot::register(engine);
     http::register(engine);
-    oss::register(engine);
+    oss::register(engine, store, client_id);
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ use super::wire::{ApiKeyOk, ApiKeyStatus, SetApiKeyResult};
 use crate::{
     domain::api_key::ApiKeyService,
     error::{AppError, AppResult},
+    ClientIdState,
 };
 use tauri::{State, WebviewWindow};
 
@@ -10,6 +11,11 @@ fn require_main(label: &str) -> AppResult<()> {
         return Err(AppError::InvalidConfig("api_key_window_forbidden".into()));
     }
     Ok(())
+}
+/// Stable Windows client ID to bind in livesrv's Key management page.
+#[tauri::command]
+pub fn get_client_id(state: tauri::State<'_, ClientIdState>) -> String {
+    state.id.as_str().to_owned()
 }
 #[tauri::command]
 pub async fn get_api_key_status(

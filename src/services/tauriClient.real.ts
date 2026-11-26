@@ -88,6 +88,9 @@ export class RealTauriClient implements TauriClient {
     getApiKeyStatus(): Promise<ApiKeyStatus> {
         return invoke<ApiKeyStatus>('get_api_key_status');
     }
+    getClientId(): Promise<string> {
+        return invoke<string>('get_client_id');
+    }
     setApiKey(apiKey: string): Promise<SetApiKeyResult> {
         return invoke<SetApiKeyResult>('set_api_key', { apiKey });
     }

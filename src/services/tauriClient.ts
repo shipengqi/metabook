@@ -180,6 +180,8 @@ export interface TauriClient {
     killAdb(customPath?: string): Promise<AdbResult>;
     runTerminalCommand(cmd: string, device?: string, customPath?: string): Promise<TerminalCommandResult>;
     getApiKeyStatus(): Promise<ApiKeyStatus>;
+    /** Stable Windows client ID used to bind a livesrv API Key. */
+    getClientId(): Promise<string>;
     setApiKey(apiKey: string): Promise<SetApiKeyResult>;
     deleteApiKey(): Promise<ApiKeyStatus>;
     validateApiKey(): Promise<ApiKeyValidationResult>;

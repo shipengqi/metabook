@@ -45,10 +45,12 @@ Device via `resolve_coord` — the same key gives different pixel
 coordinates for a 1080×2400 phone vs a 2400×1080 tablet.
 
 ### Task
-A remote work item fetched by a Script via `fetch_task(name)`. The
-backend URL and API key live in `automation/configs/backend.json`.
-Not to be confused with `tokio::task` — always say **Task** for the
-Rhai-side concept.
+A remote work item fetched by a Script with the generic `http()` binding
+(`POST /api/live/task/claim`, then complete/fail/heartbeat). There is no
+built-in `fetch_task()`. `automation/configs/backend.json` holds only the
+backend URL; the API key is read from the system keyring by `api_key()` and
+the Windows client ID by `client_id()`. Not to be confused with
+`tokio::task` — always say **Task** for the Rhai-side concept.
 
 ### Snapshot / Screencap
 A raw PNG from `adb exec-out screencap -p` for one Device. Legacy

@@ -9,6 +9,7 @@
 //! - `device_serial()` → String
 //! - `scripts_dir()` → String
 //! - `sleep(seconds)` — cancellable
+//! - `now_ms()` → i64 (Unix epoch milliseconds, for time-based heartbeats)
 //! - `rand_float()` → f64
 //! - `start_app(package)`
 //! - `shell(cmd)` → String
@@ -130,6 +131,16 @@ pub fn register(engine: &mut Engine) {
             Ok(())
         },
     );
+
+    // ── now_ms() → Unix epoch ms ─────────────────────────────────────────
+    // Scripts use this to keep leases alive on wall-clock time, not on the
+    // number of UI actions they happened to perform.
+    engine.register_fn("now_ms", || -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    });
 
     // ── rand_float() → [0.0, 1.0) ───────────────────────────────────────
     engine.register_fn("rand_float", rand_f64);

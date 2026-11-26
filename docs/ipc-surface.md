@@ -140,17 +140,23 @@ DTOs contain no secret or secret fragments. Errors retain the existing {kind,mes
 - **Err**: io / credential_store_unavailable or credential_store_read_failed.
 - **Notes**: Initializes from storage; later reads only metadata, expires valid after 24 hours; no HTTP. Restart resets validity, timestamp and revision.
 
+### get_client_id
+- **Params**: none.
+- **Returns**: string — stable Windows client ID (`mb-<32 hex>`), persisted in the app config dir.
+- **Err**: none. Not a secret; shown in the API key settings dialog.
+- **Notes**: Same ID is sent as `X-Client-Id` on validation/task requests. Scripts can read it via `client_id()`.
+
 ### set_api_key
 - **Params**: (apiKey: string).
 - **Returns**: AppResult<SetApiKeyResult> — {saved: bool, validation: ApiKeyOk, state: ApiKeyStatus}.
 - **Err**: invalidConfig / api_key_format_invalid; endpoint, network, timeout and storage codes below.
-- **Notes**: Trim outer ASCII whitespace; require 1–4096 printable ASCII bytes (0x21–0x7e). Validate before writing. Candidate or write failure preserves original credential/state; saved=true only after storage commit. Success increments revision.
+- **Notes**: Trim outer ASCII whitespace; require 1–4096 printable ASCII bytes (0x21–0x7e). Validate before writing; this save-time validation carries `X-Bind-Client: 1` so livesrv binds/rebinds the Key to this Windows client and disables the previous Key bound to it. Candidate or write failure preserves original credential/state; saved=true only after storage commit. Success increments revision.
 
 ### validate_api_key_candidate
 - **Params**: (apiKey: string).
 - **Returns**: AppResult<ApiKeyOk> — {valid: bool, status: u16, message: string}; same three safe fields.
 - **Err**: invalidConfig / api_key_format_invalid; endpoint, network and timeout codes below. No storage errors.
-- **Notes**: Validates the supplied candidate only. Never reads, writes, deletes, or mutates stored credential/state, and never grants the app gate. UI enables Save only after valid=true; Save still re-validates before writing. Same trim/format rules as set_api_key, same GET/X-API-Key/timeouts/status mapping as validate_api_key.
+- **Notes**: Validates the supplied candidate only. Never reads, writes, deletes, or mutates stored credential/state, never grants the app gate, and never carries `X-Bind-Client` (server-side binding is a save-only side effect). UI enables Save only after valid=true; Save still re-validates before writing. Same trim/format rules as set_api_key, same GET/X-API-Key/timeouts/status mapping as validate_api_key.
 
 ### validate_api_key
 - **Params**: none ({}); removed apiKey/url arguments.

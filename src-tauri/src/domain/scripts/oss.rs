@@ -119,6 +119,140 @@ pub fn sanitize_key_segment(s: &str) -> String {
     }
 }
 
+// ─── Backend-signed upload (user-isolated) ───────────────────────────────────
+
+/// Signed upload instructions returned by livesrv.
+#[derive(Debug, Clone)]
+pub struct UploadTicket {
+    pub upload_url: String,
+    pub headers: Vec<(String, String)>,
+    pub size_bytes: u64,
+    pub key: String,
+}
+
+#[derive(serde::Deserialize)]
+struct UploadURLResponse {
+    code: i64,
+    message: String,
+    data: UploadURLData,
+}
+
+#[derive(serde::Deserialize)]
+struct UploadURLData {
+    key: String,
+    upload_url: String,
+    headers: std::collections::HashMap<String, String>,
+    size_bytes: i64,
+}
+
+/// Strip the OSS signature query string to get the stable object URL that
+/// can be reported back as a task screenshot. The signed URL itself must
+/// never be persisted or logged.
+pub fn public_url_from_upload_url(upload_url: &str) -> Result<String, String> {
+    let mut url = reqwest::Url::parse(upload_url)
+        .map_err(|_| "oss: backend returned an invalid upload_url".to_string())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("oss: backend returned an unsafe upload_url".to_string());
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url.to_string())
+}
+
+/// Ask livesrv for a PUT URL scoped to the API key owner's OSS prefix.
+/// The script supplies only a relative prefix/filename; `user_id` is never
+/// sent, so a client cannot escape its user space.
+pub fn request_upload_url(
+    backend_url: &str,
+    api_key: &str,
+    client_id: &str,
+    prefix: &str,
+    filename: &str,
+    content_type: &str,
+    size_bytes: u64,
+) -> Result<UploadTicket, String> {
+    let endpoint = format!("{}/oss/upload-url", backend_url.trim_end_matches('/'));
+    let body = serde_json::json!({
+        "prefix": prefix,
+        "filename": filename,
+        "content_type": content_type,
+        "size_bytes": size_bytes,
+    });
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("oss: cannot build HTTP client: {e}"))?;
+    let response = client
+        .post(endpoint)
+        .header("Authorization", api_key)
+        .header("X-Client-Id", client_id)
+        .json(&body)
+        .send()
+        .map_err(|e| format!("oss: upload-url request failed: {e}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("oss: upload-url returned HTTP {status}"));
+    }
+    let parsed: UploadURLResponse = response
+        .json()
+        .map_err(|e| format!("oss: invalid upload-url response: {e}"))?;
+    if parsed.code != 200 {
+        return Err(format!("oss: upload-url failed: {}", parsed.message));
+    }
+    if parsed.data.size_bytes < 0 || parsed.data.size_bytes as u64 != size_bytes {
+        return Err("oss: upload-url size_bytes mismatch".to_string());
+    }
+    // Validate early so a malicious/broken backend cannot make us PUT to an
+    // arbitrary URL with the signed headers.
+    public_url_from_upload_url(&parsed.data.upload_url)?;
+
+    let mut headers: Vec<(String, String)> = parsed.data.headers.into_iter().collect();
+    headers.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(UploadTicket {
+        upload_url: parsed.data.upload_url,
+        headers,
+        size_bytes,
+        key: parsed.data.key,
+    })
+}
+
+/// PUT the local bytes to the signed URL. `Content-Length` is set by reqwest
+/// from the body; sending it twice corrupts the signed request.
+pub fn put_upload(ticket: &UploadTicket, data: Vec<u8>) -> Result<(), String> {
+    if data.len() as u64 != ticket.size_bytes {
+        return Err(format!(
+            "oss: local file size {} does not match signed size {}",
+            data.len(),
+            ticket.size_bytes
+        ));
+    }
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("oss: cannot build HTTP client: {e}"))?;
+    let mut req = client.put(&ticket.upload_url);
+    for (name, value) in &ticket.headers {
+        if name.eq_ignore_ascii_case("content-length") {
+            continue;
+        }
+        req = req.header(name.as_str(), value.as_str());
+    }
+    let response = req
+        .body(data)
+        .send()
+        .map_err(|e| format!("oss: signed PUT failed: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("oss: signed PUT returned HTTP {}", response.status()));
+    }
+    Ok(())
+}
+
 // ─── Network PUT ──────────────────────────────────────────────────────────────
 
 /// Upload raw bytes to Aliyun OSS at `key`, using HMAC-SHA1 auth.
@@ -208,6 +342,34 @@ pub fn png_to_jpeg(png: &[u8], quality: u8, max_width: u32) -> Result<Vec<u8>, S
 mod tests {
     use super::*;
 
+    #[test]
+    fn public_url_from_upload_url_strips_signature_without_touching_key() {
+        let signed = "https://bucket.oss-cn-beijing.aliyuncs.com/u/7/dy/20261126/abc_1.jpg?X-Amz-Signature=secret&x=1";
+        assert_eq!(
+            public_url_from_upload_url(signed).unwrap(),
+            "https://bucket.oss-cn-beijing.aliyuncs.com/u/7/dy/20261126/abc_1.jpg"
+        );
+    }
+
+    #[test]
+    fn public_url_from_upload_url_rejects_credentials_and_non_http() {
+        assert!(public_url_from_upload_url("ftp://bucket/x.jpg?sig=1").is_err());
+        assert!(public_url_from_upload_url("https://u:p@bucket/x.jpg").is_err());
+        assert!(public_url_from_upload_url("not a url").is_err());
+    }
+
+    #[test]
+    fn put_upload_refuses_size_mismatch_before_network() {
+        let ticket = UploadTicket {
+            upload_url: "https://example.invalid/x.jpg".into(),
+            headers: vec![("Content-Type".into(), "image/jpeg".into())],
+            size_bytes: 2,
+            key: "x.jpg".into(),
+        };
+        let err = put_upload(&ticket, b"abc".to_vec()).unwrap_err();
+        assert!(err.contains("size mismatch") || err.contains("does not match"));
+    }
+
     /// Golden test for the exact wire format Aliyun expects. Locks the
     /// canonical string-to-sign shape — if this ever drifts, uploads will
     /// silently start returning 403 (SignatureDoesNotMatch).
@@ -288,6 +450,99 @@ mod tests {
     /// with the JPEG SOI marker `0xFF 0xD8`. Also verifies that `max_width=0`
     /// means "don't downscale" — the encoded JPEG decodes back to the
     /// original dimensions.
+    #[test]
+    fn request_upload_url_sends_key_and_client_id_and_parses_ticket() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let mut raw = Vec::new();
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if raw.windows(4).any(|part| part == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let body = r#"{"code":200,"message":"ok","data":{"key":"dy/1.jpg","upload_url":"https://oss.example.com/bucket/dy/1.jpg?sig=secret","headers":{"Content-Type":"image/jpeg"},"size_bytes":4}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            String::from_utf8(raw).unwrap()
+        });
+
+        let ticket = request_upload_url(
+            &format!("http://{addr}"),
+            "saved-api-key",
+            "mb-test-client",
+            "dy",
+            "1.jpg",
+            "image/jpeg",
+            4,
+        )
+        .expect("valid ticket");
+        let request = server.join().unwrap();
+        let lower = request.to_ascii_lowercase();
+        assert!(lower.starts_with("post /oss/upload-url http/1.1"));
+        assert!(lower.contains("authorization: saved-api-key\r\n"));
+        assert!(lower.contains("x-client-id: mb-test-client\r\n"));
+        assert!(request.contains("\"prefix\":\"dy\""));
+        assert_eq!(ticket.key, "dy/1.jpg");
+        assert_eq!(ticket.size_bytes, 4);
+        assert_eq!(
+            ticket.headers,
+            vec![("Content-Type".to_owned(), "image/jpeg".to_owned())]
+        );
+    }
+
+    #[test]
+    fn request_upload_url_rejects_size_mismatch_and_non_success_codes() {
+        use std::io::{Read, Write};
+
+        for (status, body) in [
+            (
+                "200 OK",
+                r#"{"code":200,"message":"ok","data":{"key":"k","upload_url":"https://oss.example.com/b/k","headers":{},"size_bytes":3}}"#,
+            ),
+            ("401 Unauthorized", "{}"),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind listener");
+            let addr = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf).unwrap();
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
+            let err = request_upload_url(
+                &format!("http://{addr}"),
+                "saved-api-key",
+                "mb-test-client",
+                "dy",
+                "1.jpg",
+                "image/jpeg",
+                4,
+            )
+            .expect_err("must reject");
+            server.join().unwrap();
+            assert!(err.contains("size_bytes mismatch") || err.contains("HTTP 401"), "{err}");
+        }
+    }
+
     #[test]
     fn png_to_jpeg_round_trips_a_synthetic_image() {
         // Build a 32×16 RGB PNG in-memory.

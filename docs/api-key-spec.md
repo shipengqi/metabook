@@ -8,7 +8,7 @@
 
 本地 API 为 Tauri invoke，不新增 HTTP 服务或 REST 路由。ipc://command 仅为文档路径标识；方法均为 IPC command，实际 invoke('command', args)，统一经 TauriClient。Rust 返回 AppResult<T>：resolve 为下述 JSON，reject 为既有 {kind,message}。
 
-validate_api_key 从 {apiKey,url} 改为 {}，读取系统凭据及可信编译配置；ApiKeyOk 的 valid/status/message 三字段保持原形。另增 validate_api_key_candidate(apiKey) 仅校验候选、不落库。所有密钥 command 同步 docs/ipc-surface.md、lib.rs 注册、commands 导出、real/fake TS 客户端/测试，不修改其他 API。所有密钥 command 检查调用 WebviewWindow 标签为 main，其他窗口 reject {kind:'invalidConfig',message:'api_key_window_forbidden'}。
+validate_api_key 从 {apiKey,url} 改为 {}，读取系统凭据及可信编译配置；ApiKeyOk 的 valid/status/message 三字段保持原形。另增 validate_api_key_candidate(apiKey) 仅校验候选、不落库、不触发服务端 Key 绑定；真正绑定只发生在 set_api_key 保存时。所有密钥 command 同步 docs/ipc-surface.md、lib.rs 注册、commands 导出、real/fake TS 客户端/测试，不修改其他 API。所有密钥 command 检查调用 WebviewWindow 标签为 main，其他窗口 reject {kind:'invalidConfig',message:'api_key_window_forbidden'}。
 
 ## 2. DTO
 
@@ -53,7 +53,7 @@ Rust 新 DTO 使用 serde camelCase。不返回 key、片段、长度、指纹�
 
 去首尾 ASCII 空白后为 1–4096 字节，只允许可打印 ASCII 0x21–0x7E；禁止内部空白/换行/控制字符/非 ASCII，不限定业务前缀。格式不符 reject invalidConfig / api_key_format_invalid；零网络和存储变更。前端做同样的空值/长度提示，Rust 最终校验。
 
-获取操作锁 → 校验候选 → 2xx 才写系统凭据库 → 写成功发布 valid 并递增 revision。候选失败不写、不删除、不改变旧 key/状态；先校验后替换，不先删除。
+获取操作锁 → 保存校验（请求带 `X-Bind-Client: 1`，服务端在此时绑定/换绑 Key，并停用该客户端原来的 Key）→ 2xx 才写系统凭据库 → 写成功发布 valid 并递增 revision。候选失败不写、不删除、不改变旧 key/状态；先校验后替换，不先删除。
 
 成功示例：
 ~~~json
@@ -79,7 +79,7 @@ Rust 新 DTO 使用 serde camelCase。不返回 key、片段、长度、指纹�
 
 方法 IPC；TS validateApiKeyCandidate(apiKey: string): Promise<ApiKeyValidationResult>；请求 {"apiKey":"<用户输入>"}；Rust api_key: String。
 
-去首尾 ASCII 空白、1–4096 字节可打印无空白 ASCII 的规则与 set_api_key 相同；格式不符 reject invalidConfig / api_key_format_invalid，零请求。操作锁内只调用固定 URL 的 GET 校验，不读凭据库、不写凭据库、不改内存状态、不递增 revision，也不能让用户操作门禁通过。返回 §8 的 2xx/非 2xx 安全代码；网络、超时、配置异常按 §8 映射为 reject。UI 在 valid=true 后才允许点击保存；保存时 set_api_key 会再次校验再写库。
+去首尾 ASCII 空白、1–4096 字节可打印无空白 ASCII 的规则与 set_api_key 相同；格式不符 reject invalidConfig / api_key_format_invalid，零请求。操作锁内只调用固定 URL 的 GET 校验（带 `X-Client-Id` 做冲突检查，但**不带** `X-Bind-Client`），不读凭据库、不写凭据库、不改内存状态、不递增 revision，也不能让用户操作门禁通过。服务端对候选校验不得写入 client_id。返回 §8 的 2xx/非 2xx 安全代码；网络、超时、配置异常按 §8 映射为 reject。UI 在 valid=true 后才允许点击保存；保存时 set_api_key 会再次校验（带绑定标记）再写库。
 
 ## 6. ipc://validate_api_key
 
@@ -97,12 +97,12 @@ Rust 新 DTO 使用 serde camelCase。不返回 key、片段、长度、指纹�
 
 ## 8. 外部 HTTP 校验与状态码
 
-路径为 METABOOK_VALIDATE_URL 的完整路径；/api/apikeys/validate 仅示例，具体路径以部署方为准。方法 GET；无 query/body；X-API-Key: <当前或候选用户 key>。key 不进入 URL、环境变量或日志。允许 http 或 https 绝对地址（HTTPS 走系统 TLS 验证；HTTP 明文传输 key，仅限可信网络，由部署方承担传输安全）；仍需 host、禁止 userinfo/query/fragment/控制字符，无重定向，连接 5 秒/总请求 10 秒，无内部重试，不读取正文。地址由 build.rs 从 shell 环境变量或项目根 .env 在编译期注入，shell 值优先。
+路径为 METABOOK_VALIDATE_URL 的完整路径；/api/apikeys/validate 仅示例，具体路径以部署方为准。方法 GET；无 query/body；X-API-Key: <当前或候选用户 key>；X-Client-Id: <本机 Windows 客户端 ID>（冲突检查用）；仅 set_api_key 的保存校验额外带 X-Bind-Client: 1。服务端接受 X-API-Key 或 Authorization（Bearer / ApiKey / 裸值）。key 不进入 URL、环境变量或日志。允许 http 或 https 绝对地址（HTTPS 走系统 TLS 验证；HTTP 明文传输 key，仅限可信网络，由部署方承担传输安全）；仍需 host、禁止 userinfo/query/fragment/控制字符，无重定向，连接 5 秒/总请求 10 秒，无内部重试，不读取正文。地址由 build.rs 从 shell 环境变量或项目根 .env 在编译期注入，shell 值优先。
 
 | 响应/故障 | ApiKeyOk 或 AppError | validate 当前状态 |
 |---|---|---|
 | 200–299 | valid=true，status=原值，message=valid | valid |
-| 401/403 | valid=false，status=原值，message=invalid_key | invalid |
+| 401/403 | valid=false，status=原值，message=invalid_key（403 可能是「已绑定其他客户端」，服务端日志会记录具体 Key/客户端；客户端不读正文） | invalid |
 | 429 | valid=false，status=429，message=rate_limited | service_error |
 | 500–599 | valid=false，status=原值，message=service_unavailable | service_error |
 | 300–399/其他非 2xx | valid=false，status=原值，message=unexpected_status | service_error |

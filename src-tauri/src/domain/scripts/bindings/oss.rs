@@ -7,7 +7,8 @@
 //! provides policy.
 //!
 //! Bindings registered here:
-//! - `oss_upload_file(cfg, key, path, content_type)` → public URL string
+//! - `oss_upload_file(cfg, key, path, content_type)` → public URL string (script-owned credentials)
+//! - `oss_upload_via_livesrv(backend_url, prefix, filename, path, content_type)` → public URL string
 //! - `oss_safe_key(s)` → URL-safe single key segment
 //!
 //! Example:
@@ -24,9 +25,14 @@
 //! ```
 
 use rhai::{Engine, Map};
+use std::sync::Arc;
 
+use crate::domain::api_key::CredentialStore;
 use crate::domain::scripts::bindings::runtime;
-use crate::domain::scripts::oss::{endpoint_host, oss_put, sanitize_key_segment, OssConfig};
+use crate::domain::scripts::oss::{
+    endpoint_host, oss_put, public_url_from_upload_url, put_upload, request_upload_url,
+    sanitize_key_segment, OssConfig,
+};
 
 /// Characters that survive a URL round-trip unchanged in an OSS object key.
 ///
@@ -60,7 +66,11 @@ fn config_from_map(cfg: &Map) -> Result<OssConfig, Box<rhai::EvalAltResult>> {
     })
 }
 
-pub fn register(engine: &mut Engine) {
+pub fn register(
+    engine: &mut Engine,
+    store: Arc<dyn CredentialStore>,
+    client_id: Arc<String>,
+) {
     // Pure helper: lets scripts derive a safe key segment from arbitrary
     // task names / labels (CJK, spaces, punctuation) without the engine
     // silently rewriting their keys.
@@ -119,6 +129,63 @@ pub fn register(engine: &mut Engine) {
                 endpoint_host(&cfg.endpoint),
                 key
             ))
+        },
+    );
+
+    // Backend-signed upload: livesrv decides the user-scoped key and signs
+    // the PUT URL; the script only picks a relative prefix/filename.
+    engine.register_fn(
+        "oss_upload_via_livesrv",
+        move |backend_url: &str,
+              prefix: &str,
+              filename: &str,
+              path: &str,
+              content_type: &str|
+              -> Result<String, Box<rhai::EvalAltResult>> {
+            let run = runtime::current();
+            runtime::check_cancel(&run)?;
+
+            let metadata = std::fs::metadata(path)
+                .map_err(|e| -> Box<rhai::EvalAltResult> {
+                    format!("oss: cannot stat '{}': {}", path, e).into()
+                })?;
+            let size = metadata.len();
+            if size == 0 {
+                return Err("oss: refusing to upload an empty file".into());
+            }
+
+            let api_key = store
+                .read()
+                .map_err(|e| -> Box<rhai::EvalAltResult> {
+                    format!("oss: cannot read saved API key: {}", e).into()
+                })?
+                .ok_or_else(|| -> Box<rhai::EvalAltResult> {
+                    "oss: no saved API key; configure it in settings first".into()
+                })?;
+
+            let ticket = request_upload_url(
+                backend_url,
+                &api_key,
+                &client_id,
+                prefix,
+                filename,
+                content_type,
+                size,
+            )
+            .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
+            runtime::check_cancel(&run)?;
+
+            let data = std::fs::read(path).map_err(|e| -> Box<rhai::EvalAltResult> {
+                format!("oss: cannot read '{}': {}", path, e).into()
+            })?;
+            put_upload(&ticket, data)
+                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
+            runtime::check_cancel(&run)?;
+
+            // The ticket's upload_url is signed; return only the stable public
+            // object URL so scripts can report it as screenshot_url.
+            public_url_from_upload_url(&ticket.upload_url)
+                .map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })
         },
     );
 }

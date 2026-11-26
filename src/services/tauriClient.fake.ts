@@ -120,6 +120,9 @@ export class FakeTauriClient implements TauriClient {
         }
         return { ...this.apiKeyState };
     }
+    async getClientId(): Promise<string> {
+        return 'mb-00000000000000000000000000000001';
+    }
     async setApiKey(apiKey: string): Promise<SetApiKeyResult> {
         if (!normalizeApiKey(apiKey)) throw { kind: 'invalidConfig', message: 'api_key_format_invalid' };
         this.apiKeyState = { configured: true, storage: 'system', validation: 'valid', lastValidatedAt: new Date().toISOString(), revision: this.apiKeyState.revision + 1 };

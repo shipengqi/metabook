@@ -277,9 +277,12 @@ for phrase in task.phrases {
 
 | 函数 | 说明 |
 |------|------|
+| `api_key()` | 读取客户端已保存并验证的 API Key（系统钥匙串，只读；未配置时抛错） |
+| `client_id()` | 返回本机 Windows 客户端的稳定 ID（用于 livesrv Key 绑定，非密钥） |
 | `device_serial()` | 返回当前设备序列号 |
 | `scripts_dir()` | 返回当前脚本目录的绝对路径 |
 | `sleep(seconds)` | 暂停执行（期间响应「停止」） |
+| `now_ms()` | 返回 Unix 时间戳（毫秒），用于按实际时间触发心跳 |
 | `rand_float()` | 返回 `[0.0, 1.0)` 随机数 |
 | `start_app(package)` | 启动 App，如 `"com.ss.android.ugc.aweme"` |
 | `shell(cmd)` | 执行 `adb shell` 命令，返回 stdout 字符串 |
@@ -299,7 +302,8 @@ for phrase in task.phrases {
 | `capture_burst(label, options)` | 同上，但帧数 / 质量 / 缩放 / 间隔 / 超时由脚本指定 |
 | `http(method, url, body, headers)` | 发起 HTTP 请求，返回 `#{ status, body }` |
 | `oss_safe_key(s)` | 把任意字符串转成 URL / 签名安全的 key 段 |
-| `oss_upload_file(cfg, key, path, content_type)` | 上传本地文件到阿里云 OSS，返回访问 URL |
+| `oss_upload_file(cfg, key, path, content_type)` | 用脚本自带凭证直传 OSS，返回访问 URL |
+| `oss_upload_via_livesrv(backend_url, prefix, filename, path, content_type)` | 用已保存的 API Key 向 livesrv 换签名 URL 后直传，OSS 路径按用户隔离，返回公开 URL |
 | `print(msg)` | 输出日志到面板（Rhai 内置，非本引擎注册） |
 
 `comment_sleep(interval)` **不是内置函数**——它是 `automation/examples/comment_stop_repro.rhai` 里用 `fn` 自定义的脚本函数。策略性的等待 / 重试逻辑请在脚本里自己实现，引擎只提供基础能力。
@@ -319,9 +323,27 @@ let shots = capture_burst("comment", #{
 
 返回值始终是本地 JPEG 路径数组；参数不合法会在调用时直接报错，不会静默降级。
 
-### OSS 上传（配置由脚本提供）
+### OSS 上传（推荐：经 livesrv 签发 URL）
 
-引擎只提供能力，不代读任何配置文件。`capture_burst()` 只保存本地 JPEG，不会自动上传；上传与否、上传到哪、用什么凭证，全部由脚本决定。凭证、bucket、endpoint 由脚本自己给出（字面量，或用 `load_json` 读自己的配置文件）：
+任务截图推荐走 `oss_upload_via_livesrv(backend_url, prefix, filename, path, content_type)`：它用客户端已保存的 API Key 调用 `POST /api/oss/upload-url`，服务端按 Key 归属用户写入 `u/<user_id>/` 前缀并签发 15 分钟有效的 PUT URL；脚本再把本地文件 PUT 到 OSS，返回**去掉签名参数后的公开 URL**，可直接作为任务的 `screenshot_url` 上报。
+
+```rhai
+let cfg = load_json(`${scripts_dir()}/configs/backend.json`);
+let shots = capture_burst("comment_1");
+let url = oss_upload_via_livesrv(
+    cfg.url,
+    `dy-qirui/${oss_safe_key(device_serial())}`,
+    `comment_42_1_1.jpg`,
+    shots[0],
+    "image/jpeg",
+);
+```
+
+脚本只提供相对 `prefix` 和 `filename`，不能传 `user_id` 越界；服务端还会校验图片类型与大小（默认上限 20 MiB）。
+
+### OSS 上传（脚本自带凭证，兼容方式）
+
+引擎仍提供底层能力，不代读任何配置文件。`capture_burst()` 只保存本地 JPEG，不会自动上传；上传与否、上传到哪、用什么凭证，全部由脚本决定。凭证、bucket、endpoint 由脚本自己给出（字面量，或用 `load_json` 读自己的配置文件）：
 
 ```rhai
 // 1) 凭证由脚本提供。可以把配置放在自己的文件里，用 load_json 读出后直接传入：
@@ -359,8 +381,13 @@ print(`完成 ${urls.len()}/${paths.len()} 张`);
 
 几个约定：
 
+- 访问 livesrv 的任务接口时，脚本用 `api_key()` 取客户端设置里已保存的 Key，不要在 `configs/backend.json` 里再放一份明文；Key 只在系统钥匙串中保存一份。
+- 后台把 Key 绑定到 `client_id()` 返回的**Windows 客户端 ID**（不是手机序列号）；同一客户端控制的多台手机共用这把 Key，请求里统一带 `X-Client-Id: client_id()`。
+- 管理员创建 Key 时不用填客户端 ID：在设置弹窗里点「校验」只做只读检查，不会绑定；点「保存」时才会把 Key 绑定到本机（其它机器再用会被服务端拒绝并记录日志）。本机换 Key 时旧 Key 会被停用，不能继续使用；未绑定的 Key 不能领取任务。
+
 - `capture_burst()` 返回的是**本地绝对路径数组**，文件不会再被删除，所以可以先拿全部路径、之后任意时刻再上传。
-- `oss_upload_file()` 是**同步**的：返回 URL 即上传完成；失败会抛错，用 `try/catch` 决定是否中断整段脚本。拿到 URL 后可以立刻用 `http()` 上报自己的业务系统。
+- `oss_upload_via_livesrv()` 返回的公开 URL 已去掉签名参数，可直接写入任务 `screenshot_url`；底层 PUT 仍按服务端返回的 `Content-Type`/`Content-Length` 签名，文件本地大小必须与申请 URL 时一致。
+- `oss_upload_file()` 是**同步**的：返回 URL 即上传完成；失败会抛错，用 `try/catch` 决定是否中断整段脚本。这条路径不经过 livesrv，**不按用户隔离**，仅适合脚本自己管理凭证的场景。
 - `key` 只允许 `[A-Za-z0-9._/-~]`。含中文、空格或 `?` 等字符会直接报错——否则 URL 会被 percent-encode 而签名里的 CanonicalizedResource 不会，阿里云返回 403。请先用 `oss_safe_key()` 处理每一段。
 - **key 的唯一性由脚本保证**：OSS 同名 key 是覆盖写。示例里的 `batch` 请换成任务 ID / 序号等自己的标识。
 
@@ -384,7 +411,7 @@ print(`完成 ${urls.len()}/${paths.len()} 张`);
 
 ### 后台任务配置
 
-可在 `configs/backend.json` 中维护自有脚本的服务配置（参考 `configs/backend.json.example`），由脚本自行读取和使用通用 HTTP 接口。当前没有内建的任务获取函数。应用设置中的 API key 仅用于应用校验，不会自动写入此文件或注入脚本 HTTP 请求；OSS 凭据也是独立配置。
+可在 `configs/backend.json` 中维护自有脚本的服务配置（参考 `configs/backend.json.example`），由脚本自行读取和使用通用 HTTP 接口。当前没有内建的任务获取函数。应用设置中的 API key 仅用于应用校验，不会自动写入此文件或注入脚本 HTTP 请求；脚本必须显式带 `Authorization: api_key()` 与 `X-Client-Id: client_id()`（校验端点则用 `X-API-Key`，任务接口也接受裸 `Authorization`）。OSS 凭据也是独立配置。
 
 ---
 

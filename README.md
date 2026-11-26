@@ -192,18 +192,24 @@ folder and load it with `load_json()`:
 ```json
 {
   "url": "http://your-server/api",
-  "api_key": "your_api_key",
   "timeout": 10,
   "max_retries": 3,
   "retry_delay": 2.0
 }
 ```
 
-OSS uploads work the same way: `oss_upload_file(cfg, key, path, content_type)`
-takes a Rhai map with `access_key_id`, `access_key_secret`, `bucket_name` and
-`endpoint`. Build that map from a literal, from `load_json()` on a file you
-own, or from any other source you prefer. See [GUIDE.md](GUIDE.md) for a
-worked example. `capture_burst(label)` only saves JPEGs locally — it never uploads.
+Do not put the API key here. Scripts read it with `api_key()` from the
+system keyring and the Windows client ID with `client_id()`; both are sent
+on every livesrv task request.
+
+For task screenshots, prefer `oss_upload_via_livesrv(backend_url, prefix,
+filename, path, content_type)`: it exchanges the saved API key for a signed
+PUT URL, so livesrv places the object under that user's OSS prefix. The
+lower-level `oss_upload_file(cfg, key, path, content_type)` still accepts a
+script-owned Rhai map with `access_key_id`, `access_key_secret`, `bucket_name`
+and `endpoint`, but it does not enforce user isolation. See
+[GUIDE.md](GUIDE.md) for worked examples. `capture_burst(label)` only saves
+JPEGs locally — it never uploads.
 
 Config files containing credentials are gitignored — never commit real secrets.
 

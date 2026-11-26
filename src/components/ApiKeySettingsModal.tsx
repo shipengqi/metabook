@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X, KeyRound } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { useTauriClient } from '../services/TauriClientContext';
 import type { ApiKeyManager } from '../hooks/useApiKeyValidation';
 import { normalizeApiKey, type ApiKeyError } from '../services/apiKeySafety';
 
@@ -20,6 +21,8 @@ const errorKeys: Record<ApiKeyError, string> = {
 /** Mounted only while open: never read back or prefill the stored key. */
 export default function ApiKeySettingsModal({ apiKey, onClose }: Props) {
     const { t } = useI18n();
+    const tauri = useTauriClient();
+    const [clientId, setClientId] = useState('');
     const [input, setInput] = useState('');
     const [validatedKey, setValidatedKey] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<Feedback>(null);
@@ -69,6 +72,11 @@ export default function ApiKeySettingsModal({ apiKey, onClose }: Props) {
             if (restore?.isConnected) restore.focus();
         };
     }, []);
+    useEffect(() => {
+        let active = true;
+        void tauri.getClientId().then(id => { if (active && mounted.current) setClientId(id); }).catch(() => {});
+        return () => { active = false; };
+    }, [tauri]);
     useEffect(() => {
         if (!apiKey.busy && document.activeElement === document.body) inputRef.current?.focus();
     }, [apiKey.busy]);
@@ -136,6 +144,11 @@ export default function ApiKeySettingsModal({ apiKey, onClose }: Props) {
                 <h2 id="api-key-title" className="flex items-center gap-2 text-lg font-bold pr-10"><KeyRound size={20} />{t('apiKey.title')}</h2>
                 <button type="button" data-testid="api-key-close" aria-label={t('common.close')} disabled={apiKey.busy} onClick={close} className="absolute top-4 right-4 p-2 disabled:opacity-40"><X size={20} /></button>
                 <p id="api-key-storage" className="text-sm text-zinc-400 my-4">{t('apiKey.storage')}</p>
+                {clientId && (
+                    <p data-testid="api-key-client-id" className="text-xs text-zinc-400 -mt-2 mb-4 break-all">
+                        本机客户端 ID：<code className="text-primary">{clientId}</code>（点「保存」后 Key 会绑定到这个 ID，同一台电脑控制的多台手机共用该 Key）
+                    </p>
+                )}
                 <form onSubmit={validate} className="space-y-4 mt-4">
                     <label htmlFor="api-key-input" className="block text-sm">{t('apiKey.input')}</label>
                     <input ref={inputRef} id="api-key-input" data-testid="api-key-input" type="password" placeholder={t('apiKey.placeholder')} autoComplete="off" spellCheck={false} autoCapitalize="none" value={input} disabled={apiKey.busy} onChange={event => { setInput(event.target.value); setValidatedKey(null); setFeedback(null); }} aria-invalid={feedback?.kind === 'error'} aria-describedby={feedback ? 'api-key-feedback' : undefined} className="w-full rounded-xl bg-transparent border border-zinc-600 px-3 py-2 focus:outline-primary placeholder:text-zinc-500" />
