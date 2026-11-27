@@ -33,7 +33,7 @@ use std::os::unix::process::CommandExt;
 pub struct RhaiEngineState {
     pub engine: Arc<rhai::Engine>,
 }
-/// Stable Windows client ID used to bind a livesrv API Key to this machine.
+/// Stable client ID used to bind a livesrv API Key to this client.
 pub struct ClientIdState {
     pub id: Arc<String>,
 }
@@ -105,17 +105,23 @@ pub fn run() {
             // sockets, scrcpy children (mirror + headless), and stream
             // slots. `ScrcpyState`/`ControlState`/`MirrorState` deleted.
             app.manage(DeviceRegistry::new());
-            // Stable per-installation client ID. All phones driven by this
-            // Windows app send the same X-Client-Id and share its API Key.
-            // Validation reports this ID to livesrv; only the Save flow binds.
-            // A fixed placeholder would make unrelated installs share one
-            // identity, so persistence failure must fail startup instead.
+            // Stable client ID. All phones driven by this app send the same
+            // X-Client-Id and share its API Key. Validation reports this ID to
+            // livesrv; only the Save flow binds. The native credential store is
+            // authoritative so uninstalling with "delete app data" keeps the ID;
+            // the app config dir holds a fallback cache. A fixed placeholder
+            // would make unrelated installs share one identity, so failure to
+            // persist anywhere must fail startup instead.
             let client_id_path = app
                 .path()
                 .app_config_dir()
                 .map(|dir| dir.join("client_id"))
                 .unwrap_or_else(|_| std::env::temp_dir().join("metabook-client-id"));
-            let client_id = Arc::new(domain::client_id::load_or_create(&client_id_path)?);
+            let client_id_store = domain::client_id::KeyringClientIdStore::production();
+            let client_id = Arc::new(domain::client_id::load_or_create_persistent(
+                &client_id_store,
+                &client_id_path,
+            )?);
             app.manage(ClientIdState {
                 id: client_id.clone(),
             });

@@ -142,7 +142,7 @@ DTOs contain no secret or secret fragments. Errors retain the existing {kind,mes
 
 ### get_client_id
 - **Params**: none.
-- **Returns**: string — stable Windows client ID (`mb-<32 hex>`), persisted in the app config dir.
+- **Returns**: string — stable client ID (`mb-<32 hex>`), persisted in the native credential store (`client-id` account) and mirrored to the app config dir as a fallback cache.
 - **Err**: none. Not a secret; shown in the API key settings dialog.
 - **Notes**: Same ID is sent as `X-Client-Id` on validation/task requests. Scripts can read it via `client_id()`.
 

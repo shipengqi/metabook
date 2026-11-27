@@ -97,7 +97,7 @@ Rust 新 DTO 使用 serde camelCase。不返回 key、片段、长度、指纹�
 
 ## 8. 外部 HTTP 校验与状态码
 
-路径为 METABOOK_VALIDATE_URL 的完整路径；/api/apikeys/validate 仅示例，具体路径以部署方为准。方法 GET；无 query/body；X-API-Key: <当前或候选用户 key>；X-Client-Id: <本机 Windows 客户端 ID>（冲突检查用）；仅 set_api_key 的保存校验额外带 X-Bind-Client: 1。服务端接受 X-API-Key 或 Authorization（Bearer / ApiKey / 裸值）。key 不进入 URL、环境变量或日志。允许 http 或 https 绝对地址（HTTPS 走系统 TLS 验证；HTTP 明文传输 key，仅限可信网络，由部署方承担传输安全）；仍需 host、禁止 userinfo/query/fragment/控制字符，无重定向，连接 5 秒/总请求 10 秒，无内部重试，不读取正文。地址由 build.rs 从 shell 环境变量或项目根 .env 在编译期注入，shell 值优先。
+路径为 METABOOK_VALIDATE_URL 的完整路径；/api/apikeys/validate 仅示例，具体路径以部署方为准。方法 GET；无 query/body；X-API-Key: <当前或候选用户 key>；X-Client-Id: <本机客户端 ID，系统凭据库持久化>（冲突检查用）；仅 set_api_key 的保存校验额外带 X-Bind-Client: 1。服务端接受 X-API-Key 或 Authorization（Bearer / ApiKey / 裸值）。key 不进入 URL、环境变量或日志。允许 http 或 https 绝对地址（HTTPS 走系统 TLS 验证；HTTP 明文传输 key，仅限可信网络，由部署方承担传输安全）；仍需 host、禁止 userinfo/query/fragment/控制字符，无重定向，连接 5 秒/总请求 10 秒，无内部重试，不读取正文。地址由 build.rs 从 shell 环境变量或项目根 .env 在编译期注入，shell 值优先。
 
 | 响应/故障 | ApiKeyOk 或 AppError | validate 当前状态 |
 |---|---|---|

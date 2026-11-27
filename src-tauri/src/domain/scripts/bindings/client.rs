@@ -1,9 +1,9 @@
-//! Windows client identity binding.
+//! Client identity binding.
 //!
 //! Bindings registered here:
-//! - `client_id()` → String, stable per Metabook installation
+//! - `client_id()` → String, stable per credential-backed Metabook client
 //!
-//! livesrv can bind one API Key to one Windows client. Every phone driven by
+//! livesrv can bind one API Key to one Metabook client. Every phone driven by
 //! that client sends this ID in `X-Client-Id` and therefore shares the key.
 
 use std::sync::Arc;
