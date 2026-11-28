@@ -186,7 +186,7 @@ export default function MultiDeviceView() {
 
       <StatusBar
         totalDevices={scrcpy.devices.length}
-        connectedDevices={scrcpy.devices.length}
+        connectedDevices={onlineDevices.length}
         selectedDevices={selectedDevices.size}
       />
 

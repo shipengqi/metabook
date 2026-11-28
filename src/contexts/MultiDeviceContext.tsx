@@ -19,6 +19,8 @@
  *   selection, device groups, batch operations.
  * - {@link MultiDeviceContextValue.deviceConfigs}: per-device
  *   `ScrcpyConfig` overrides.
+ * - {@link MultiDeviceContextValue.mirrorHealth}: mirror-stream failures
+ *   and per-device retry ticks.
  * - {@link MultiDeviceContextValue.scriptsDir}: the user-selected Rhai
  *   scripts directory (persisted in localStorage).
  * - {@link MultiDeviceContextValue.apiKeyValid}: whether the backend API
@@ -36,6 +38,7 @@ import { createContext, useContext } from 'react';
 import type { useMultiDevice } from '../hooks/useMultiDevice';
 import type { useScrcpy } from '../hooks/useScrcpy';
 import type { useDeviceConfigs } from '../hooks/useDeviceConfigs';
+import type { MirrorHealth } from '../hooks/useMirrorHealth';
 
 export type MultiDeviceHook = ReturnType<typeof useMultiDevice>;
 export type ScrcpyHook = ReturnType<typeof useScrcpy>;
@@ -45,6 +48,8 @@ export interface MultiDeviceContextValue {
     multi: MultiDeviceHook;
     scrcpy: ScrcpyHook;
     deviceConfigs: DeviceConfigsHook;
+    /** Mirror-stream failure state and retry controls. */
+    mirrorHealth: MirrorHealth;
     scriptsDir: string;
     setScriptsDir: (dir: string) => void;
     apiKeyValid: boolean;

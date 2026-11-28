@@ -3,6 +3,8 @@ import { Settings, RefreshCw, Wifi, Trash2, Monitor, Star } from 'lucide-react';
 import type { DeviceStatus } from '../../types/multiDevice';
 import { useI18n } from '../../i18n';
 import { useTauriClient } from '../../services/TauriClientContext';
+import { useMultiDeviceContext } from '../../contexts/MultiDeviceContext';
+import type { MirrorFailure } from '../../types/multiDevice';
 import DeviceStream, { PREVIEW_CONFIG } from '../group/DeviceStream';
 
 interface DeviceCardProps {
@@ -100,9 +102,17 @@ const DeviceCard = memo(function DeviceCard({
 }: DeviceCardProps) {
   const { t } = useI18n();
   const tauri = useTauriClient();
+  const { mirrorHealth } = useMultiDeviceContext();
   const cardRef = React.useRef<HTMLDivElement>(null);
   const [isVisible, setIsVisible] = React.useState(false);
   const [reconnectOpen, setReconnectOpen] = React.useState(false);
+
+  // Bind the generic DeviceStream to this app's shared failure registry.
+  // reportError is stable from useMirrorHealth, so this callback is too.
+  const handleMirrorError = useCallback(
+    (error: MirrorFailure | null) => mirrorHealth.reportError(serial, error),
+    [mirrorHealth.reportError, serial],
+  );
 
   // DeviceStream now owns the stream lifecycle (start/stop) internally;
   // the card only needs to gate rendering on visibility + online status.
@@ -165,6 +175,8 @@ const DeviceCard = memo(function DeviceCard({
             config={PREVIEW_CONFIG}
             interactive={false}
             onListenerReady={handleListenerReady}
+            onErrorChange={handleMirrorError}
+            retryTick={mirrorHealth.getRetryTick(serial)}
           />
         ) : (
           <div className="w-full h-full flex items-center justify-center text-zinc-700">

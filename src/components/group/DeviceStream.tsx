@@ -7,6 +7,7 @@ import { Channel } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useTauriClient } from '../../services/TauriClientContext';
 import type { GroupInputEvent } from '../../services/generated';
+import type { MirrorFailure } from '../../types/multiDevice';
 import { isAppError, appErrorMessage } from '../../services/appError';
 import { useI18n } from '../../i18n';
 
@@ -44,6 +45,10 @@ interface Props {
   interactive?: boolean;
   onSizeReady?: (w: number, h: number) => void;
   onListenerReady?: () => void;
+  /** Report stream start failures (and recovery) to the owner. */
+  onErrorChange?: (error: MirrorFailure | null) => void;
+  /** Increment to force a fresh stream start (explicit retry). */
+  retryTick?: number;
 }
 
 function DeviceStream({
@@ -54,6 +59,8 @@ function DeviceStream({
   interactive = true,
   onSizeReady,
   onListenerReady,
+  onErrorChange,
+  retryTick = 0,
 }: Props) {
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const pendingFrameRef = React.useRef<VideoFrame | null>(null);
@@ -68,7 +75,7 @@ function DeviceStream({
   // to the user (or to e2e specs) that anything was wrong. `kind`
   // carries the Rust AppErrorKind for callers/tests that want to
   // branch on the failure category without parsing the message.
-  const [error, setError] = React.useState<{ kind: string; message: string } | null>(null);
+  const [error, setError] = React.useState<MirrorFailure | null>(null);
   // Bumped whenever we want to force a fresh start attempt (e.g. after a
   // stream-released event indicates the higher-priority consumer is gone).
   const [restartTick, setRestartTick] = React.useState(0);
@@ -100,6 +107,7 @@ function DeviceStream({
     // Clear any lingering error from a previous session so a
     // config/device/restart-tick change gets a fresh chance to succeed.
     setError(null);
+    onErrorChange?.(null);
 
     const teardown = () => {
       // Rust side detects Channel drop and exits the read loop on its own,
@@ -194,7 +202,9 @@ function DeviceStream({
         // — the card stayed on "正在连接..." indefinitely. The
         // e2e spec (`mirror.spec.ts`) asserts on `data-error-kind`.
         const kind = isAppError(e) ? e.kind : 'other';
-        setError({ kind, message: appErrorMessage(e) });
+        const failure: MirrorFailure = { kind, message: appErrorMessage(e) };
+        setError(failure);
+        onErrorChange?.(failure);
       });
 
     return () => {
@@ -202,9 +212,11 @@ function DeviceStream({
       teardown();
     };
     // configKey drives restart on config change. restartTick drives restart
-    // on stream-released (auto-recover after preemption). Explicit deps.
+    // on stream-released (auto-recover after preemption); retryTick drives
+    // explicit retries. `onErrorChange` is intentionally omitted: callers
+    // pass a stable callback, so including it would restart healthy streams.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [device, configKey, restartTick]);
+  }, [device, configKey, restartTick, retryTick]);
 
   // Listen for stream-released globally. When our device is released by
   // whoever preempted us, bump restartTick to re-run the start effect.

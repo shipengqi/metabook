@@ -2,7 +2,7 @@ import { useContext } from 'react';
 import { MultiDeviceContext } from '../../contexts/MultiDeviceContext';
 import { apiKeyStatusKey } from '../ApiKeyStatusText';
 import React from 'react';
-import { CloudUpload, Package, Terminal, CirclePlus, PowerOff, CheckCircle, XCircle, Loader, Zap } from 'lucide-react';
+import { CloudUpload, Package, Terminal, CirclePlus, PowerOff, CheckCircle, XCircle, Loader, Zap, RefreshCw } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useI18n } from '../../i18n';
 import ThemedModal from '../ThemedModal';
@@ -44,6 +44,8 @@ function MultiToolbar({
   const [opStatus, setOpStatus] = React.useState<OpStatus>({ state: 'idle' });
   const { t } = useI18n();
   const ctx = useContext(MultiDeviceContext);
+  const mirrorHealth = ctx?.mirrorHealth;
+  const mirrorFailedCount = mirrorHealth?.failedCount ?? 0;
   const keyReason = ctx ? t('apiKey.' + apiKeyStatusKey(ctx.apiKey)) : t('apiKey.unconfigured');
   const selected = [...selectedDevices];
   const hasSelected = selected.length > 0;
@@ -221,6 +223,25 @@ function MultiToolbar({
       <span className="text-[11px] text-zinc-500">
         {t('multi.toolbar.selected')} <span className="text-zinc-300 font-semibold">{selectedCount}</span> {t('multi.toolbar.devices')}
       </span>
+
+      <button
+        type="button"
+        data-testid="refresh-mirrors-btn"
+        aria-label={t('multi.toolbar.refreshMirrors')}
+        title={mirrorFailedCount === 0
+          ? t('multi.toolbar.noMirrorFailures')
+          : t('multi.toolbar.refreshMirrorsHint')}
+        disabled={mirrorFailedCount === 0}
+        onClick={() => mirrorHealth?.retryAll()}
+        className="relative flex items-center justify-center w-6 h-6 ml-1 rounded border border-zinc-700 text-zinc-400 hover:border-primary/60 hover:text-primary disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+      >
+        <RefreshCw size={12} />
+        {mirrorFailedCount > 0 && (
+          <span className="absolute -top-1 -right-1 min-w-[13px] h-[13px] px-0.5 rounded-full bg-red-500 text-white text-[9px] font-bold leading-[13px] text-center">
+            {mirrorFailedCount}
+          </span>
+        )}
+      </button>
     </div>
   );
 }

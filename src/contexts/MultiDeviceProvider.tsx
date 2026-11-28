@@ -28,6 +28,7 @@ import { MultiDeviceContext } from './MultiDeviceContext';
 import { useScrcpy } from '../hooks/useScrcpy';
 import { useMultiDevice } from '../hooks/useMultiDevice';
 import { useDeviceConfigs } from '../hooks/useDeviceConfigs';
+import { useMirrorHealth } from '../hooks/useMirrorHealth';
 import { useApiKeyValidation } from '../hooks/useApiKeyValidation';
 import { e2eScriptsDir } from '../services/e2e';
 
@@ -59,6 +60,7 @@ export function MultiDeviceProvider({ children }: MultiDeviceProviderProps) {
         scrcpyPath: scrcpy.config.scrcpyPath,
     });
     const deviceConfigs = useDeviceConfigs();
+    const mirrorHealth = useMirrorHealth(scrcpy.devices);
 
     const [scriptsDir, setScriptsDirState] = useState<string>(
         // e2e harness injects `window.__METABOOK_E2E_SCRIPTS_DIR__`
@@ -81,6 +83,7 @@ export function MultiDeviceProvider({ children }: MultiDeviceProviderProps) {
         scrcpy,
         multi,
         deviceConfigs,
+        mirrorHealth,
         scriptsDir,
         setScriptsDir,
         apiKey,
