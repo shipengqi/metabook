@@ -203,8 +203,8 @@ folder and load it with `load_json()`:
 ```
 
 Do not put the API key here. Scripts read it with `api_key()` from the
-system keyring and the Windows client ID with `client_id()`; both are sent
-on every livesrv task request.
+system keyring and the stable client ID with `client_id()` from the same
+credential store; both are sent on every livesrv task request.
 
 For task screenshots, prefer `oss_upload_via_livesrv(backend_url, prefix,
 filename, path, content_type)`: it exchanges the saved API key for a signed

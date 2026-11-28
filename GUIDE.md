@@ -278,7 +278,7 @@ for phrase in task.phrases {
 | 函数 | 说明 |
 |------|------|
 | `api_key()` | 读取客户端已保存并验证的 API Key（系统钥匙串，只读；未配置时抛错） |
-| `client_id()` | 返回本机 Windows 客户端的稳定 ID（用于 livesrv Key 绑定，非密钥） |
+| `client_id()` | 返回本机稳定客户端 ID（系统凭据库持久化，用于 livesrv Key 绑定，非密钥） |
 | `device_serial()` | 返回当前设备序列号 |
 | `scripts_dir()` | 返回当前脚本目录的绝对路径 |
 | `sleep(seconds)` | 暂停执行（期间响应「停止」） |
@@ -315,7 +315,7 @@ for phrase in task.phrases {
 | 函数 | 语义 |
 |------|------|
 | `api_key()` | 只读：返回设置弹窗保存并校验过的 API Key（系统钥匙串）。未配置或读取失败会直接抛错；没有写入重载，脚本无法覆盖已保存的 Key。 |
-| `client_id()` | 返回本机 Windows 客户端的稳定 ID（`mb-` 前缀）。**不是手机序列号**；同一客户端控制的多台手机共用它，livesrv 用它校验 Key 绑定。 |
+| `client_id()` | 返回本机稳定客户端 ID（`mb-` 前缀，系统凭据库持久化）。**不是手机序列号**；同一客户端控制的多台手机共用它，livesrv 用它校验 Key 绑定。 |
 | `device_serial()` | 返回当前**手机**的序列号，用作任务请求的 `device_id`；与 `client_id()` 是两套身份。 |
 | `now_ms()` | 返回毫秒 Unix 时间戳，用于按真实经过时间触发心跳、超时等，不依赖循环次数。 |
 
@@ -403,7 +403,8 @@ print(`完成 ${urls.len()}/${paths.len()} 张`);
 几个约定：
 
 - 访问 livesrv 的任务接口时，脚本用 `api_key()` 取客户端设置里已保存的 Key，不要在 `configs/backend.json` 里再放一份明文；Key 只在系统钥匙串中保存一份。
-- 后台把 Key 绑定到 `client_id()` 返回的**Windows 客户端 ID**（不是手机序列号）；同一客户端控制的多台手机共用这把 Key，请求里统一带 `X-Client-Id: client_id()`。
+- 后台把 Key 绑定到 `client_id()` 返回的**本机客户端 ID**（不是手机序列号）；同一客户端控制的多台手机共用这把 Key，请求里统一带 `X-Client-Id: client_id()`。
+- `client_id()` 与 API Key 一样存放在系统凭据库；卸载时删除应用数据不会让 ID 变化，除非主动清除系统凭据项。
 - 管理员创建 Key 时不用填客户端 ID：在设置弹窗里点「校验」只做只读检查，不会绑定；点「保存」时才会把 Key 绑定到本机（其它机器再用会被服务端拒绝并记录日志）。本机换 Key 时旧 Key 会被停用，不能继续使用；未绑定的 Key 不能领取任务。
 
 - `capture_burst()` 返回的是**本地绝对路径数组**，文件不会再被删除，所以可以先拿全部路径、之后任意时刻再上传。

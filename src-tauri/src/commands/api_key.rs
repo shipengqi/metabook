@@ -12,7 +12,7 @@ fn require_main(label: &str) -> AppResult<()> {
     }
     Ok(())
 }
-/// Stable Windows client ID to bind in livesrv's Key management page.
+/// Stable client ID to bind in livesrv's Key management page.
 #[tauri::command]
 pub fn get_client_id(state: tauri::State<'_, ClientIdState>) -> String {
     state.id.as_str().to_owned()

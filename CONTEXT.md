@@ -23,8 +23,10 @@ the wire and in TypeScript; never parsed into components. IP:port
 serials come from wireless ADB; other serials from USB / emulators.
 
 ### Client ID
-The stable-per-installation identity of the Windows Metabook client,
-generated locally (`mb-<hex>`) and exposed to scripts as `client_id()`.
+The stable identity of a Metabook client, generated locally (`mb-<hex>`)
+and exposed to scripts as `client_id()`. The native credential store is
+authoritative (`com.kb.metabook / client-id`); the app config dir mirrors a
+cache so uninstalling with "delete app data" does not rotate the ID.
 Sent as `X-Client-Id` so livesrv can bind one API Key to one client;
 all phones driven by that client share the Key. **Not** a Device Serial:
 `device_serial()` returns the phone and is used as the Task's `device_id`.
@@ -56,7 +58,7 @@ A remote work item fetched by a Script with the generic `http()` binding
 (`POST /api/live/task/claim`, then complete/fail/heartbeat). There is no
 built-in `fetch_task()`. `automation/configs/backend.json` holds only the
 backend URL; the API key is read from the system keyring by `api_key()` and
-the Windows client ID by `client_id()`. Not to be confused with
+the client ID by `client_id()`. Not to be confused with
 `tokio::task` — always say **Task** for the Rhai-side concept.
 
 ### Snapshot / Screencap

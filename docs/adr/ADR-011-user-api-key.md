@@ -19,6 +19,15 @@ This key has no relationship to user Rhai/OSS configuration credentials and is n
 into scripts. Runtime plaintext is unavoidable; this does not defend against memory inspection
 or a malicious process running as the same user. No credential owner implements Debug.
 
+### Client id credential entry
+
+The client id uses the same native service with `account=client-id`. It is not
+a secret, but shares the credential store lifetime so uninstalling with
+"delete app data" does not rotate the id while the API Key survives in the OS
+credential store. The app config dir keeps only a fallback mirror; the
+credential entry is authoritative. E2E namespace/fail-closed rules are shared
+with the API Key entry. See ADR-012.
+
 The coordinated IPC change adds get_api_key_status, set_api_key, delete_api_key and changes
 validate_api_key to no frontend arguments. ApiKeyOk remains exactly valid/status/message;
 existing AppError kinds and other commands remain unchanged. Only the main WebviewWindow

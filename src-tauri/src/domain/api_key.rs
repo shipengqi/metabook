@@ -6,8 +6,11 @@ use reqwest::{header::HeaderValue, redirect::Policy, Client, Url};
 use serde::Serialize;
 use std::{sync::Arc, time::Duration};
 
-const SERVICE: &str = "com.kb.metabook";
+pub(crate) const SERVICE: &str = "com.kb.metabook";
 const ACCOUNT: &str = "user-api-key";
+/// Client identity is not a secret, but lives in the same native credential
+/// store as the API key so app-data deletion does not rotate it.
+pub(crate) const CLIENT_ID_ACCOUNT: &str = "client-id";
 const MAX_REVISION: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -72,26 +75,29 @@ pub struct KeyringStore {
     service: String,
     unavailable: bool,
 }
+/// Native credential namespace shared by the API key and client id entries.
+/// E2E isolation/fail-closed behaviour must stay identical for both.
+pub(crate) fn native_credential_service() -> (String, bool) {
+    let service = SERVICE.to_owned();
+    #[cfg(debug_assertions)]
+    if std::env::var_os("METABOOK_E2E").is_some() {
+        // Fail closed: E2E must never access the real user entry.
+        return match std::env::var("METABOOK_E2E_CREDENTIAL_NAMESPACE") {
+            Ok(namespace) if valid_namespace(&namespace) => {
+                (format!("{SERVICE}.e2e.{namespace}"), false)
+            }
+            _ => (service, true),
+        };
+    }
+    (service, false)
+}
+
 impl KeyringStore {
     pub fn production() -> Self {
-        let service = SERVICE.to_owned();
-        #[cfg(debug_assertions)]
-        if std::env::var_os("METABOOK_E2E").is_some() {
-            // Fail closed: E2E must never access the real user entry.
-            return match std::env::var("METABOOK_E2E_CREDENTIAL_NAMESPACE") {
-                Ok(namespace) if valid_namespace(&namespace) => Self {
-                    service: format!("{SERVICE}.e2e.{namespace}"),
-                    unavailable: false,
-                },
-                _ => Self {
-                    service,
-                    unavailable: true,
-                },
-            };
-        }
+        let (service, unavailable) = native_credential_service();
         Self {
             service,
-            unavailable: false,
+            unavailable,
         }
     }
     /// Explicit isolation for opt-in platform smoke tests.
@@ -114,14 +120,14 @@ impl KeyringStore {
             .map_err(|_| AppError::Io("credential_store_unavailable".into()))
     }
 }
-fn valid_namespace(namespace: &str) -> bool {
+pub(crate) fn valid_namespace(namespace: &str) -> bool {
     !namespace.is_empty()
         && namespace.len() <= 64
         && namespace
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
-fn store_error(err: keyring::Error, operation: &str) -> AppError {
+pub(crate) fn store_error(err: keyring::Error, operation: &str) -> AppError {
     let code = match err {
         keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => {
             "credential_store_unavailable"
@@ -290,7 +296,7 @@ impl HttpKeyValidator {
             client_id: None,
         }
     }
-    /// Attach the stable Windows client ID to validation requests.
+    /// Attach the stable client ID to validation requests.
     pub fn with_client_id(mut self, client_id: Arc<String>) -> Self {
         self.client_id = Some(client_id);
         self
