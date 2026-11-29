@@ -361,9 +361,10 @@ let shots = capture_burst("comment", #{
 ```rhai
 let cfg = load_json(`${scripts_dir()}/configs/backend.json`);
 let shots = capture_burst("comment_1");
+// prefix 由脚本自己决定；任务领取响应里通常带 task_id，可作为稳定的分组键。
 let url = oss_upload_via_livesrv(
     cfg.url,
-    `dy-qirui/${oss_safe_key(device_serial())}`,
+    `comment/task_42/${oss_safe_key(device_serial())}`,
     `comment_42_1_1.jpg`,
     shots[0],
     "image/jpeg",

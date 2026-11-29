@@ -172,8 +172,10 @@ fn run_comment_task(data, cfg, dev, key_prefix) {
 
 let cfg = load_json(`${scripts_dir()}/configs/backend.json`);
 let dev = device_serial();
-let key_prefix = `dy-qirui/${oss_safe_key(dev)}`;
 
+// 截图目录按领取到的任务动态分组：claim 响应带 task_id（词库 id / 词库名拼音
+// 都没有下发），服务端已按 API Key 归属用户隔离 u/<user_id>/，这里再按任务
+// 和手机序列号分层，避免把所有任务的截图堆在同一个写死的前缀下。
 loop {
     try {
         let data = claim_comment_task(cfg, dev);
@@ -182,6 +184,7 @@ loop {
             print(`[${dev}] 暂无可领取任务，30s 后重试`);
             sleep(30.0);
         } else {
+            let key_prefix = `comment/task_${data.task_id}/${oss_safe_key(dev)}`;
             run_comment_task(data, cfg, dev, key_prefix);
         }
     } catch (err) {

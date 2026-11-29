@@ -69,7 +69,6 @@ fn report_fail(cfg, dev, claim_id, reason) {
 
 let cfg = load_json(`${scripts_dir()}/configs/backend.json`);
 let dev = device_serial();
-let key_prefix = `dy-qirui/${oss_safe_key(dev)}`;
 
 // repeating 模式不绑定设备，每次运行都要用全新的幂等键，否则会重放上一次的快照。
 let nonce = rand_float() * 1000000000.0;
@@ -86,6 +85,9 @@ if type_of(data) == "()" {
     print(`[${dev}] 暂无可领取的评论任务`);
     return;
 }
+// claim 响应带 task_id，但没有词库 id / 词库名拼音；服务端已按 API Key 归属
+// 用户隔离 u/<user_id>/，这里按任务和手机序列号动态分层，不写死业务前缀。
+let key_prefix = `comment/task_${data.task_id}/${oss_safe_key(dev)}`;
 if data.task_type != "comment" {
     throw `unexpected task_type: ${data.task_type}`;
 }
