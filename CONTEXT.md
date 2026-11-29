@@ -61,6 +61,13 @@ backend URL; the API key is read from the system keyring by `api_key()` and
 the client ID by `client_id()`. Not to be confused with
 `tokio::task` — always say **Task** for the Rhai-side concept.
 
+### Livesrv SDK
+A script-side deep module that wraps the livesrv **Task** endpoints, adding
+the saved key and **Client ID** headers to every request. It lives in
+**Script** code, not in the script engine; retry, heartbeat and payload
+policy remain with the **Script** that calls it.
+_Avoid_: engine-side livesrv binding, built-in Task client
+
 ### Snapshot / Screencap
 A raw PNG from `adb exec-out screencap -p` for one Device. Legacy
 Windows adb.exe corrupted these with CRLF; the CRLF reversal in

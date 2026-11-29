@@ -136,8 +136,10 @@ pub fn register_all(
 
 #[cfg(test)]
 mod tests {
+    use parking_lot::Mutex;
     use rhai::Engine;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     /// Shipped example scripts must at least parse. Function names are
     /// resolved at runtime, so compile-only cannot catch a missing binding
@@ -160,6 +162,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let scripts = [
             "automation/examples/screenshot_test.rhai",
+            "automation/lib/livesrv.rhai",
             "automation/dy/comment.rhai",
             "automation/dy/star.rhai",
             "automation/douyin/comment.rhai",
@@ -179,6 +182,206 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 0, "no example scripts found to check");
+    }
+
+    /// One HTTP call recorded by the fake `http` binding.
+    #[derive(Clone)]
+    struct CapturedCall {
+        method: String,
+        url: String,
+        body: rhai::Map,
+        headers: Vec<(String, String)>,
+    }
+
+    /// Build a bare engine with local fake bindings plus a temporary copy
+    /// of the real SDK. No network and no `RunContext` is touched: the
+    /// production `ScriptsDirResolver` cannot be used in a test binary on
+    /// Windows (see `domain/scripts/engine.rs`), so this uses
+    /// `FileModuleResolver` directly against a temp scripts directory.
+    fn sdk_test_engine(status: i64) -> (Engine, Arc<Mutex<Vec<CapturedCall>>>, PathBuf) {
+        use rhai::module_resolvers::FileModuleResolver;
+
+        let calls: Arc<Mutex<Vec<CapturedCall>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorder = calls.clone();
+        let mut engine = Engine::new();
+        engine.register_fn(
+            "http",
+            move |method: &str, url: &str, body: rhai::Map, headers: rhai::Map| -> rhai::Map {
+                recorder.lock().push(CapturedCall {
+                    method: method.to_string(),
+                    url: url.to_string(),
+                    body,
+                    headers: headers
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.to_string(),
+                                v.clone().into_string().unwrap_or_default(),
+                            )
+                        })
+                        .collect(),
+                });
+                let mut resp = rhai::Map::new();
+                resp.insert("status".into(), rhai::Dynamic::from(status));
+                resp.insert("body".into(), rhai::Dynamic::from("denied".to_string()));
+                resp
+            },
+        );
+        engine.register_fn("api_key", || "test-key".to_string());
+        engine.register_fn("client_id", || "mb-test-client".to_string());
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let sdk_src = std::fs::read_to_string(root.join("automation/lib/livesrv.rhai"))
+            .expect("automation/lib/livesrv.rhai must exist");
+        let tmp = std::env::temp_dir().join(format!(
+            "metabook-livesrv-sdk-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock is after epoch")
+                .as_nanos()
+        ));
+        let lib_dir = tmp.join("lib");
+        std::fs::create_dir_all(&lib_dir).expect("create temp lib dir");
+        std::fs::write(lib_dir.join("livesrv.rhai"), sdk_src).expect("write temp SDK");
+        engine.set_module_resolver(FileModuleResolver::new_with_path(&tmp));
+        (engine, calls, tmp)
+    }
+
+    /// The SDK must add both auth headers to all four Task endpoints and
+    /// must build each URL from the caller-supplied `cfg.url` + claim id.
+    #[test]
+    fn livesrv_sdk_adds_auth_headers_to_all_task_endpoints() {
+        let (engine, calls, tmp) = sdk_test_engine(200);
+        let script = r#"
+import "lib/livesrv" as livesrv;
+let cfg = #{ url: "https://backend.example" };
+let h = livesrv::heartbeat(cfg, "claim-1", #{ device_id: "dev-1" });
+let c = livesrv::complete(cfg, "claim-1", #{ device_id: "dev-1", screenshot_url: "" });
+let f = livesrv::fail(cfg, "claim-1", #{ device_id: "dev-1", reason: "boom" });
+let p = livesrv::claim(cfg, #{ device_id: "dev-1", type: "comment" });
+p.status
+"#;
+        let status = engine
+            .eval::<i64>(script)
+            .expect("SDK calls must succeed with fake bindings");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(status, 200);
+        let seen = calls.lock();
+        let urls: Vec<&str> = seen.iter().map(|call| call.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://backend.example/live/task/claims/claim-1/heartbeat",
+                "https://backend.example/live/task/claims/claim-1/complete",
+                "https://backend.example/live/task/claims/claim-1/fail",
+                "https://backend.example/live/task/claim",
+            ]
+        );
+        for call in seen.iter() {
+            assert_eq!(call.method, "POST");
+            // Header assembly must happen exactly once in auth_headers():
+            // no missing, no duplicated and no extra implicit headers.
+            assert_eq!(call.headers.len(), 2, "unexpected headers: {:?}", call.headers);
+            assert!(
+                call.headers
+                    .iter()
+                    .any(|(k, v)| k == "Authorization" && v == "test-key"),
+                "missing Authorization: {:?}",
+                call.headers
+            );
+            assert!(
+                call.headers
+                    .iter()
+                    .any(|(k, v)| k == "X-Client-Id" && v == "mb-test-client"),
+                "missing X-Client-Id: {:?}",
+                call.headers
+            );
+        }
+        // The SDK must forward the caller's body verbatim: payload fields
+        // (device_id, screenshot_url, reason, type) stay with the Script.
+        assert_eq!(seen[0].body.get("device_id").unwrap().to_string(), "dev-1");
+        assert_eq!(
+            seen[1].body.get("screenshot_url").unwrap().to_string(),
+            ""
+        );
+        assert_eq!(seen[2].body.get("reason").unwrap().to_string(), "boom");
+        assert_eq!(seen[3].body.get("type").unwrap().to_string(), "comment");
+    }
+
+    /// `expect` must reproduce the pre-migration claim error text verbatim
+    /// by interpolating the caller-supplied label.
+    #[test]
+    fn livesrv_sdk_expect_preserves_claim_error_text() {
+        let (engine, _calls, tmp) = sdk_test_engine(403);
+        let script = r#"
+import "lib/livesrv" as livesrv;
+let cfg = #{ url: "https://backend.example" };
+livesrv::expect(livesrv::claim(cfg, #{ device_id: "dev-1" }), "claim comment task failed")
+"#;
+        let err = engine
+            .eval::<rhai::Dynamic>(script)
+            .expect_err("non-200 claim must throw");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Rhai decorates a thrown Runtime error with its own source
+        // position / call stack, so compare the thrown payload itself —
+        // that is the text authored by the Script and shown to the user.
+        fn thrown_payload(err: &rhai::EvalAltResult) -> Option<String> {
+            match err {
+                rhai::EvalAltResult::ErrorRuntime(d, _) => Some(d.to_string()),
+                rhai::EvalAltResult::ErrorInFunctionCall(_, _, inner, _) => thrown_payload(inner),
+                rhai::EvalAltResult::ErrorInModule(_, inner, _) => thrown_payload(inner),
+                _ => None,
+            }
+        }
+        assert_eq!(
+            thrown_payload(&err).as_deref(),
+            Some("claim comment task failed: status 403, body denied")
+        );
+
+        // Pre-migration shape: raw http() + inline `throw` at top level.
+        // Both must throw the identical authored payload; Rhai's own
+        // position / call-stack decoration may differ because the throw
+        // now happens inside a module function.
+        let (legacy_engine, _legacy_calls, legacy_tmp) = sdk_test_engine(403);
+        let legacy = r#"
+let resp = http("POST", "https://backend.example/live/task/claim", #{ device_id: "dev-1" }, #{});
+if resp.status != 200 {
+    throw `claim comment task failed: status ${resp.status}, body ${resp.body}`;
+}
+"#;
+        let legacy_err = legacy_engine
+            .eval::<rhai::Dynamic>(legacy)
+            .expect_err("legacy non-200 claim must throw");
+        let _ = std::fs::remove_dir_all(&legacy_tmp);
+        assert_eq!(thrown_payload(&legacy_err), thrown_payload(&err));
+    }
+
+    /// Reporting calls are best-effort: on a non-200 they must return the
+    /// raw `#{ status, body }` so the calling Script can print/retry,
+    /// instead of throwing and aborting the whole run.
+    #[test]
+    fn livesrv_sdk_reporting_calls_do_not_throw_on_non_200() {
+        let (engine, calls, tmp) = sdk_test_engine(403);
+        let script = r#"
+import "lib/livesrv" as livesrv;
+let cfg = #{ url: "https://backend.example" };
+let h = livesrv::heartbeat(cfg, "claim-1", #{ device_id: "dev-1" });
+let c = livesrv::complete(cfg, "claim-1", #{ device_id: "dev-1", screenshot_url: "" });
+let f = livesrv::fail(cfg, "claim-1", #{ device_id: "dev-1", reason: "boom" });
+h.status == 403 && c.status == 403 && f.status == 403
+    && h.body == "denied" && c.body == "denied" && f.body == "denied"
+"#;
+        // `.expect()` is the assertion that none of the three calls threw.
+        let ok = engine
+            .eval::<bool>(script)
+            .expect("heartbeat/complete/fail must not throw on non-200");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert!(ok, "reporting calls must return status/body unchanged");
+        assert_eq!(calls.lock().len(), 3, "all three reports must be sent");
     }
 
     /// Collect every name passed to `register_fn` in the binding files

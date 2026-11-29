@@ -319,13 +319,23 @@ for phrase in task.phrases {
 | `device_serial()` | 返回当前**手机**的序列号，用作任务请求的 `device_id`；与 `client_id()` 是两套身份。 |
 | `now_ms()` | 返回毫秒 Unix 时间戳，用于按真实经过时间触发心跳、超时等，不依赖循环次数。 |
 
-访问 livesrv 任务接口时，把 Key 和客户端 ID 放进请求头，配置文件里只放后端 URL：
+访问 livesrv 任务接口请通过脚本侧的 **Livesrv SDK**（`automation/lib/livesrv.rhai`），不要在脚本里手拼认证 header。它**不是引擎内置函数**：引擎只提供通用 `import` 解析与 `http()` / `api_key()` / `client_id()` 能力；SDK 模块从当前 scripts 目录的 `lib/` 加载，负责拼接端点并附加 `Authorization` / `X-Client-Id`，而 body、重试与错误处理仍由脚本决定。配置文件里只放后端 URL：
 
 ```rhai
+import "lib/livesrv" as livesrv;
+
 let cfg = load_json(`${scripts_dir()}/configs/backend.json`); // 只含 url
-let headers = #{ "Authorization": api_key(), "X-Client-Id": client_id() };
-let resp = http("POST", `${cfg.url}/live/task/claim`, #{ device_id: device_serial() }, headers);
+let nonce = rand_float() * 1000000000.0;
+let claim_body = #{
+    device_id: device_serial(),
+    idempotency_key: `dy-comment-${device_serial()}-${nonce}`,
+    claim_mode: "repeating",
+    type: "comment"
+};
+let resp = livesrv::expect(livesrv::claim(cfg, claim_body), "claim comment task failed");
 ```
+
+SDK 还导出 `heartbeat(cfg, claim_id, body)`、`complete(cfg, claim_id, body)`、`fail(cfg, claim_id, body)`：它们原样返回 `#{ status, body }`，只上报、不抛错，由脚本自行重试或打印。`expect(resp, label)` 仅用于 claim：非 200 时抛出 `<label>: status …, body …`，调用方提供的 `label` 决定错误文本。
 
 后台把 Key 绑定到 `client_id()`：设置弹窗里「校验」是只读检查，不会绑定；点「保存」才绑定本机，并停用该客户端原来的 Key。未绑定的 Key 不能领取任务。
 

@@ -12,6 +12,8 @@
 //! - {@link engine} (PR-B): `RunContext` + `RunCtxGuard` + `with_run_ctx` —
 //!   the thread-local plumbing that lets shared Rhai bindings reach per-run
 //!   state (device serial, scripts_dir, cancel token) without capturing it.
+//! - {@link module_resolver} (ADR-013): generic Rhai `import` resolution
+//!   rooted at the current run's scripts dir. No livesrv/Task knowledge.
 //! - {@link util} (PR-C): shared helpers used across bindings —
 //!   `resolve_coord`, `rhai_to_json` / `json_to_rhai`, `rand_f64`.
 //! - {@link bindings} (PR-C): 30 Rhai `register_fn`s grouped into six
@@ -39,6 +41,7 @@
 
 pub mod bindings;
 pub mod engine;
+pub mod module_resolver;
 pub mod oss;
 pub mod runner;
 pub mod state;

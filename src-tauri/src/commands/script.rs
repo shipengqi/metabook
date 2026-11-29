@@ -1,5 +1,6 @@
 use tauri::State;
 use crate::domain::scripts::bindings::runtime::{self, PreflightFuture};
+use crate::domain::scripts::module_resolver::ScriptsDirResolver;
 use crate::domain::scripts::state::ScriptRuns;
 use crate::error::{AppError, AppResult};
 
@@ -69,10 +70,13 @@ fn collect_scripts(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<
 /// All bindings and hooks read per-run state (device, cancel, run_id, …)
 /// from the thread-local RunContext (`domain::scripts::engine`), so the
 /// engine itself carries none. Registration is delegated to
-/// `domain::scripts::bindings::register_all`. It also installs the
-/// commands-layer control preflight into `bindings::runtime` — the one
-/// piece of wiring that must happen on this side of the
-/// `commands -> domain` boundary.
+/// `domain::scripts::bindings::register_all`. It also installs:
+/// - the commands-layer control preflight into `bindings::runtime` — the
+///   one piece of wiring that must happen on this side of the
+///   `commands -> domain` boundary;
+/// - a *generic* `ScriptsDirResolver` so Rhai `import` statements resolve
+///   against the selected scripts dir at evaluation time. The engine gains
+///   no livesrv / Task binding: module contents remain Script code.
 pub fn build_rhai_engine(
     credential_store: std::sync::Arc<dyn crate::domain::api_key::CredentialStore>,
     client_id: std::sync::Arc<String>,
@@ -80,6 +84,10 @@ pub fn build_rhai_engine(
     // Inject the commands-layer preflight before any binding can run.
     runtime::set_control_preflight(mirror_preflight);
     let mut engine = rhai::Engine::new();
+    // Generic module resolution only: `automation/lib/livesrv.rhai` and any
+    // other script module are loaded from the run's scripts directory. The
+    // engine does not know about livesrv, Tasks or credentials.
+    engine.set_module_resolver(ScriptsDirResolver::new());
     crate::domain::scripts::bindings::register_all(&mut engine, credential_store, client_id);
     engine
 }

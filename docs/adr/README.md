@@ -18,6 +18,7 @@ Each ADR is short and self-contained: **Context** → **Decision**
 - ADR-010 — End-to-end testing with WebdriverIO + tauri-driver
 - ADR-011 — User API key in the system credential store *(accepted; real endpoint integration/release configuration blocked)*
 - ADR-012 — Persist the client id in the native credential store
+- ADR-013 — Keep livesrv Script capabilities in Script modules
 
 ## When to add an ADR
 

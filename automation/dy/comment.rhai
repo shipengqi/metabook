@@ -6,6 +6,10 @@
 // API Key 从客户端设置（系统钥匙串）读取；configs/backend.json 不再保存凭证。
 // 截图先向 livesrv 申请签名 URL（按用户隔离 OSS 前缀），再直传 OSS。
 
+// Livesrv SDK 是脚本模块（automation/lib/livesrv.rhai），不是引擎内置函数。
+// 引擎只提供通用 import 解析；端点、payload 与重试策略仍由本脚本决定。
+import "lib/livesrv" as livesrv;
+
 fn comment_sleep(interval) {
     let secs = if interval <= 0 {
         2.0 + rand_float() * 3.0
@@ -18,11 +22,8 @@ fn comment_sleep(interval) {
 
 fn heartbeat(cfg, dev, claim_id) {
     for attempt in 0..2 {
-        let resp = http("POST", `${cfg.url}/live/task/claims/${claim_id}/heartbeat`, #{
+        let resp = livesrv::heartbeat(cfg, claim_id, #{
             device_id: dev
-        }, #{
-            "Authorization": api_key(),
-            "X-Client-Id": client_id()
         });
         if resp.status == 200 {
             return true;
@@ -47,12 +48,9 @@ fn heartbeat_if_due(cfg, dev, claim_id, interval_ms, last_ms) {
 }
 
 fn report_complete(cfg, dev, claim_id, screenshot_url) {
-    let resp = http("POST", `${cfg.url}/live/task/claims/${claim_id}/complete`, #{
+    let resp = livesrv::complete(cfg, claim_id, #{
         device_id: dev,
         screenshot_url: screenshot_url
-    }, #{
-        "Authorization": api_key(),
-        "X-Client-Id": client_id()
     });
     if resp.status != 200 {
         print(`[${dev}] claim ${claim_id} 完成上报失败: status ${resp.status}, body ${resp.body}`);
@@ -60,12 +58,9 @@ fn report_complete(cfg, dev, claim_id, screenshot_url) {
 }
 
 fn report_fail(cfg, dev, claim_id, reason) {
-    let resp = http("POST", `${cfg.url}/live/task/claims/${claim_id}/fail`, #{
+    let resp = livesrv::fail(cfg, claim_id, #{
         device_id: dev,
         reason: reason
-    }, #{
-        "Authorization": api_key(),
-        "X-Client-Id": client_id()
     });
     if resp.status != 200 {
         print(`[${dev}] claim ${claim_id} 失败上报失败: status ${resp.status}, body ${resp.body}`);
@@ -78,19 +73,14 @@ let key_prefix = `dy-qirui/${oss_safe_key(dev)}`;
 
 // repeating 模式不绑定设备，每次运行都要用全新的幂等键，否则会重放上一次的快照。
 let nonce = rand_float() * 1000000000.0;
-let resp = http("POST", `${cfg.url}/live/task/claim`, #{
+let claim_body = #{
     device_id: dev,
     idempotency_key: `dy-comment-${dev}-${nonce}`,
     claim_mode: "repeating",
     type: "comment"
-}, #{
-    "Authorization": api_key(),
-    "X-Client-Id": client_id()
-});
+};
+let resp = livesrv::expect(livesrv::claim(cfg, claim_body), "claim comment task failed");
 
-if resp.status != 200 {
-    throw `claim comment task failed: status ${resp.status}, body ${resp.body}`;
-}
 let data = resp.body.data;
 if type_of(data) == "()" {
     print(`[${dev}] 暂无可领取的评论任务`);
