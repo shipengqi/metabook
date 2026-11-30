@@ -186,7 +186,10 @@ jobs:
       # https://learn.microsoft.com/en-us/microsoft-edge/webdriver/).
       # Read the version out of the WebView2 registry, download the
       # matching driver zip from the official Edge WebDriver CDN, and
-      # place `msedgedriver.exe` on PATH.
+      # hand its exact path to tauri-driver via --native-driver (see
+      # e2e/wdio.conf.ts). windows-latest already has another
+      # msedgedriver.exe on the machine PATH, so PATH order alone is
+      # not enough: tauri-driver uses `which` and would pick that one.
       #
       # Why not `cargo install msedgedriver-tool`? That crate name
       # isn't published on crates.io (a common CI recipe elsewhere
@@ -216,6 +219,9 @@ jobs:
           Expand-Archive -Path $zip -DestinationPath $out -Force
           Write-Host "$out" | Out-File -FilePath $env:GITHUB_PATH -Append
           & "$out\msedgedriver.exe" --version
+          # Explicit path wins over the runner's preinstalled driver:
+          # e2e/wdio.conf.ts forwards this to tauri-driver --native-driver.
+          "METABOOK_E2E_NATIVE_DRIVER=$out\msedgedriver.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Install npm dependencies (root)
         run: npm ci

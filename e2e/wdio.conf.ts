@@ -52,6 +52,17 @@ const APP_BINARY = (() => {
     return debugPath; // API key isolation is debug-only; never fall back to release.
 })();
 const TAURI_DRIVER_PATH = process.env.TAURI_DRIVER_PATH || 'tauri-driver';
+// windows-latest already ships msedgedriver on the machine PATH (under
+// C:\SeleniumWebDrivers\EdgeDriver). tauri-driver resolves the native
+// driver with `which`, so appending our version-matched driver to PATH
+// is not enough — the runner's copy can win and fail every session with
+// "WebDriver only supports Edge <other version>". CI sets this to the
+// exact path downloaded for the WebView2 runtime; tauri-driver's
+// --native-driver bypasses PATH lookup entirely.
+const NATIVE_DRIVER_PATH = process.env.METABOOK_E2E_NATIVE_DRIVER || '';
+const TAURI_DRIVER_ARGS = NATIVE_DRIVER_PATH
+    ? ['--native-driver', os.platform() === 'win32' ? `"${NATIVE_DRIVER_PATH}"` : NATIVE_DRIVER_PATH]
+    : [];
 
 if (!fs.existsSync(APP_BINARY)) {
     // Better to fail fast than to hand `tauri-driver` a bad path and
@@ -257,13 +268,14 @@ export const config: WebdriverIO.Config = {
         logStream.write(
             `[e2e] tauri-driver spawn @ ${new Date().toISOString()}\n` +
             `[e2e]   TAURI_DRIVER_PATH=${TAURI_DRIVER_PATH}\n` +
+            `[e2e]   NATIVE_DRIVER_PATH=${NATIVE_DRIVER_PATH || '(PATH lookup)'}\n` +
             `[e2e]   APP_BINARY=${APP_BINARY}\n` +
             `[e2e]   FAKE_BIN_DIR=${FAKE_BIN_DIR}\n` +
             `[e2e]   METABOOK_E2E_FIXTURE=${fixture}\n` +
             `[e2e]   scrcpy-server sibling=${fs.existsSync(siblingPath) ? 'present' : 'absent'}\n\n`
         );
 
-        tauriDriver = spawn(TAURI_DRIVER_PATH, [], {
+        tauriDriver = spawn(TAURI_DRIVER_PATH, TAURI_DRIVER_ARGS, {
             stdio: ['ignore', 'pipe', 'pipe'],
             env: childEnv,
             // `shell: true` on Windows lets PATH lookups resolve
