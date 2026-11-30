@@ -202,6 +202,11 @@ folder and load it with `load_json()`:
 }
 ```
 
+`automation/douyin/comment.rhai` reads `max_retries` and `retry_delay` from
+that file (exponential backoff, capped at 60s; after the threshold it cools
+down before retrying). HTTP connect/total timeouts are fixed by the engine at
+5s/10s — the `timeout` field is not consumed yet.
+
 Do not put the API key here. Scripts read it with `api_key()` from the
 system keyring and the stable client ID with `client_id()` from the same
 credential store; both are sent on every livesrv task request.

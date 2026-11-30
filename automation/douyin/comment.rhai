@@ -30,6 +30,51 @@ fn comment_sleep(interval) {
     sleep(secs);
 }
 
+// 重试参数来自脚本自己的 configs/backend.json；引擎不代管配置。
+// 缺字段或类型不对时用保守默认值，避免一个坏配置让脚本直接退出。
+fn cfg_retry_delay(cfg) {
+    let v = cfg["retry_delay"];
+    if type_of(v) == "f64" {
+        return max(v, 0.1);
+    }
+    if type_of(v) == "i64" {
+        return max(v.to_float(), 0.1);
+    }
+    2.0
+}
+
+fn cfg_max_retries(cfg) {
+    let v = cfg["max_retries"];
+    if type_of(v) == "i64" {
+        return max(v, 1);
+    }
+    if type_of(v) == "f64" {
+        return max(v.to_int(), 1);
+    }
+    3
+}
+
+// 指数退避，封顶 60s：网络抖动时不再每 10s 打一条同样的日志。
+fn claim_backoff(base, failures) {
+    let delay = base;
+    let i = 1;
+    while i < failures && delay < 60.0 {
+        delay = delay * 2.0;
+        i += 1;
+    }
+    if delay > 60.0 {
+        60.0
+    } else {
+        delay
+    }
+}
+
+// http binding 把传输层错误统一标记为 `http transport(...)`；
+// 非 200 的 HTTP 响应由 livesrv::expect 抛出，文案以 label 开头。
+fn is_transport_error(err) {
+    return `${err}`.starts_with("http transport(");
+}
+
 fn heartbeat(cfg, dev, claim_id) {
     // 心跳失败不能悄悄吞掉：重试一次，仍失败则由调用方继续尝试。
     for attempt in 0..2 {
@@ -172,6 +217,10 @@ fn run_comment_task(data, cfg, dev, key_prefix) {
 
 let cfg = load_json(`${scripts_dir()}/configs/backend.json`);
 let dev = device_serial();
+let retry_delay = cfg_retry_delay(cfg);
+let max_retries = cfg_max_retries(cfg);
+let cooldown = max(retry_delay * 10.0, 30.0);
+let transport_failures = 0;
 
 // 截图目录按领取到的任务动态分组：claim 响应带 task_id（词库 id / 词库名拼音
 // 都没有下发），服务端已按 API Key 归属用户隔离 u/<user_id>/，这里再按任务
@@ -179,6 +228,8 @@ let dev = device_serial();
 loop {
     try {
         let data = claim_comment_task(cfg, dev);
+        // 只要领到响应（哪怕是空响应）就说明后端可达，重置网络失败计数。
+        transport_failures = 0;
         if type_of(data) == "()" {
             // once_per_device：该设备已领完当前所有任务。等运营新建任务或重置后再试。
             print(`[${dev}] 暂无可领取任务，30s 后重试`);
@@ -188,7 +239,25 @@ loop {
             run_comment_task(data, cfg, dev, key_prefix);
         }
     } catch (err) {
-        print(`[${dev}] 本轮失败: ${err}，10s 后重试`);
-        sleep(10.0);
+        let msg = `${err}`;
+        if is_transport_error(msg) {
+            // 连接失败/超时：服务端暂时不可达，退避重试；连续失败超过阈值
+            // 后进入较长冷却，避免疯狂刷日志，但脚本仍可被 UI 停止。
+            transport_failures += 1;
+            if transport_failures >= max_retries {
+                print(`[${dev}] 连续 ${transport_failures} 次网络失败，${cooldown}s 后重试: ${msg}`);
+                sleep(cooldown);
+                transport_failures = 0;
+            } else {
+                let delay = claim_backoff(retry_delay, transport_failures);
+                print(`[${dev}] 网络失败(${transport_failures}/${max_retries})，${delay}s 后重试: ${msg}`);
+                sleep(delay);
+            }
+        } else {
+            // 业务/任务执行错误保持原行为：上报后 10s 再试。
+            transport_failures = 0;
+            print(`[${dev}] 本轮失败: ${msg}，10s 后重试`);
+            sleep(10.0);
+        }
     }
 }

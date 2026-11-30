@@ -26,10 +26,40 @@
 //! (matching `domain::api_key::HttpKeyValidator`) bounds that window
 //! and keeps cancellation observable.
 
+use std::error::Error as StdError;
+use std::fmt;
+
 use rhai::Engine;
 
 use crate::domain::scripts::bindings::runtime;
 use crate::domain::scripts::util::{json_to_rhai, rhai_to_json};
+
+/// `reqwest::Error`'s Display only says "error sending request for url (...)".
+/// The actionable part (connection refused, DNS failure, read timeout, …)
+/// lives in its `source()` chain, so surface the whole chain to scripts.
+fn error_chain(err: &(dyn StdError + 'static)) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut source = err.source();
+    while let Some(cause) = source {
+        parts.push(cause.to_string());
+        source = cause.source();
+    }
+    parts.join(": ")
+}
+
+/// Keep transport failures distinguishable from HTTP status failures:
+/// `expect()` handles the latter, while scripts need to back off on the
+/// former. Prefix is stable so scripts can classify without string sniffing.
+fn transport_error(err: &reqwest::Error) -> String {
+    let kind = if err.is_connect() {
+        "connect"
+    } else if err.is_timeout() {
+        "timeout"
+    } else {
+        "request"
+    };
+    format!("http transport({kind}): {}", error_chain(err))
+}
 
 /// Build the blocking client with both timeouts set. Extracted as a
 /// pure function so it can be asserted without touching `RUN_CTX`.
@@ -83,11 +113,11 @@ pub fn register(engine: &mut Engine) {
 
             let resp = req
                 .send()
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+                .map_err(|e| -> Box<rhai::EvalAltResult> { transport_error(&e).into() })?;
             let status = resp.status().as_u16() as i64;
             let text = resp
                 .text()
-                .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
+                .map_err(|e| -> Box<rhai::EvalAltResult> { transport_error(&e).into() })?;
 
             let body_val = if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
                 json_to_rhai(&json)
@@ -108,8 +138,31 @@ pub fn register(engine: &mut Engine) {
 mod tests {
     use super::*;
 
+    #[derive(Debug)]
+    struct ChainError(&'static str, Option<Box<dyn StdError>>);
+
+    impl fmt::Display for ChainError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl StdError for ChainError {
+        fn source(&self) -> Option<&(dyn StdError + 'static)> {
+            self.1.as_deref()
+        }
+    }
+
     #[test]
     fn http_client_builds_with_both_timeouts() {
         assert!(build_http_client().is_ok());
+    }
+
+    #[test]
+    fn error_chain_includes_underlying_cause() {
+        let root = ChainError("connection refused (os error 111)", None);
+        let outer = ChainError("tcp connect error", Some(Box::new(root)));
+
+        assert_eq!(error_chain(&outer), "tcp connect error: connection refused (os error 111)");
     }
 }
