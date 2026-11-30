@@ -185,3 +185,68 @@ describe('script stop confirmation handshake', () => {
         expect(client.stopScript).not.toHaveBeenCalled();
     });
 });
+
+// Regression: switching the scripts directory used to keep the old
+// `selectedScript` (a path relative to the OLD directory), so Run sent
+// `${newDir}/${oldScript}` to the backend and got "Cannot stat script:
+// ... (os error 3)" until the app was restarted.
+describe('script directory switching', () => {
+    function renderWithDirs(client: FakeTauriClient) {
+        const wrapper = ({ children }: { children: ReactNode }) => (
+            <TauriClientProvider value={client}>{children}</TauriClientProvider>
+        );
+        return renderHook(
+            ({ dir }: { dir: string }) => useScriptEngine({ scriptsDir: dir }),
+            { initialProps: { dir: '/dirA' }, wrapper },
+        );
+    }
+
+    it('re-selects a script from the new directory and runs its new path', async () => {
+        const client = new FakeTauriClient();
+        client.listScripts = vi.fn(async (dir: string) => dir === '/dirA' ? ['a.rhai'] : ['b.rhai']);
+        client.runScript = vi.fn().mockResolvedValue('run-2');
+        const view = renderWithDirs(client);
+
+        await act(async () => {});
+        expect(view.result.current.selectedScript).toBe('a.rhai');
+
+        await act(async () => { view.rerender({ dir: '/dirB' }); });
+        await act(async () => {});
+        expect(view.result.current.scripts).toEqual(['b.rhai']);
+        expect(view.result.current.selectedScript).toBe('b.rhai');
+
+        await act(async () => { await view.result.current.runScript(['dev-1']); });
+        expect(client.runScript).toHaveBeenCalledWith('/dirB/b.rhai', ['dev-1'], '/dirB');
+    });
+
+    it('ignores a stale list response from the previous directory', async () => {
+        const client = new FakeTauriClient();
+        let resolveOld!: (list: string[]) => void;
+        client.listScripts = vi.fn((dir: string) => dir === '/dirA'
+            ? new Promise<string[]>(resolve => { resolveOld = resolve; })
+            : Promise.resolve(['b.rhai']));
+        const view = renderWithDirs(client);
+
+        await act(async () => { view.rerender({ dir: '/dirB' }); });
+        await act(async () => {});
+        expect(view.result.current.selectedScript).toBe('b.rhai');
+
+        await act(async () => { resolveOld(['a.rhai']); });
+        expect(view.result.current.scripts).toEqual(['b.rhai']);
+        expect(view.result.current.selectedScript).toBe('b.rhai');
+    });
+
+    it('refresh repairs a selection that disappeared from the directory', async () => {
+        const client = new FakeTauriClient();
+        client.listScripts = vi.fn()
+            .mockResolvedValueOnce(['a.rhai', 'b.rhai'])
+            .mockResolvedValueOnce(['b.rhai']);
+        const view = renderWithDirs(client);
+
+        await act(async () => {});
+        act(() => { view.result.current.setSelectedScript('a.rhai'); });
+        await act(async () => { await view.result.current.refreshScripts(); });
+
+        expect(view.result.current.selectedScript).toBe('b.rhai');
+    });
+});

@@ -46,6 +46,9 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
   const [scripts, setScripts] = useState<string[]>([]);
   const [selectedScript, setSelectedScript] = useState<string>('');
   const [currentRun, setCurrentRun] = useState<ScriptRun | null>(null);
+  // Bumped on every scriptsDir change so an in-flight listScripts from the
+  // previous directory cannot overwrite the new directory's list/selection.
+  const dirGenerationRef = useRef(0);
   const logIdRef = useRef(0);
   const stopTimerRef = useRef<PendingStop | null>(null);
   // Terminal confirmations can arrive BEFORE `run_script`'s promise
@@ -149,16 +152,28 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
   useEffect(() => () => clearStopTimer(), [clearStopTimer]);
 
   const refreshScripts = useCallback(async () => {
+    const generation = dirGenerationRef.current;
     try {
       const list = await tauri.listScripts(scriptsDir);
+      if (generation !== dirGenerationRef.current) return;
       setScripts(list);
-      if (list.length > 0 && !selectedScript) {
-        setSelectedScript(list[0]);
-      }
+      // A selection is only meaningful relative to the directory it came
+      // from. Keep it when the refreshed list still contains it, otherwise
+      // repair it to the first script (or clear it when the list is empty).
+      setSelectedScript(prev => (prev && list.includes(prev) ? prev : (list[0] ?? '')));
     } catch { /* ignore */ }
-  }, [scriptsDir, selectedScript, tauri]);
+  }, [scriptsDir, tauri]);
 
-  useEffect(() => { refreshScripts(); }, [scriptsDir]);
+  useEffect(() => {
+    dirGenerationRef.current += 1;
+    // Switching directories invalidates the old relative script name. Clear
+    // immediately so Run is disabled until the new list arrives — otherwise
+    // `${scriptsDir}/${selectedScript}` points at a nonexistent file and the
+    // backend reports "Cannot stat script: ... (os error 3)".
+    setScripts([]);
+    setSelectedScript('');
+    refreshScripts();
+  }, [scriptsDir, refreshScripts]);
 
   const runScript = useCallback(async (devices: string[]) => {
     if (!selectedScript || devices.length === 0) return;
