@@ -412,8 +412,7 @@ h.status == 403 && c.status == 403 && f.status == 403
                 // paren and an identifier-shaped first string so comments
                 // like `"launch failed"` cannot masquerade as a binding.
                 let trimmed = after.trim_start();
-                if trimmed.starts_with('(') {
-                    let after_paren = &trimmed[1..];
+                if let Some(after_paren) = trimmed.strip_prefix('(') {
                     if let Some(open) = after_paren.find('"') {
                         let s = &after_paren[open + 1..];
                         if let Some(close) = s.find('"') {

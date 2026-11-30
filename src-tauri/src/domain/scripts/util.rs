@@ -556,7 +556,15 @@ mod tests {
             // The broken pattern. `if let Some(_) = cache.lock()...`
             // keeps the guard alive for the whole if-else; the else's
             // `.lock().insert(...)` reacquires and deadlocks.
-            #[allow(clippy::if_let_some_result)]
+            // The lint was renamed in newer Clippy; allow both spellings so
+            // CI stays green across toolchains (with `-D warnings` an
+            // unknown/renamed lint name is itself an error).
+            #[allow(
+                unknown_lints,
+                renamed_and_removed_lints,
+                clippy::if_let_some_result,
+                clippy::match_result_ok
+            )]
             let value = if let Some(v) = cache_for_thread.lock().get("dev").cloned() {
                 v
             } else {

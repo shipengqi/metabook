@@ -27,7 +27,6 @@
 //! and keeps cancellation observable.
 
 use std::error::Error as StdError;
-use std::fmt;
 
 use rhai::Engine;
 
@@ -136,6 +135,8 @@ pub fn register(engine: &mut Engine) {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt;
+
     use super::*;
 
     #[derive(Debug)]
