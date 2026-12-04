@@ -110,7 +110,7 @@ describe('API key metadata owner', () => {
         const validate = client.validateApiKey.bind(client); client.validateApiKey = vi.fn(validate);
         const { result } = setup(client); await act(async () => {}); expect(result.current.apiKeyValid).toBe(true);
         act(() => window.dispatchEvent(new Event('focus'))); expect(client.validateApiKey).toHaveBeenCalledTimes(1);
-        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); window.dispatchEvent(new Event('focus')); }); expect(client.validateApiKey).toHaveBeenCalledTimes(2);
+        await act(async () => { await vi.advanceTimersByTimeAsync(30 * 60_000); window.dispatchEvent(new Event('focus')); }); expect(client.validateApiKey).toHaveBeenCalledTimes(2);
         expect(isApiKeyValid({ ...validState(), lastValidatedAt: new Date(Date.now() - 86_400_000).toISOString() })).toBe(false);
         expect(isApiKeyValid({ ...validState(), lastValidatedAt: 'invalid' })).toBe(false);
         await act(async () => { await vi.advanceTimersByTimeAsync(86_400_000); }); expect(client.validateApiKey).toHaveBeenCalledTimes(3);

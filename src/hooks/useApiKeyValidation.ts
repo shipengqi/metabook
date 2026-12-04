@@ -6,7 +6,7 @@ import { safeApiKeyError, type ApiKeyError } from '../services/apiKeySafety';
 import { isE2E } from '../services/e2e';
 
 const DAY = 86_400_000;
-const FOCUS_THROTTLE = 60_000;
+const FOCUS_THROTTLE = 30 * 60_000;
 export type CandidateCheck = { ok: true } | { ok: false; error: ApiKeyError };
 export function isApiKeyValid(state: ApiKeyStatus | null, now = Date.now()): boolean {
     const time = Date.parse(state?.lastValidatedAt ?? '');
@@ -164,7 +164,7 @@ export function useApiKeyValidation(onLog?: (msg: string) => void) {
     const clearFeedback = useCallback(() => { setCandidateError(null); setNotice(null); }, []);
 
     // E2E seam: the in-dialog Retry button was removed in the two-step
-    // validate/save redesign; real users revalidate via the 60s-throttled
+    // validate/save redesign; real users revalidate via the 30min-throttled
     // focus path. The api-key E2E spec needs to change the fake server's
     // response and revalidate within seconds, so expose the *same* retry
     // callback under an opt-in flag. Gated by isE2E() — production builds

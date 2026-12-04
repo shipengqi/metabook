@@ -158,9 +158,9 @@ class ApiKeySettingsPage {
     }
     /**
      * d87a914 removed the in-dialog Retry button; real revalidation is
-     * 60s-throttled behind window focus. The app exposes the same retry
+     * 30min-throttled behind window focus. The app exposes the same retry
      * callback as `__metabookApiKeyRetry` under the E2E flag so this spec
-     * can exercise it repeatedly without waiting a minute. Wait for the
+     * can exercise it repeatedly without waiting half an hour. Wait for the
      * busy flag (aria-busy / dialog absence) to settle before returning.
      */
     async retry() {
