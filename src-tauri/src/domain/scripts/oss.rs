@@ -21,6 +21,9 @@
 //! reqwest would percent-encode while the signature signs it raw yields a
 //! 403 SignatureDoesNotMatch.
 
+use std::sync::OnceLock;
+use std::time::Duration;
+
 // ─── Config ───────────────────────────────────────────────────────────────────
 
 /// Credentials + target bucket for one Aliyun OSS upload.
@@ -163,6 +166,32 @@ pub fn public_url_from_upload_url(upload_url: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+// Per-timeout-profile client cache. Constructing a blocking client
+// reloads TLS roots and creates a new pool every time; screenshot
+// scripts call these functions in tight loops and were paying that cost
+// on every upload.
+static CLIENT_10S: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+static CLIENT_30S: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+static CLIENT_PUT_30S: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+
+fn cached_client(
+    slot: &'static OnceLock<reqwest::blocking::Client>,
+    connect_secs: Option<u64>,
+    total_secs: u64,
+) -> Result<&'static reqwest::blocking::Client, String> {
+    if slot.get().is_none() {
+        let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(total_secs));
+        if let Some(secs) = connect_secs {
+            builder = builder.connect_timeout(Duration::from_secs(secs));
+        }
+        let client = builder
+            .build()
+            .map_err(|e| format!("oss: cannot build HTTP client: {e}"))?;
+        let _ = slot.set(client);
+    }
+    Ok(slot.get().expect("client was just set"))
+}
+
 /// Ask livesrv for a PUT URL scoped to the API key owner's OSS prefix.
 /// The script supplies only a relative prefix/filename; `user_id` is never
 /// sent, so a client cannot escape its user space.
@@ -182,11 +211,7 @@ pub fn request_upload_url(
         "content_type": content_type,
         "size_bytes": size_bytes,
     });
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| format!("oss: cannot build HTTP client: {e}"))?;
+    let client = cached_client(&CLIENT_10S, Some(5), 10)?;
     let response = client
         .post(endpoint)
         .header("Authorization", api_key)
@@ -207,8 +232,11 @@ pub fn request_upload_url(
     if parsed.data.size_bytes < 0 || parsed.data.size_bytes as u64 != size_bytes {
         return Err("oss: upload-url size_bytes mismatch".to_string());
     }
-    // Validate early so a malicious/broken backend cannot make us PUT to an
-    // arbitrary URL with the signed headers.
+    // Basic sanity check (http(s), host present, no userinfo) + strip the
+    // signature before we use the URL. NOTE: this is NOT a host allowlist
+    // — backends legitimately use custom domains / CDNs. A malicious
+    // backend could still name another host; that is consciously out of
+    // scope here because restricting hosts would break deployments.
     public_url_from_upload_url(&parsed.data.upload_url)?;
 
     let mut headers: Vec<(String, String)> = parsed.data.headers.into_iter().collect();
@@ -231,11 +259,7 @@ pub fn put_upload(ticket: &UploadTicket, data: Vec<u8>) -> Result<(), String> {
             ticket.size_bytes
         ));
     }
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| format!("oss: cannot build HTTP client: {e}"))?;
+    let client = cached_client(&CLIENT_30S, Some(5), 30)?;
     let mut req = client.put(&ticket.upload_url);
     for (name, value) in &ticket.headers {
         if name.eq_ignore_ascii_case("content-length") {
@@ -277,10 +301,7 @@ pub fn oss_put(cfg: &OssConfig, key: &str, data: Vec<u8>, content_type: &str) ->
         key
     );
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = cached_client(&CLIENT_PUT_30S, None, 30)?;
 
     let resp = client
         .put(&url)
@@ -308,12 +329,23 @@ pub fn oss_put(cfg: &OssConfig, key: &str, data: Vec<u8>, content_type: &str) ->
 /// Errors on PNG decode failure or JPEG encode failure. Pure computation
 /// — no IO, safe for unit tests.
 pub fn png_to_jpeg(png: &[u8], quality: u8, max_width: u32) -> Result<Vec<u8>, String> {
-    use image::ImageReader;
+    use image::{ImageReader, Limits};
     use std::io::Cursor;
 
-    let img = ImageReader::new(Cursor::new(png))
+    // `image`'s default limit is 512 MiB of total allocation, which still
+    // allows a hostile / corrupt header to request e.g. a 100k×100k image
+    // before the decoder notices. Screenshots from a phone are at most a
+    // few thousand pixels per side; 8192 and 128 MiB leave generous headroom
+    // while turning a malformed PNG into a cheap error.
+    let mut reader = ImageReader::new(Cursor::new(png))
         .with_guessed_format()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader
         .decode()
         .map_err(|e| format!("PNG decode failed: {}", e))?;
 

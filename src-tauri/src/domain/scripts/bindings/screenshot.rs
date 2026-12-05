@@ -160,16 +160,7 @@ fn capture_burst_impl(
         // that kills the whole app. Take 20 chars, then replace
         // filename-illegal characters while leaving Unicode intact.
         let short: String = label.chars().take(20).collect();
-        let cleaned: String = short
-            .chars()
-            .map(|c| {
-                if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | ' ') {
-                    '_'
-                } else {
-                    c
-                }
-            })
-            .collect();
+        let cleaned = safe_label_chars(&short);
         format!("_{}", cleaned)
     };
 
@@ -242,6 +233,24 @@ fn capture_burst_impl(
     Ok(paths)
 }
 
+/// Replace filename-illegal characters in a script-supplied label while
+/// preserving Unicode. No truncation here — callers that need a length
+/// cap apply their own, so existing `capture_burst` filenames stay
+/// byte-identical. `screenshot_save` uses this too; previously a label
+/// like `../../foo` could escape the screenshots directory.
+fn safe_label_chars(label: &str) -> String {
+    label
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | ' ') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 pub fn register(engine: &mut Engine) {
     // ── screenshot_save(label) → path ───────────────────────────────────
     engine.register_fn(
@@ -259,7 +268,7 @@ pub fn register(engine: &mut Engine) {
                 .map_err(|e| -> Box<rhai::EvalAltResult> { e.to_string().into() })?;
             let filename = format!(
                 "{}_{}.png",
-                label,
+                safe_label_chars(label),
                 chrono::Local::now().format("%Y%m%d_%H%M%S%3f")
             );
             let path = dir.join(&filename);

@@ -4,12 +4,43 @@ import React from 'react';
 // call, not a command. Import it directly here; every other command still
 // goes through the useTauriClient() seam below.
 import { Channel } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { listen } from '@tauri-apps/api/event';
 import { useTauriClient } from '../../services/TauriClientContext';
 import type { GroupInputEvent } from '../../services/generated';
 import type { MirrorFailure } from '../../types/multiDevice';
 import { isAppError, appErrorMessage } from '../../services/appError';
 import { useI18n } from '../../i18n';
+
+// One Tauri listener per event name, shared by every DeviceStream card.
+// Previously each card installed its own `stream-released` + `stream-died`
+// listeners (2N listeners for N cards, O(N) dispatch per event).
+type SharedHandler = (payload: unknown) => void;
+const sharedHandlers = new Map<string, Set<SharedHandler>>();
+const sharedListening = new Set<string>();
+
+function subscribeShared<T>(eventName: string, handler: (payload: T) => void): () => void {
+  let handlers = sharedHandlers.get(eventName);
+  if (!handlers) {
+    handlers = new Set();
+    sharedHandlers.set(eventName, handlers);
+  }
+  const wrapped = handler as SharedHandler;
+  handlers.add(wrapped);
+
+  if (!sharedListening.has(eventName)) {
+    sharedListening.add(eventName);
+    // Keep this listener installed for the lifetime of the module: an
+    // async unlisten racing a re-subscribe could drop events. With no
+    // subscribers the Set is empty and dispatch is a no-op.
+    listen(eventName, (event) => {
+      for (const h of [...(sharedHandlers.get(eventName) ?? [])]) h(event.payload);
+    }).catch(() => { sharedListening.delete(eventName); });
+  }
+
+  return () => {
+    handlers?.delete(wrapped);
+  };
+}
 
 /**
  * Shape of `DeviceStreamConfig` on the Rust side (see commands.rs).
@@ -102,6 +133,8 @@ function DeviceStream({
     // Local flag — once we know we were preempted, ignore any late frames
     // that might still arrive on the (already-obsolete) Channel.
     let preemptedLocal = false;
+    // Backpressure state: last time we asked the encoder for a keyframe.
+    let lastKeyframeRequest = 0;
 
     setPreempted(false);
     // Clear any lingering error from a previous session so a
@@ -120,6 +153,11 @@ function DeviceStream({
       decoder = null;
       cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
+      if (moveRafRef.current !== 0) {
+        cancelAnimationFrame(moveRafRef.current);
+        moveRafRef.current = 0;
+      }
+      pendingMoveRef.current = null;
       pendingFrameRef.current?.close();
       pendingFrameRef.current = null;
     };
@@ -171,6 +209,20 @@ function DeviceStream({
         return;
       }
       if (!decoder || decoder.state === 'closed') return;
+      // Backpressure: when the decoder queue is backed up, drop delta
+      // frames instead of letting them pile up in the IPC channel. A
+      // keyframe always goes through and resynchronises the stream. Ask
+      // the server for a fresh keyframe, but no more than once per 500 ms
+      // so a slow decoder can't flood the control channel with resets.
+      if (!msg.keyframe && decoder.decodeQueueSize > 4) {
+        const now = performance.now();
+        if (now - lastKeyframeRequest >= 500) {
+          lastKeyframeRequest = now;
+          tauri.resetDeviceVideo(device).catch(() => { /* stream may be ending */ });
+        }
+        return;
+      }
+      if (msg.keyframe) lastKeyframeRequest = 0;
       // msg.kind === 'frame'. Tauri may deliver `data` as a plain number[]
       // (JSON path) or as a Uint8Array (binary path). Normalize.
       const bytes = msg.data instanceof Uint8Array ? msg.data : new Uint8Array(msg.data);
@@ -220,46 +272,28 @@ function DeviceStream({
 
   // Listen for stream-released globally. When our device is released by
   // whoever preempted us, bump restartTick to re-run the start effect.
-  React.useEffect(() => {
-    let unlisten: UnlistenFn | null = null;
-    let mounted = true;
-    listen<string>('stream-released', (event) => {
-      if (!mounted) return;
-      if (event.payload === device) {
-        // Only rearm if we were actually preempted. Otherwise this event is
-        // just noise (someone else's stop_device_stream on the same device).
-        setPreempted(prev => {
-          if (prev) setRestartTick(t => t + 1);
-          return prev;
-        });
-      }
-    }).then(fn => { unlisten = fn; if (!mounted) fn(); });
-    return () => {
-      mounted = false;
-      unlisten?.();
-    };
-  }, [device]);
+  React.useEffect(() => subscribeShared<string>('stream-released', (payload) => {
+    if (payload === device) {
+      // Only rearm if we were actually preempted. Otherwise this event is
+      // just noise (someone else's stop_device_stream on the same device).
+      setPreempted(prev => {
+        if (prev) setRestartTick(t => t + 1);
+        return prev;
+      });
+    }
+  }), [device]);
 
   // Listen for unexpected stream death (TCP drop, server crash). Only restart
   // if we are the active consumer (not preempted) — a preempted card preview
   // should wait for stream-released from the window that took over.
-  React.useEffect(() => {
-    let unlisten: UnlistenFn | null = null;
-    let mounted = true;
-    listen<string>('stream-died', (event) => {
-      if (!mounted) return;
-      if (event.payload === device) {
-        setPreempted(prev => {
-          if (!prev) setRestartTick(t => t + 1);
-          return prev;
-        });
-      }
-    }).then(fn => { unlisten = fn; if (!mounted) fn(); });
-    return () => {
-      mounted = false;
-      unlisten?.();
-    };
-  }, [device]);
+  React.useEffect(() => subscribeShared<string>('stream-died', (payload) => {
+    if (payload === device) {
+      setPreempted(prev => {
+        if (!prev) setRestartTick(t => t + 1);
+        return prev;
+      });
+    }
+  }), [device]);
 
   const toDeviceCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current!.getBoundingClientRect();
@@ -276,6 +310,18 @@ function DeviceStream({
   };
 
   const isPointerDown = React.useRef(false);
+  // Mouse moves arrive at 60-120 Hz. Sending one IPC per event (and
+  // fanning it out to every target) saturates the 64-slot broadcast
+  // channel, so keep only the latest coordinate per animation frame.
+  const pendingMoveRef = React.useRef<{ x: number; y: number } | null>(null);
+  const moveRafRef = React.useRef<number>(0);
+
+  const flushMove = () => {
+    moveRafRef.current = 0;
+    const coords = pendingMoveRef.current;
+    pendingMoveRef.current = null;
+    if (coords) broadcast({ type: 'TouchMove', ...coords });
+  };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
@@ -285,18 +331,31 @@ function DeviceStream({
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!isPointerDown.current) return;
-    broadcast({ type: 'TouchMove', ...toDeviceCoords(e) });
+    pendingMoveRef.current = toDeviceCoords(e);
+    if (moveRafRef.current === 0) {
+      moveRafRef.current = requestAnimationFrame(flushMove);
+    }
   };
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!isPointerDown.current) return;
     isPointerDown.current = false;
+    // Send the final position before UP so the follower ends where the
+    // user released, not one frame earlier.
+    if (moveRafRef.current !== 0) {
+      cancelAnimationFrame(moveRafRef.current);
+      flushMove();
+    }
     broadcast({ type: 'TouchUp', ...toDeviceCoords(e) });
   };
 
   const handleMouseLeave = () => {
     if (!isPointerDown.current) return;
     isPointerDown.current = false;
+    if (moveRafRef.current !== 0) {
+      cancelAnimationFrame(moveRafRef.current);
+      flushMove();
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {

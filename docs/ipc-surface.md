@@ -49,12 +49,6 @@ optional user-selected scrcpy install folder. Parameter names use
 - **Params**: none.
 - **Returns**: `AppResult<String>` — currently `Ok("Rhai built-in")`.
 
-### `greet`
-- **Module**: `src-tauri/src/commands/mod.rs`
-- **Params**: `(name: string)`
-- **Returns**: `String` — `"Hello, {name}! You've been greeted from Rust!"`. Style-N.
-- **Status**: legacy Tauri scaffolding — retained for IPC-surface stability.
-
 ---
 
 ## ADB / device management

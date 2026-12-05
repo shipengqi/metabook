@@ -47,11 +47,6 @@ pub fn init_resource_dir(path: PathBuf) {
     let _ = RESOLVER.set(BinaryResolver::new(Some(path)));
 }
 
-#[tauri::command]
-pub fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
-
 /// Legacy binary-lookup shim. Delegates to the process-wide
 /// {@link BinaryResolver}. Kept `pub(crate)` so existing call sites
 /// under `commands/*` compile unchanged.

@@ -27,11 +27,17 @@
 //! and keeps cancellation observable.
 
 use std::error::Error as StdError;
+use std::sync::OnceLock;
 
 use rhai::Engine;
 
 use crate::domain::scripts::bindings::runtime;
 use crate::domain::scripts::util::{json_to_rhai, rhai_to_json};
+
+/// Ceiling for a response body buffered by `http()`. Backend payloads here
+/// are small JSON blobs; 32 MiB is far beyond any legitimate reply and
+/// stops a hostile / misbehaving endpoint from exhausting script memory.
+const MAX_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// `reqwest::Error`'s Display only says "error sending request for url (...)".
 /// The actionable part (connection refused, DNS failure, read timeout, …)
@@ -70,6 +76,20 @@ fn build_http_client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Reuse one client across all `http()` calls. Building a client reloads
+/// the TLS roots and creates a fresh connection pool each time, so the
+/// old per-call construction prevented keep-alive and wasted CPU on
+/// every script heartbeat.
+static HTTP_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+
+fn cached_http_client() -> Result<&'static reqwest::blocking::Client, String> {
+    if HTTP_CLIENT.get().is_none() {
+        let client = build_http_client()?;
+        let _ = HTTP_CLIENT.set(client);
+    }
+    Ok(HTTP_CLIENT.get().expect("client was just set"))
+}
+
 pub fn register(engine: &mut Engine) {
     engine.register_fn(
         "http",
@@ -82,7 +102,7 @@ pub fn register(engine: &mut Engine) {
             runtime::check_cancel(&run)?;
 
             let client =
-                build_http_client().map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
+                cached_http_client().map_err(|e| -> Box<rhai::EvalAltResult> { e.into() })?;
             let mut req = match method.to_uppercase().as_str() {
                 "GET" => client.get(url),
                 "POST" => client.post(url),
@@ -114,6 +134,17 @@ pub fn register(engine: &mut Engine) {
                 .send()
                 .map_err(|e| -> Box<rhai::EvalAltResult> { transport_error(&e).into() })?;
             let status = resp.status().as_u16() as i64;
+
+            // Reject known-oversized bodies before `text()` buffers the
+            // whole thing into memory. Responses without Content-Length
+            // are streamed as before (documented residual).
+            if resp.content_length().unwrap_or(0) > MAX_RESPONSE_BYTES {
+                return Err(format!(
+                    "http: response body exceeds {} byte limit",
+                    MAX_RESPONSE_BYTES
+                )
+                .into());
+            }
             let text = resp
                 .text()
                 .map_err(|e| -> Box<rhai::EvalAltResult> { transport_error(&e).into() })?;

@@ -234,6 +234,10 @@ export function useDeviceRegistry({ scrcpyPath, appendLog }: UseDeviceRegistryOp
                     addToHistory(ip);
                     await new Promise((r) => setTimeout(r, 1000));
                     setIsRefreshing(false); // Let refreshDevices below run.
+                    // `isRefreshingRef` is synced from state in an effect,
+                    // so it is still `true` for the rest of this tick.
+                    // Clear it here or refreshDevices returns at once.
+                    isRefreshingRef.current = false;
                     await refreshDevices(path, true);
                 } else {
                     appendLog?.(t('logs.connectionFailed', { message: res.message }));

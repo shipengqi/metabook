@@ -47,11 +47,32 @@ use crate::domain::scripts::util::{json_to_rhai, rand_f64};
 /// just discarded the `Output.status` bit. If a script needs to
 /// distinguish "launch failed", it should shell out to `pm` or
 /// `getprop` itself.
+/// Reject shell metacharacters in a package name.
+///
+/// `shell_output` hands the command to the device shell, which interprets
+/// `;`, `&&`, `$(...)`, redirects, etc. `start_app` is not a shell escape
+/// hatch — scripts that need one should call `shell()` explicitly. `/`
+/// stays allowed for the common `package/Activity` form.
+fn valid_package(package: &str) -> bool {
+    !package.is_empty()
+        && !package.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    ';' | '&' | '|' | '$' | '`' | '(' | ')' | '<' | '>' | '"' | '\'' | '\\'
+                        | '*' | '?' | '[' | ']' | '{' | '}' | '!' | '#'
+                )
+        })
+}
+
 pub(super) async fn start_app_impl(
     bridge: &Arc<dyn AdbBridge>,
     device: &str,
     package: &str,
 ) -> Result<(), String> {
+    if !valid_package(package) {
+        return Err(format!("start_app: invalid package name '{}'", package));
+    }
     let cmd = format!(
         "monkey -p {} -c android.intent.category.LAUNCHER 1",
         package
@@ -289,5 +310,15 @@ mod tests {
                 cmd: "monkey -p com.example.app -c android.intent.category.LAUNCHER 1".to_string(),
             }]
         );
+    }
+
+    #[test]
+    fn start_app_rejects_shell_metacharacters_but_accepts_component_names() {
+        assert!(valid_package("com.example.app"));
+        assert!(valid_package("com.example.app/.MainActivity"));
+        assert!(!valid_package("com.example.app; rm -rf /"));
+        assert!(!valid_package("com.example.app && id"));
+        assert!(!valid_package("$(id)"));
+        assert!(!valid_package(""));
     }
 }

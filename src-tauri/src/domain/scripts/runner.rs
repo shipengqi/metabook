@@ -134,6 +134,10 @@ type CachedAst = (SystemTime, Arc<rhai::AST>);
 type AstCacheMap = HashMap<PathBuf, CachedAst>;
 type AstCache = Mutex<AstCacheMap>;
 
+/// Script paths are user-supplied and can accumulate across sessions.
+/// Clearing on overflow costs one recompile, never changes behavior.
+const MAX_AST_CACHE: usize = 128;
+
 /// Absolute script path → (last-seen mtime, compiled AST). Populated on
 /// miss / stale; `Arc<AST>` is shared across every device in a run and
 /// across runs.
@@ -171,6 +175,7 @@ fn compile_or_get_cached(
         .compile(&source)
         .map_err(|e| format!("Script compile error: {}", e))?;
     let ast_arc = Arc::new(ast);
+    if cache.len() >= MAX_AST_CACHE { cache.clear(); }
     cache.insert(script_path.to_path_buf(), (mtime, ast_arc.clone()));
     Ok(ast_arc)
 }
@@ -296,8 +301,35 @@ async fn fan_out_devices(
     // reference count is unnecessary.
     let mut handles = Vec::new();
 
-    for device in devices.iter() {
+    // Preflight all devices concurrently. A cold headless start pushes a
+    // jar, allocates an adb forward and can spend 15 s in the peek-probe
+    // loop; doing that serially made the last device in a 10-device run
+    // wait minutes before its script even began. Results are re-sorted by
+    // the original index so log lines still arrive in a stable order.
+    let mut preflight_handles = Vec::with_capacity(devices.len());
+    for (idx, device) in devices.iter().enumerate() {
         let device = device.clone();
+        let app = app.clone();
+        preflight_handles.push(tokio::spawn(async move {
+            let result = ensure_control(&app, &device).await;
+            (idx, device, result)
+        }));
+    }
+
+    let mut preflight_results = Vec::with_capacity(preflight_handles.len());
+    for (idx, handle) in preflight_handles.into_iter().enumerate() {
+        match handle.await {
+            Ok(result) => preflight_results.push(result),
+            Err(_) => preflight_results.push((
+                idx,
+                devices[idx].clone(),
+                Err("设备预检任务异常退出".to_string()),
+            )),
+        }
+    }
+    preflight_results.sort_by_key(|(idx, _, _)| *idx);
+
+    for (_, device, preflight) in preflight_results {
         let ast = ast.clone();
         let scripts_dir = scripts_dir.clone();
         let run_id_dev = run_id.clone();
@@ -305,11 +337,7 @@ async fn fan_out_devices(
         let app = app.clone();
         let engine = engine.clone();
 
-        // Preflight: connect the control socket before spawning the
-        // blocking task. Reuses an existing mirror or headless socket
-        // when available; avoids the disruptive `adb forward
-        // --remove-all` the old inline code used to issue.
-        if let Err(e) = ensure_control(&app, &device).await {
+        if let Err(e) = preflight {
             let _ = app.emit(
                 "script-log",
                 serde_json::json!({
@@ -320,6 +348,11 @@ async fn fan_out_devices(
             );
             continue;
         }
+
+        // Record this run's claim before the task starts. A second run
+        // targeting the same device must not have its headless session
+        // torn down by the first one's CleanupGuard.
+        app.state::<ScriptRuns>().claim(&run_id_dev, &device);
 
         handles.push(spawn_device_task(SpawnCtx {
             app,
@@ -363,6 +396,7 @@ struct SpawnCtx {
 struct CleanupGuard {
     app: AppHandle,
     device: String,
+    run_id: String,
 }
 
 impl Drop for CleanupGuard {
@@ -373,7 +407,11 @@ impl Drop for CleanupGuard {
         // panic inside Drop while unwinding would abort the process.
         // The Drop body must be panic-free for the same reason.
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.block_on(cleanup_headless_session(&self.app, &self.device));
+            handle.block_on(cleanup_headless_session(
+                &self.app,
+                &self.device,
+                &self.run_id,
+            ));
         }
     }
 }
@@ -395,6 +433,7 @@ fn spawn_device_task(ctx: SpawnCtx) -> tauri::async_runtime::JoinHandle<()> {
     let app_run = app.clone();
     let device_run = device.clone();
     let run_id_fin = run_id.clone();
+    let run_id_cleanup = run_id.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         // Scope covers eval + emit_result; dropping the guard at the
@@ -403,6 +442,7 @@ fn spawn_device_task(ctx: SpawnCtx) -> tauri::async_runtime::JoinHandle<()> {
         let _cleanup = CleanupGuard {
             app: app_run.clone(),
             device: device_run.clone(),
+            run_id: run_id_cleanup,
         };
 
         let eval_result = {
@@ -487,7 +527,15 @@ fn emit_result(
 /// stream. `is_headless` guards the CONTROL eviction accordingly. The
 /// headless child is a separate slot (`DeviceSlot::headless_server` —
 /// was `__headless__<serial>` pre-PR-14) so its teardown is unaffected.
-async fn cleanup_headless_session(app: &AppHandle, device: &str) {
+async fn cleanup_headless_session(app: &AppHandle, device: &str, run_id: &str) {
+    // If another run is still using this device's headless session,
+    // leave it alone — tearing it down would break that run silently.
+    // The per-run supervisor's `deregister` clears leaked claims as a
+    // safety net if a device task panics before its guard runs.
+    if !app.state::<ScriptRuns>().release(run_id, device) {
+        return;
+    }
+
     let registry = app.state::<DeviceRegistry>();
     let bridge_state = app.state::<crate::domain::adb::AdbState>();
     let bridge: std::sync::Arc<dyn crate::domain::adb::AdbBridge> = bridge_state.inner().clone();

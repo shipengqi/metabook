@@ -56,6 +56,10 @@ use crate::domain::adb::AdbBridge;
 use crate::domain::control_cleanup::{kill_scrcpy_child, remove_forward};
 use crate::scrcpy::control_socket::ControlSocket;
 
+/// Upper bound for cached per-device start mutexes. Entries with no
+/// outstanding guard are pruned when this is exceeded.
+const MAX_START_LOCKS: usize = 256;
+
 /// Per-device stream registration — was `crate::MirrorStreamEntry`
 /// in `lib.rs` pre-PR-14. Renamed to `MirrorSlotEntry` here because
 /// it now lives inside a `DeviceSlot`.
@@ -150,6 +154,14 @@ impl DeviceRegistry {
     pub async fn lock_start(&self, serial: &str) -> OwnedMutexGuard<()> {
         let mutex = {
             let mut locks = self.start_locks.lock();
+            // Wireless devices can come and go with fresh serials/IP:port
+            // values. Drop idle locks so the map cannot grow forever.
+            // `lock_owned` clones the Arc into the guard, so an entry with
+            // strong_count > 1 is still in use — removing it would let a
+            // second caller start a parallel server for the same device.
+            if locks.len() > MAX_START_LOCKS {
+                locks.retain(|_, arc| Arc::strong_count(arc) > 1);
+            }
             locks
                 .entry(serial.to_string())
                 .or_insert_with(|| Arc::new(AsyncMutex::new(())))

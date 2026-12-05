@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use parking_lot::Mutex;
+
 use tauri::{State, Manager, Emitter};
 use crate::domain::adb::{AdbBridge, SystemAdb};
 use crate::domain::registry::{CleanupScope, DeviceRegistry, MirrorSlotEntry};
@@ -23,6 +27,26 @@ use super::get_binary_path;
 #[inline]
 fn mlog(device: &str, msg: impl std::fmt::Display) {
     crate::domain::log_sink::emit(format!("[mirror] {} {}", device, msg));
+}
+
+/// Hard ceiling for one video access unit read off the wire.
+///
+/// `size` in the 12-byte packet header is a `u32` (up to 4 GiB) and is
+/// immediately handed to `Vec::resize`. Without a cap, a desynchronised
+/// or corrupted stream can make us allocate gigabytes in a single step.
+/// Real scrcpy frames are far below this: 8 Mbps @ 60 fps averages ~17 KiB,
+/// and even a 4K keyframe burst stays under a couple of MiB.
+const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+
+/// Clamp a normalised `[0,1]` coordinate coming from the frontend.
+///
+/// `NaN` used to silently become `0` via the float→int cast; infinities
+/// produced out-of-range coordinates. Both are now pinned to a valid
+/// endpoint instead of producing arbitrary touch positions.
+#[inline]
+fn norm_ratio(v: f32) -> f32 {
+    if !v.is_finite() { return 0.0; }
+    v.clamp(0.0, 1.0)
 }
 
 // PR-18 follow-up: the private helpers in this module used to
@@ -62,6 +86,26 @@ async fn get_device_size(adb: &SystemAdb, device: &str) -> (u32, u32) {
         }
     }
     (1080, 1920) // fallback
+}
+
+/// Tear down a mirror-server whose handshake failed after `server.start()`
+/// already allocated an `adb forward`.
+///
+/// `DeviceRegistry::evict_and_shutdown` only removes the forward when a
+/// control socket is present (it reads the port off the socket). Every
+/// failure below happens *before* the control socket is registered, so
+/// without this helper each retry leaks one forward rule — eventually
+/// exhausting the device's forward table.
+async fn abort_mirror_start(
+    registry: &DeviceRegistry,
+    bridge: &std::sync::Arc<dyn crate::domain::adb::AdbBridge>,
+    device: &str,
+    port: u16,
+) {
+    let _ = registry
+        .evict_and_shutdown(bridge, device, CleanupScope::MIRROR_SERVER)
+        .await;
+    let _ = bridge.forward_remove(device, port).await;
 }
 
 /// Start scrcpy-server directly via adb shell (no scrcpy client), then connect as the sole client.
@@ -135,6 +179,13 @@ async fn start_server_and_connect(
     let read_token = CancellationToken::new();
     let read_token_child = read_token.clone();
     let read_device_log = device_log.clone();
+    // Mirror the video-path reader: when the server drops the control
+    // connection the socket must be evicted, otherwise `has_control()`
+    // stays true forever and `ensure_control_socket` keeps skipping
+    // setup while every tap/swipe silently goes nowhere. The session_id
+    // guard prevents an old, cancelled reader from evicting a newer
+    // socket that replaced it.
+    let registry_r = registry.clone();
     tokio::spawn(async move {
         use tokio::io::AsyncReadExt;
         let mut rh = read_half;
@@ -145,6 +196,11 @@ async fn start_server_and_connect(
                 result = rh.read(&mut buf) => match result {
                     Ok(0) | Err(_) => {
                         eprintln!("[control-reader] {} server closed connection", read_device_log);
+                        if registry_r.with_control(&read_device_log, |s| s.session_id)
+                            == Some(session_id)
+                        {
+                            let _ = registry_r.evict_control(&read_device_log);
+                        }
                         break;
                     }
                     Ok(_) => {}
@@ -185,7 +241,7 @@ async fn start_server_and_connect(
         let _ = wh.shutdown().await;
     });
 
-    registry.insert_control(device, ControlSocket {
+    if let Some(old) = registry.insert_control(device, ControlSocket {
         tx: tx.clone(),
         width,
         height,
@@ -195,7 +251,12 @@ async fn start_server_and_connect(
         session_id,
         forward_port: port,
         read_token,
-    });
+    }) {
+        // A replaced socket's reader must stop: otherwise it keeps
+        // draining the old TCP stream and (now that readers self-evict)
+        // could race with the new session's socket.
+        old.read_token.cancel();
+    }
     eprintln!("[group] {} headless socket registered (port={} size={}x{})", device, port, width, height);
 
     Ok(())
@@ -241,6 +302,17 @@ pub(crate) async fn ensure_control_alive_with_app(
     device: &str,
 ) -> AppResult<()> {
     let registry = app.state::<DeviceRegistry>();
+    // Hold the per-device start lock across the whole check → evict →
+    // spawn sequence. Without it, two concurrent callers (e.g. two Rhai
+    // bindings on the same device, or the group-control window fan-out
+    // racing a script) both see `has_control == false`, both push a jar
+    // and spawn a server; the loser's `insert_headless_child` silently
+    // drops its `Child`, whose `kill_on_drop` then kills a server whose
+    // control socket may already have been registered.
+    //
+    // No deadlock: `start_mirror_stream` is the only other holder and
+    // never calls back into `ensure_control_alive_with_app`.
+    let _start_guard = registry.lock_start(device).await;
     if registry.has_control(device) {
         eprintln!("[group] {} socket already alive, skip setup", device);
         return Ok(());
@@ -320,6 +392,20 @@ pub enum FramePayload {
     Ended,
 }
 
+/// Live broadcast-target list for each standalone device-control window,
+/// keyed by window label. The `Destroyed` handler is registered once when
+/// the window is created, but the window can be navigated to a different
+/// master/targets via `eval` later; a snapshot captured at registration
+/// would clean up the wrong devices (and leak the new ones).
+type SharedTargets = Arc<Mutex<Vec<String>>>;
+type WindowTargetMap = Mutex<HashMap<String, SharedTargets>>;
+
+static WINDOW_TARGETS: std::sync::OnceLock<WindowTargetMap> = std::sync::OnceLock::new();
+
+fn window_targets_map() -> &'static WindowTargetMap {
+    WINDOW_TARGETS.get_or_init(Default::default)
+}
+
 /// Input event sent from the Master canvas to be broadcast to all followers.
 ///
 /// `#[serde(tag = "type")]` makes this an internally-tagged enum; ts-rs
@@ -362,6 +448,12 @@ pub async fn start_mirror_stream(
     // passes it here; Rust never emits video frames globally anymore.
     on_frame: tauri::ipc::Channel<FramePayload>,
 ) -> AppResult<(u32, u32)> {
+    // `wm size` is a plain adb query with nothing to do with the scrcpy
+    // server lifecycle. Do it before taking the start lock so a stop /
+    // cleanup request never has to wait for a slow adb call.
+    let sys_adb = SystemAdb::new(get_binary_path("adb", config.custom_path.clone()));
+    let (actual_w, actual_h) = get_device_size(&sys_adb, &device).await;
+
     // Serialise the whole preempt → evict → spawn → insert sequence for
     // this device. Two concurrent starts (React StrictMode double-mount
     // in dev, or a card preview racing a standalone control window)
@@ -385,8 +477,7 @@ pub async fn start_mirror_stream(
     // PR-11b: adb calls route through `SystemAdb`. Concrete type
     // (not `Arc<dyn AdbBridge>`) because `spawn_shell` returns `Child`.
     // Bridge in State for the registry cleanup; local SystemAdb for
-    // this function's actual spawns.
-    let sys_adb = SystemAdb::new(get_binary_path("adb", config.custom_path.clone()));
+    // this function's actual spawns (created before the lock above).
     let bridge_state = app.state::<crate::domain::adb::AdbState>();
     let bridge: std::sync::Arc<dyn crate::domain::adb::AdbBridge> =
         bridge_state.inner().clone();
@@ -444,10 +535,22 @@ pub async fn start_mirror_stream(
     // Outer `?` catches the 5s timeout → AppError::Timeout via
     // `From<tokio::time::error::Elapsed>`. Inner `?` catches the io
     // error → AppError::Io via `From<io::Error>`.
-    let control_stream = timeout(
+    let control_stream = match timeout(
         Duration::from_secs(5),
         TcpStream::connect(format!("127.0.0.1:{}", port)),
-    ).await??;
+    )
+    .await
+    {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(e)) => {
+            abort_mirror_start(&registry, &bridge, &device, port).await;
+            return Err(AppError::Io(e.to_string()));
+        }
+        Err(e) => {
+            abort_mirror_start(&registry, &bridge, &device, port).await;
+            return Err(AppError::from(e));
+        }
+    };
 
     // `read_exact` / `read` below require `AsyncReadExt` in scope.
     use tokio::io::AsyncReadExt;
@@ -468,28 +571,43 @@ pub async fn start_mirror_stream(
     // Read failure at this exact step is the original symptom
     // (`read codec id: early eof`) — log it inside the mapper so the
     // client panel carries the signal too, not just the returned error.
-    timeout(Duration::from_secs(10), read_half.read_exact(&mut codec_id_buf))
-        .await?
-        .map_err(|e| {
-            let msg = format!("read codec id: {}", e);
-            mlog(&device, &msg);
-            AppError::ScrcpyProtocol(msg)
-        })?;
+    let codec_read = timeout(Duration::from_secs(10), read_half.read_exact(&mut codec_id_buf))
+        .await
+        .map_err(AppError::from)
+        .and_then(|r| {
+            r.map_err(|e| {
+                let msg = format!("read codec id: {}", e);
+                mlog(&device, &msg);
+                AppError::ScrcpyProtocol(msg)
+            })
+        });
+    if let Err(e) = codec_read {
+        abort_mirror_start(&registry, &bridge, &device, port).await;
+        return Err(e);
+    }
     let codec_id = u32::from_be_bytes(codec_id_buf);
     mlog(&device, format_args!("codec id: 0x{:08x}", codec_id));
 
     // Step 2: first session header (12 bytes, MSB must be 1)
     let mut session_hdr = [0u8; 12];
-    timeout(Duration::from_secs(10), read_half.read_exact(&mut session_hdr))
-        .await?
-        .map_err(|e| {
-            let msg = format!("read session header: {}", e);
-            mlog(&device, &msg);
-            AppError::ScrcpyProtocol(msg)
-        })?;
+    let session_read = timeout(Duration::from_secs(10), read_half.read_exact(&mut session_hdr))
+        .await
+        .map_err(AppError::from)
+        .and_then(|r| {
+            r.map_err(|e| {
+                let msg = format!("read session header: {}", e);
+                mlog(&device, &msg);
+                AppError::ScrcpyProtocol(msg)
+            })
+        });
+    if let Err(e) = session_read {
+        abort_mirror_start(&registry, &bridge, &device, port).await;
+        return Err(e);
+    }
 
     if session_hdr[0] & 0x80 == 0 {
         mlog(&device, "Expected session header (MSB=1) as first packet");
+        abort_mirror_start(&registry, &bridge, &device, port).await;
         return Err(AppError::ScrcpyProtocol(
             "Expected session header (MSB=1) as first packet".to_string(),
         ));
@@ -572,8 +690,7 @@ pub async fn start_mirror_stream(
             let _ = wh.shutdown().await;
         });
 
-        let (actual_w, actual_h) = get_device_size(&sys_adb, &device).await;
-        registry.insert_control(&device, ControlSocket {
+        if let Some(old) = registry.insert_control(&device, ControlSocket {
             tx,
             width,
             height,
@@ -583,7 +700,9 @@ pub async fn start_mirror_stream(
             session_id,
             forward_port: port,
             read_token,
-        });
+        }) {
+            old.read_token.cancel();
+        }
 
         // Register virtual HID devices according to config
         use crate::scrcpy::constant::{HID_ID_KEYBOARD, HID_ID_MOUSE, HID_KEYBOARD_RDESC, HID_MOUSE_RDESC};
@@ -601,10 +720,6 @@ pub async fn start_mirror_stream(
                     name: "Metabook Mouse".into(), rdesc: HID_MOUSE_RDESC.to_vec(),
                 });
             }
-        }
-        // Wait for Android to register HID devices (only if any HID device was registered)
-        if config.hid_keyboard.unwrap_or(false) || config.hid_mouse.unwrap_or(false) {
-            tokio::time::sleep(Duration::from_millis(800)).await;
         }
     }
 
@@ -679,6 +794,23 @@ pub async fn start_mirror_stream(
                     let size = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
                     if size == 0 { continue; }
 
+                    // Hard ceiling on a single access unit. `size` comes
+                    // straight off the wire (u32, so up to 4 GiB) and is
+                    // immediately handed to `Vec::resize`. A corrupted /
+                    // desynchronised stream — or a device-side encoder that
+                    // mis-reports the length — would otherwise make us
+                    // allocate gigabytes in one go. Real scrcpy frames are
+                    // far below this: an 8 Mbps stream at 60 fps averages
+                    // ~17 KiB per frame, and even a 4K keyframe burst stays
+                    // under a couple of MiB.
+                    if size > MAX_FRAME_BYTES {
+                        mlog(&device_clone, format_args!(
+                            "frame size {} exceeds {} byte cap — dropping stream",
+                            size, MAX_FRAME_BYTES
+                        ));
+                        break;
+                    }
+
                     // Reuse a pooled buffer if we have one (only populated on
                     // keyframe merges), otherwise allocate fresh. `resize`
                     // truncates or extends to exactly `size` and zeroes new
@@ -741,7 +873,7 @@ pub async fn start_mirror_stream(
         }
     });
 
-    registry.insert_stream(
+    if let Some(old) = registry.insert_stream(
         &device,
         MirrorSlotEntry {
             token,
@@ -749,7 +881,20 @@ pub async fn start_mirror_stream(
                 let _ = preempt_channel.send(FramePayload::Ended);
             })),
         },
-    );
+    ) {
+        // Normally preempted above, but a concurrent start could have
+        // slipped in — cancel its read loop so we don't leave two
+        // producers pushing frames into the frontend.
+        old.token.cancel();
+    }
+
+    // All state is registered now. Release the start lock before the
+    // 800 ms HID settle sleep so a concurrent stop/cleanup isn't blocked
+    // by a delay that has nothing to do with server startup.
+    drop(_start_guard);
+    if config.hid_keyboard.unwrap_or(false) || config.hid_mouse.unwrap_or(false) {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    }
     Ok((width, height))
 }
 
@@ -765,6 +910,11 @@ pub async fn stop_mirror_stream(
     adb: State<'_, crate::domain::adb::AdbState>,
     device: String,
 ) -> AppResult<()> {
+    // Match `cleanup_device_stream`: both stop entry points must hold the
+    // same per-device start lock, otherwise this one can tear down a
+    // mirror-server that an in-flight `start_mirror_stream` has just
+    // spawned but not yet registered.
+    let _start_guard = registry.lock_start(&device).await;
     if let Some(entry) = registry.take_stream(&device) {
         entry.token.cancel();
     }
@@ -834,7 +984,7 @@ pub async fn broadcast_input(
             GroupInputEvent::TouchDown { x, y } => ScrcpyControlMsg::InjectTouchEvent {
                 action: MotionEventAction::Down,
                 pointer_id: u64::MAX,
-                x: (*x * w as f32) as i32, y: (*y * h as f32) as i32,
+                x: (norm_ratio(*x) * w as f32) as i32, y: (norm_ratio(*y) * h as f32) as i32,
                 w: w as u16, h: h as u16,
                 pressure: pressure_down,
                 action_button: MotionEventButtons::PRIMARY,
@@ -843,7 +993,7 @@ pub async fn broadcast_input(
             GroupInputEvent::TouchMove { x, y } => ScrcpyControlMsg::InjectTouchEvent {
                 action: MotionEventAction::Move,
                 pointer_id: u64::MAX,
-                x: (*x * w as f32) as i32, y: (*y * h as f32) as i32,
+                x: (norm_ratio(*x) * w as f32) as i32, y: (norm_ratio(*y) * h as f32) as i32,
                 w: w as u16, h: h as u16,
                 pressure: pressure_down,
                 action_button: MotionEventButtons::empty(),
@@ -852,7 +1002,7 @@ pub async fn broadcast_input(
             GroupInputEvent::TouchUp { x, y } => ScrcpyControlMsg::InjectTouchEvent {
                 action: MotionEventAction::Up,
                 pointer_id: u64::MAX,
-                x: (*x * w as f32) as i32, y: (*y * h as f32) as i32,
+                x: (norm_ratio(*x) * w as f32) as i32, y: (norm_ratio(*y) * h as f32) as i32,
                 w: w as u16, h: h as u16,
                 pressure: half::f16::ZERO,
                 action_button: MotionEventButtons::PRIMARY,
@@ -932,6 +1082,17 @@ pub async fn open_device_window(
     let url = format!("/device-window?master={}&targets={}", master, targets_param);
     eprintln!("[group] open_device_window master={} targets={:?} url={}", master, targets, url);
 
+    // Share the target list with the window's (one-time) Destroyed handler.
+    // If this call reuses an existing window, the handler sees the NEW
+    // targets rather than the ones from when the window was first built.
+    let shared_targets = {
+        let mut map = window_targets_map().lock();
+        map.entry(label.clone())
+            .or_insert_with(|| Arc::new(Mutex::new(Vec::new())))
+            .clone()
+    };
+    *shared_targets.lock() = targets.clone();
+
     // If a window with this label already exists, navigate it to the new URL
     // so updated master/targets take effect. set_focus() alone leaves the old
     // broadcastTargets stale — the React component never sees the new params.
@@ -957,11 +1118,13 @@ pub async fn open_device_window(
     // Skip any device that currently has its own active master window:
     // closing window A must not destroy the streams of window B just because
     // B's master was a follower in A's original target list.
-    let cleanup_targets = targets.clone();
+    let cleanup_targets = shared_targets;
     let cleanup_app = app.clone();
+    let cleanup_label = label.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::Destroyed = event {
-            let targets = cleanup_targets.clone();
+            let targets = cleanup_targets.lock().clone();
+            window_targets_map().lock().remove(&cleanup_label);
             let app = cleanup_app.clone();
             tauri::async_runtime::spawn(async move {
                 for device in &targets {
@@ -1019,5 +1182,36 @@ async fn cleanup_device_stream(app: &tauri::AppHandle, device: &str) {
     // window closes.
     tokio::time::sleep(Duration::from_millis(50)).await;
     let _ = app.emit("stream-released", device);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frontend coordinates are normalised `[0,1]` ratios. Out-of-range
+    /// and non-finite values must not leak into injected touch positions.
+    #[test]
+    fn norm_ratio_pins_bad_coordinates() {
+        assert_eq!(norm_ratio(0.5), 0.5);
+        assert_eq!(norm_ratio(0.0), 0.0);
+        assert_eq!(norm_ratio(1.0), 1.0);
+        assert_eq!(norm_ratio(-0.1), 0.0);
+        assert_eq!(norm_ratio(1.1), 1.0);
+        assert_eq!(norm_ratio(f32::NAN), 0.0);
+        assert_eq!(norm_ratio(f32::INFINITY), 0.0);
+        assert_eq!(norm_ratio(f32::NEG_INFINITY), 0.0);
+    }
+
+    /// The frame cap must stay comfortably above real 4K keyframes but
+    /// far below the 4 GiB a corrupt header could claim.
+    #[test]
+    fn frame_cap_is_a_sane_ceiling() {
+        // Bind to a local so clippy's `assertions_on_constants` doesn't
+        // fire — the point is to document the intended magnitude.
+        let cap = MAX_FRAME_BYTES;
+        assert_eq!(cap, 32 * 1024 * 1024);
+        assert!(cap > 4 * 1024 * 1024);
+        assert!(cap < u32::MAX as usize / 100);
+    }
 }
 

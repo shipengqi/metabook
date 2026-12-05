@@ -188,11 +188,6 @@ export class RealTauriClient implements TauriClient {
     openInFinder(path: string): Promise<void> {
         return invoke<void>('open_in_finder', { path });
     }
-
-    // ── Legacy ──────────────────────────────────────────────────────────
-    greet(name: string): Promise<string> {
-        return invoke<string>('greet', { name });
-    }
 }
 
 /**

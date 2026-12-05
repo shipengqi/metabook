@@ -216,9 +216,4 @@ export class FakeTauriClient implements TauriClient {
     }
     async stopScript(_scriptId: string): Promise<void> {}
     async openInFinder(_path: string): Promise<void> {}
-
-    // ── Legacy ──────────────────────────────────────────────────────────
-    async greet(name: string): Promise<string> {
-        return `Hello, ${name}! (fake)`;
-    }
 }

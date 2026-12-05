@@ -100,6 +100,28 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
     stopTimerRef.current = null;
   }, []);
 
+  // A tight `print` loop can emit hundreds of lines per frame. Batch them
+  // into one state update per animation frame: the old code did an O(n)
+  // array copy + setState per line, which could saturate React and the
+  // IPC listener at the same time. Order and the 500-line cap are kept.
+  const batchedLogsRef = useRef<Array<{ id: string; line: ScriptLogLine }>>([]);
+  const logRafRef = useRef<number>(0);
+
+  const flushLogs = useCallback(() => {
+    logRafRef.current = 0;
+    const pending = batchedLogsRef.current;
+    batchedLogsRef.current = [];
+    if (pending.length === 0) return;
+    setCurrentRun(prev => {
+      if (!prev) return prev;
+      const accepted = pending
+        .filter(p => p.id === prev.id)
+        .map(p => p.line);
+      if (accepted.length === 0) return prev;
+      return { ...prev, logs: [...prev.logs, ...accepted].slice(-500) };
+    });
+  }, []);
+
   // Listen for script log events
   useEffect(() => {
     const unlisten = listen<{ id: string; line: string; stream: 'stdout' | 'stderr' }>(
@@ -116,17 +138,21 @@ export function useScriptEngine({ scriptsDir }: UseScriptEngineParams) {
           bufferLog(id, logLine);
           return;
         }
-        setCurrentRun(prev => {
-          if (!prev || prev.id !== id) return prev;
-          return {
-            ...prev,
-            logs: [...prev.logs.slice(-500), logLine],
-          };
-        });
+        batchedLogsRef.current.push({ id, line: logLine });
+        if (logRafRef.current === 0) {
+          logRafRef.current = requestAnimationFrame(flushLogs);
+        }
       }
     );
-    return () => { unlisten.then(f => f()); };
-  }, [bufferLog]);
+    return () => {
+      unlisten.then(f => f());
+      if (logRafRef.current !== 0) {
+        cancelAnimationFrame(logRafRef.current);
+        logRafRef.current = 0;
+      }
+      flushLogs(); // don't drop lines received just before unmount
+    };
+  }, [bufferLog, flushLogs]);
 
   // Terminal confirmation for a run — emitted by the Rust per-run
   // supervisor after every device task settled, cleanup ran, and the

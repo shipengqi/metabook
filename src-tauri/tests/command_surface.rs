@@ -348,7 +348,7 @@ fn no_domain_reverse_deps_on_adb_command_helpers() {
 /// This test walks each `#[tauri::command]` attribute and checks the
 /// signature line that follows. Legitimate exemptions:
 ///
-/// - `String` — infallible return (`greet`, `get_app_version`).
+/// - `String` — infallible return (`get_app_version`).
 /// - `()` unit — infallible fire-and-forget (`close_splashscreen`).
 /// - `(u32, u32)` — tuple return (`get_stream_size`, treats missing
 ///   device as a `(0, 0)` sentinel rather than an error).
@@ -863,7 +863,10 @@ fn ts_listen_windows(event: &str) -> Vec<String> {
                 end -= 1;
             }
             let window = &source[start..end];
-            if window.contains("listen") {
+            // `subscribeShared('event', …)` is the DeviceStream cards'
+            // single-listener wrapper around Tauri's `listen`; it is a
+            // real frontend subscription site too.
+            if window.contains("listen") || window.contains("subscribeShared") {
                 out.push(window.to_string());
             }
             offset = at + needle.len();

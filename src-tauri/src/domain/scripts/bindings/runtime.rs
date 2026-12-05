@@ -31,6 +31,13 @@ pub type ScriptResult<T> = Result<T, Box<EvalAltResult>>;
 /// Default upper bound for a blocking binding call. Individual callers may
 /// pass a shorter/longer one (screencap 3s, OSS 30s).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Headless scrcpy startup is much slower than a control op: pushing the
+/// jar + adb forward + the 15 s peek-probe deadline in
+/// `ScrcpyServer::start` can alone exceed `DEFAULT_TIMEOUT`. Timing the
+/// whole preflight+op chain at 10 s made every cold start fail *and*
+/// leave an orphan server behind. Give preflight its own 20 s budget.
+pub const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(20);
 pub const SCREENCAP_TIMEOUT: Duration = Duration::from_secs(3);
 pub const OSS_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -124,8 +131,8 @@ pub async fn ensure_control(app: &AppHandle, device: &str) -> Result<(), String>
     control_preflight()(app, device).await
 }
 
-/// Run a control-socket operation: preflight + caller's future, under one
-/// timeout and with cancellation checks on both sides.
+/// Run a control-socket operation: preflight + caller's future, each with
+/// its own timeout and cancellation checks on both sides.
 pub fn run_control_op<F, Fut, T>(f: F) -> ScriptResult<T>
 where
     F: FnOnce(AppHandle, String) -> Fut,
@@ -136,20 +143,26 @@ where
     let app = run.app.clone();
     let device = run.device.clone();
     let outcome = tokio::runtime::Handle::current().block_on(async move {
-        tokio::time::timeout(DEFAULT_TIMEOUT, async {
-            ensure_control(&app, &device).await?;
-            f(app, device).await
-        })
-        .await
+        match tokio::time::timeout(PREFLIGHT_TIMEOUT, ensure_control(&app, &device)).await {
+            Err(_) => Err(format!(
+                "control preflight timed out after {:?}",
+                PREFLIGHT_TIMEOUT
+            )),
+            Ok(Err(e)) => Err(e),
+            Ok(Ok(())) => {
+                tokio::time::timeout(DEFAULT_TIMEOUT, f(app, device))
+                    .await
+                    .map_err(|_| {
+                        format!("control operation timed out after {:?}", DEFAULT_TIMEOUT)
+                    })
+                    .and_then(|r| r)
+            }
+        }
     });
     check_cancel(&run)?;
     match outcome {
-        Ok(Ok(v)) => Ok(v),
-        Ok(Err(e)) => Err(err(e)),
-        Err(_) => Err(err(format!(
-            "control operation timed out after {:?}",
-            DEFAULT_TIMEOUT
-        ))),
+        Ok(v) => Ok(v),
+        Err(e) => Err(err(e)),
     }
 }
 
@@ -166,6 +179,8 @@ mod tests {
     #[test]
     fn timeouts_are_ordered_for_their_workloads() {
         assert!(SCREENCAP_TIMEOUT < DEFAULT_TIMEOUT);
-        assert!(DEFAULT_TIMEOUT < OSS_TIMEOUT);
+        // A cold headless start (15 s probe) needs more than a plain op.
+        assert!(DEFAULT_TIMEOUT < PREFLIGHT_TIMEOUT);
+        assert!(PREFLIGHT_TIMEOUT < OSS_TIMEOUT);
     }
 }

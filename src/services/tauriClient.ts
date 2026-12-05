@@ -226,8 +226,4 @@ export interface TauriClient {
     runScript(scriptPath: string, devices: string[], scriptsDir: string): Promise<string>;
     stopScript(scriptId: string): Promise<void>;
     openInFinder(path: string): Promise<void>;
-
-    // ── Legacy ──────────────────────────────────────────────────────────
-    /** Legacy Tauri scaffolding — retained for IPC-surface stability. Not called by the app. */
-    greet(name: string): Promise<string>;
 }

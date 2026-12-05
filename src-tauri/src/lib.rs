@@ -234,7 +234,6 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::greet,
             commands::check_scrcpy,
             commands::get_devices,
             commands::adb_connect,

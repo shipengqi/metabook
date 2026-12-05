@@ -138,7 +138,7 @@ pub fn register(engine: &mut Engine) {
                     y1 as i32,
                     x2 as i32,
                     y2 as i32,
-                    ms as u32,
+                    ms.clamp(0, 10_000) as u32,
                 )
                 .await
             })
@@ -190,7 +190,7 @@ pub fn register(engine: &mut Engine) {
                     y1 as i32,
                     x2 as i32,
                     y2 as i32,
-                    ms as u32,
+                    ms.clamp(0, 10_000) as u32,
                 )
                 .await
             })
@@ -227,7 +227,7 @@ pub fn register(engine: &mut Engine) {
                     y1 as i32,
                     x2 as i32,
                     y2 as i32,
-                    ms as u32,
+                    ms.clamp(0, 10_000) as u32,
                 )
                 .await
             })

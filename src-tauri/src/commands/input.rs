@@ -21,6 +21,20 @@ fn device_not_connected(msg: String) -> AppError {
     AppError::DeviceNotConnected(msg)
 }
 
+/// Upper bound for a scripted swipe, in milliseconds.
+///
+/// Swipes are implemented as a loop of injected touch-move messages with
+/// a fixed per-frame sleep. An unbounded duration turns a single bad call
+/// (`swipe(..., -1)` wrapping to `u32::MAX`, or just a huge literal) into
+/// a blocking task that runs for days and floods the broadcast channel.
+/// 10 s is well beyond any realistic UI gesture.
+const MAX_SWIPE_MS: u32 = 10_000;
+
+#[inline]
+pub(crate) fn clamp_swipe_ms(ms: u32) -> u32 {
+    ms.min(MAX_SWIPE_MS)
+}
+
 /// Send text to the focused field, choosing the right transport.
 ///
 /// ASCII goes through scrcpy's `InjectText`. Non-ASCII uses clipboard-paste
@@ -153,7 +167,7 @@ pub(crate) async fn send_hid_swipe(
 ) -> Result<(), String> {
     let (tx, w, h) = get_control_tx(registry, device)?;
     let pressure = half::f16::from_f32(1.0);
-    let frames = (duration_ms / 16).max(2) as i32;
+    let frames = (clamp_swipe_ms(duration_ms) / 16).max(2) as i32;
 
     // DOWN
     tx.send(ScrcpyControlMsg::InjectTouchEvent {
@@ -261,7 +275,7 @@ pub async fn send_swipe(
     duration_ms: u32,
 ) -> AppResult<()> {
     let (tx, w, h) = get_control_tx(&registry, &device).map_err(device_not_connected)?;
-    let steps = (duration_ms / 10).max(2) as i32;
+    let steps = (clamp_swipe_ms(duration_ms) / 10).max(2) as i32;
     let pressure = half::f16::from_f32(1.0);
 
     // DOWN
@@ -495,5 +509,17 @@ mod tests {
             matches!(err, AppError::DeviceNotConnected(_)),
             "expected DeviceNotConnected, got {err:?}"
         );
+    }
+
+    /// A scripted swipe must not be able to request a multi-day loop by
+    /// passing an unbounded duration (including `u32::MAX` from a wrapped
+    /// negative literal).
+    #[test]
+    fn clamp_swipe_ms_caps_duration() {
+        assert_eq!(clamp_swipe_ms(0), 0);
+        assert_eq!(clamp_swipe_ms(300), 300);
+        assert_eq!(clamp_swipe_ms(MAX_SWIPE_MS), MAX_SWIPE_MS);
+        assert_eq!(clamp_swipe_ms(MAX_SWIPE_MS + 1), MAX_SWIPE_MS);
+        assert_eq!(clamp_swipe_ms(u32::MAX), MAX_SWIPE_MS);
     }
 }

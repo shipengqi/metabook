@@ -25,6 +25,11 @@ use rhai::{Engine, ModuleResolver, Position, Shared};
 
 use crate::domain::scripts::engine::with_run_ctx;
 
+/// Upper bound for cached per-directory delegates. Entries in use elsewhere
+/// (strong_count > 1) are never evicted, so an in-flight module resolution
+/// keeps its delegate.
+const MAX_DELEGATES: usize = 64;
+
 /// Resolves every `import "…"` relative to the current Script's
 /// `scripts_dir`, caching one `FileModuleResolver` per directory.
 pub struct ScriptsDirResolver {
@@ -50,14 +55,13 @@ impl ScriptsDirResolver {
     /// use. The lock is held only for the map lookup / insert, never while
     /// compiling a module.
     fn delegate(&self, scripts_dir: &str) -> Arc<FileModuleResolver> {
-        if let Some(existing) = self.delegates.lock().get(scripts_dir) {
-            return existing.clone();
+        let mut delegates = self.delegates.lock();
+        if delegates.len() > MAX_DELEGATES {
+            delegates.retain(|_, arc| Arc::strong_count(arc) > 1);
         }
-        let created = Arc::new(FileModuleResolver::new_with_path(scripts_dir));
-        self.delegates
-            .lock()
+        delegates
             .entry(scripts_dir.to_owned())
-            .or_insert(created)
+            .or_insert_with(|| Arc::new(FileModuleResolver::new_with_path(scripts_dir)))
             .clone()
     }
 }

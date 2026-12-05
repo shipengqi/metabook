@@ -128,6 +128,13 @@ type CachedCoords = (SystemTime, Arc<serde_json::Value>);
 type CoordsCacheMap = HashMap<PathBuf, CachedCoords>;
 type CoordsCache = Mutex<CoordsCacheMap>;
 
+/// Bounded cache sizes. These are keyed by paths / device serials, which
+/// can grow without limit as users switch script directories or plug in
+/// new wireless devices. Clearing on overflow costs a one-off cache miss
+/// and never changes behavior.
+const MAX_COORDS_CACHE: usize = 64;
+const MAX_MODEL_CACHE: usize = 512;
+
 /// Full path to `ui_coords.json` → (mtime, parsed value). Different
 /// `scripts_dir`s each cache their own file — switching directories
 /// doesn't invalidate anything.
@@ -143,6 +150,15 @@ fn coords_cache() -> &'static CoordsCache {
 
 fn model_cache() -> &'static Mutex<HashMap<String, String>> {
     MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Insert into the model cache in one short critical section. Kept as a
+/// function so no guard can accidentally span the `block_on` above (the
+/// same-thread reentrancy bug documented at the call site).
+fn cache_model(device: &str, model: &str) {
+    let mut cache = model_cache().lock();
+    if cache.len() >= MAX_MODEL_CACHE { cache.clear(); }
+    cache.insert(device.to_string(), model.to_string());
 }
 
 /// Ask `adb shell getprop ro.product.model` via `bridge`, capped at
@@ -243,6 +259,7 @@ pub fn resolve_coord(
                 let v: serde_json::Value = serde_json::from_str(&s)
                     .map_err(|e| format!("Invalid configs/ui_coords.json: {}", e))?;
                 let arc = Arc::new(v);
+                if cache.len() >= MAX_COORDS_CACHE { cache.clear(); }
                 cache.insert(coords_path.clone(), (mtime, arc.clone()));
                 arc
             }
@@ -252,6 +269,7 @@ pub fn resolve_coord(
             let v: serde_json::Value = serde_json::from_str(&s)
                 .map_err(|e| format!("Invalid configs/ui_coords.json: {}", e))?;
             let arc = Arc::new(v);
+            if cache.len() >= MAX_COORDS_CACHE { cache.clear(); }
             cache.insert(coords_path.clone(), (mtime, arc.clone()));
             arc
         }
@@ -298,7 +316,7 @@ pub fn resolve_coord(
     } else {
         let bridge: Arc<dyn AdbBridge> = app.state::<AdbState>().inner().clone();
         let m = Handle::current().block_on(probe_model_impl(&bridge, device, MODEL_PROBE_TIMEOUT));
-        model_cache().lock().insert(device.to_string(), m.clone());
+        cache_model(device, &m);
         m
     };
     let resolution = format!("{}x{}", w as u32, h as u32);

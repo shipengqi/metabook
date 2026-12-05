@@ -29,7 +29,7 @@
 //! `AppHandle` / thread-local state so the lifecycle can be unit-tested
 //! in `cargo test --lib` without a Tauri mock app.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -40,6 +40,11 @@ use tokio_util::sync::CancellationToken;
 #[derive(Default)]
 pub struct ScriptRuns {
     pub runs: Mutex<HashMap<String, CancellationToken>>,
+    /// Device serial → run ids currently using its headless session.
+    /// Two concurrent runs may target the same device; the last one to
+    /// finish owns the teardown. Kept here (not in `DeviceRegistry`) so
+    /// the lifecycle stays unit-testable without a Tauri app.
+    device_runs: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 impl ScriptRuns {
@@ -52,8 +57,40 @@ impl ScriptRuns {
 
     /// Remove a run. Returns `true` iff an entry was actually removed.
     /// The boolean makes "deregistered exactly once" assertable in tests.
+    /// Also drops any device claims the run leaked (safety net for a
+    /// device task that panicked before its cleanup guard ran).
     pub fn deregister(&self, id: &str) -> bool {
-        self.runs.lock().remove(id).is_some()
+        let removed = self.runs.lock().remove(id).is_some();
+        let mut claims = self.device_runs.lock();
+        claims.retain(|_, runs| {
+            runs.remove(id);
+            !runs.is_empty()
+        });
+        removed
+    }
+
+    /// Record that `run_id` is using `device`'s headless session.
+    pub fn claim(&self, run_id: &str, device: &str) {
+        self.device_runs
+            .lock()
+            .entry(device.to_string())
+            .or_default()
+            .insert(run_id.to_string());
+    }
+
+    /// Drop one claim. Returns `true` when no run still needs this
+    /// device's headless session, i.e. the caller may tear it down.
+    pub fn release(&self, run_id: &str, device: &str) -> bool {
+        let mut claims = self.device_runs.lock();
+        let Some(runs) = claims.get_mut(device) else {
+            return true; // no claim recorded — preserve legacy cleanup
+        };
+        runs.remove(run_id);
+        let last = runs.is_empty();
+        if last {
+            claims.remove(device);
+        }
+        last
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -112,5 +149,31 @@ mod tests {
         assert!(a.is_cancelled());
         assert!(!b.is_cancelled());
         assert_eq!(runs.len(), 2);
+    }
+
+    /// Two runs on the same device: only the last one to finish may tear
+    /// down the shared headless session.
+    #[test]
+    fn device_claims_only_teardown_on_last_release() {
+        let runs = ScriptRuns::default();
+        runs.register("a");
+        runs.register("b");
+        runs.claim("a", "dev-1");
+        runs.claim("b", "dev-1");
+
+        assert!(!runs.release("a", "dev-1"), "b still needs the session");
+        assert!(runs.release("b", "dev-1"), "last claim owns teardown");
+        assert!(runs.release("b", "dev-1"), "repeated release stays a no-op");
+    }
+
+    /// A run that never released its claim (panicking device task) must
+    /// not strand the device when the run is deregistered.
+    #[test]
+    fn deregister_clears_leaked_device_claims() {
+        let runs = ScriptRuns::default();
+        runs.register("a");
+        runs.claim("a", "dev-1");
+        assert!(runs.deregister("a"));
+        assert!(runs.release("stale", "dev-1"), "claim was cleared");
     }
 }
